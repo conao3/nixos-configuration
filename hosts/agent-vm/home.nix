@@ -53,7 +53,7 @@ in
 
     zsh = {
       enable = true;
-      initContent = ''
+      profileExtra = ''
         export SILICONFLOW_API_KEY="$(cat ${config.[REDACTED-SECRET-TOOL].secrets.siliconflow-api-key.path})"
       '';
     };
