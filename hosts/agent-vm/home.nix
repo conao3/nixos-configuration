@@ -37,11 +37,24 @@ in
       ]);
   };
 
+  [REDACTED-SECRET-TOOL] = {
+    age.keyFile = "${config.home.homeDirectory}/.config/[REDACTED-SECRET-TOOL]/age/keys.txt";
+    defaultSopsFile = ./[REDACTED-SECRETS]/secrets.yaml;
+    secrets = {
+      siliconflow-api-key = { };
+    };
+  };
+
   programs = {
     # https://nix-community.github.io/home-manager/options.xhtml
     home-manager.enable = true;
 
-    zsh.enable = true;
+    zsh = {
+      enable = true;
+      initExtra = ''
+        export SILICONFLOW_API_KEY="$(cat ${config.[REDACTED-SECRET-TOOL].secrets.siliconflow-api-key.path})"
+      '';
+    };
     wezterm.enable = true;
     emacs.enable = true;
   };

@@ -80,6 +80,10 @@
       in
       {
         nixos-configuration = hostRepo "nixos-configuration";
+        [REDACTED-SECRET-TOOL]-age = {
+          source = "/home/conao/.config/[REDACTED-SECRET-TOOL]/age";
+          target = "/home/conao/.config/[REDACTED-SECRET-TOOL]/age";
+        };
       };
   };
 }

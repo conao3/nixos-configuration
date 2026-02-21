@@ -47,6 +47,10 @@
       url = "github:conao3/python-pype";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    [REDACTED-SECRET-TOOL]-nix = {
+      url = "github:Mic92/[REDACTED-SECRET-TOOL]-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -69,6 +73,8 @@
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
               gnumake
+              [REDACTED-SECRET-TOOL]
+              age
             ];
           };
         };
@@ -138,6 +144,7 @@
                     useGlobalPkgs = true;
                     useUserPackages = true;
                     extraSpecialArgs = { inherit inputs; };
+                    sharedModules = [ inputs.[REDACTED-SECRET-TOOL]-nix.homeManagerModules.[REDACTED-SECRET-TOOL] ];
                     users.conao = import ./hosts/agent-vm/home.nix;
                   };
                 }

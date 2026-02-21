@@ -1,5 +1,9 @@
 all:
 
+.PHONY: vm-agent-edit-secrets
+vm-agent-edit-secrets:
+	[REDACTED-SECRET-TOOL] hosts/agent-vm/[REDACTED-SECRETS]/secrets.yaml
+
 .PHONY: update
 update:
 	nix flake update
