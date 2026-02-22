@@ -156,8 +156,8 @@ EOF
     defaultSopsFile = ./[REDACTED-SECRETS]/secrets.yaml;
     templates."agent-vm-env" = {
       content = ''
-        ANTHROPIC_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."anthropic-api-key"}
-        SILICONFLOW_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."siliconflow-api-key"}
+        export ANTHROPIC_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."anthropic-api-key"}
+        export SILICONFLOW_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."siliconflow-api-key"}
       '';
     };
     secrets = {
