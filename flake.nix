@@ -143,6 +143,7 @@
                   home-manager = {
                     useGlobalPkgs = true;
                     useUserPackages = true;
+                    backupFileExtension = "backup";
                     extraSpecialArgs = { inherit inputs; };
                     sharedModules = [ inputs.[REDACTED-SECRET-TOOL]-nix.homeManagerModules.[REDACTED-SECRET-TOOL] ];
                     users.conao = import ./hosts/agent-vm/home.nix;
