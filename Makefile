@@ -16,9 +16,9 @@ update:
 MEMORY ?= 4096
 CORES ?= 2
 
-.PHONY: vm-agent-edit-secrets
-vm-agent-edit-secrets:
-	[REDACTED-SECRET-TOOL] hosts/agent-vm/[REDACTED-SECRETS]/secrets.yaml
+.PHONY: edit-secrets
+edit-secrets:
+	[REDACTED-SECRET-TOOL] [REDACTED-SECRETS]/secrets.yaml
 
 .PHONY: vm-agent
 vm-agent:

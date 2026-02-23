@@ -164,14 +164,16 @@ in
 
   [REDACTED-SECRET-TOOL] = {
     age.keyFile = "${homeDir}/.config/[REDACTED-SECRET-TOOL]/age/keys.txt";
-    defaultSopsFile = ./[REDACTED-SECRETS]/secrets.yaml;
+    defaultSopsFile = ../../[REDACTED-SECRETS]/secrets.yaml;
     templates."agent-vm-env" = {
       content = ''
         SILICONFLOW_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."siliconflow-api-key"}
+        LINEAR_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."linear-api-key"}
       '';
     };
     secrets = {
       siliconflow-api-key = { };
+      linear-api-key = { };
       openclaw-dot-env = {
         path = "${homeDir}/.openclaw/.env";
       };

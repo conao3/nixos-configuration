@@ -108,6 +108,7 @@
                 ./nixos/configuration.nix
                 ./hosts/${hostname}
                 { nixpkgs = commonNixpkgsConfig; }
+                inputs.[REDACTED-SECRET-TOOL]-nix.nixosModules.[REDACTED-SECRET-TOOL]
                 inputs.home-manager.nixosModules.home-manager
                 {
                   home-manager = {
