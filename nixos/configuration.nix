@@ -10,6 +10,16 @@
   system.stateVersion = "24.11";
 
   nix = {
+    registry = {
+      [REDACTED-CLIENT]-kmailer.to = {
+        type = "path";
+        path = "/home/conao/dev/repos/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/kmailer";
+      };
+      [REDACTED-CLIENT]-account-kintoneapp.to = {
+        type = "path";
+        path = "/home/conao/dev/repos/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/account-kintoneapp";
+      };
+    };
     gc = {
       automatic = true;
       dates = "weekly";
