@@ -17,11 +17,11 @@
     registry = {
       [REDACTED-CLIENT]-kmailer.to = {
         type = "path";
-        path = "/home/conao/dev/repos/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/kmailer";
+        path = "/home/conao/ghq/github.com/conao3/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/kmailer";
       };
       [REDACTED-CLIENT]-account-kintoneapp.to = {
         type = "path";
-        path = "/home/conao/dev/repos/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/account-kintoneapp";
+        path = "/home/conao/ghq/github.com/conao3/[REDACTED-REPO]/repos/[REDACTED-CLIENT]/account-kintoneapp";
       };
     };
     gc = {
