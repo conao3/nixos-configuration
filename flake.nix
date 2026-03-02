@@ -153,7 +153,7 @@
           };
 
           darwinConfigurations = {
-            macos = inputs.nix-darwin.lib.darwinSystem {
+            "[REDACTED-HOST]" = inputs.nix-darwin.lib.darwinSystem {
               system = macSystem;
               specialArgs = {
                 inherit inputs;
