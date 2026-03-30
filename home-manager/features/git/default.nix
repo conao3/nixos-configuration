@@ -18,6 +18,7 @@
     includes = [
       {
         condition = "gitdir:~/ghq/github.com/[REDACTED-CLIENT]/";
+        contents.user.name = "Naoya Yamashita";
         contents.user.email = "[REDACTED-HOST]";
       }
     ];
