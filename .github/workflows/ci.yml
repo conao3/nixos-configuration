@@ -28,5 +28,7 @@ jobs:
 
       - name: Check NixOS configurations
         run: |
-          nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace
-          nix build .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel --dry-run --show-trace
+          mkdir -p /tmp/[REDACTED-REPO]-ci
+          printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]-registry.nix
+          nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
+          nix build .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel --dry-run --show-trace --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
