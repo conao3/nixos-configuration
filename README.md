@@ -30,6 +30,20 @@ This repository contains declarative system configurations for:
 - [Nix](https://nixos.org/download.html) with flakes enabled
 - For macOS: [nix-darwin](https://github.com/LnL7/nix-darwin)
 
+### Private `[REDACTED-REPO]` Input
+
+This flake expects a sibling Git repository at `../[REDACTED-REPO]`. The author's checkout uses the
+private `conao3/[REDACTED-REPO]` repository there. Public users can satisfy the same interface with the
+public stub repository:
+
+```sh
+git clone https://github.com/conao3/[REDACTED-REPO]-public ../[REDACTED-REPO]
+nix flake lock --update-input [REDACTED-REPO]
+```
+
+The public stub only needs to provide files imported by this repository, such as
+`[REDACTED-REPO]-registry.nix`.
+
 ## Usage
 
 ### NixOS

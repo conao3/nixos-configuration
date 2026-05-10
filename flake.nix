@@ -81,7 +81,7 @@
       flake = false;
     };
     [REDACTED-REPO] = {
-      url = "git+ssh://git@github.com/conao3/[REDACTED-REPO]";
+      url = "git+file:../[REDACTED-REPO]";
       flake = false;
     };
     clojure-mcp-light = {
@@ -148,7 +148,7 @@
                 ./hosts/${hostname}
                 { nixpkgs = commonNixpkgsConfig; }
                 inputs.[REDACTED-SECRET-TOOL]-nix.nixosModules.[REDACTED-SECRET-TOOL]
-                (import "${inputs.[REDACTED-REPO]}/[REDACTED-REPO]-registry.nix")
+                (import (inputs.[REDACTED-REPO] + "/[REDACTED-REPO]-registry.nix"))
               ];
             };
         in
