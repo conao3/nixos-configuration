@@ -191,6 +191,7 @@ in
         SILICONFLOW_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."siliconflow-api-key"}
         LINEAR_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."linear-api-key"}
         DEVIN_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."devin-api-key"}
+        N8N_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."n8n-api-key"}
         SLACK_BOT_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-bot-token"}
         SLACK_APP_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-app-token"}
       '';
@@ -199,6 +200,7 @@ in
       siliconflow-api-key = { };
       linear-api-key = { };
       devin-api-key = { };
+      n8n-api-key = { };
       openclaw-dot-env = {
         path = "${homeDir}/.openclaw/.env";
       };
