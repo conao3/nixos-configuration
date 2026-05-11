@@ -85,6 +85,7 @@ let
     "claude.conao3"
     "claude.[REDACTED-CLIENT]"
     "claude.agent001"
+    "claude.agent002"
     "claude.yui"
     "codex.conao3"
     "codex.agent001"
