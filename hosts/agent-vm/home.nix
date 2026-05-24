@@ -218,6 +218,7 @@ in
         SLACK_BOT_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-bot-token"}
         SLACK_APP_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-app-token"}
         CLI_PROXY_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."cli-proxy-api-key"}
+        PENPOT_MCP_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."penpot-mcp-key"}
       '';
     };
     secrets = {
@@ -234,6 +235,7 @@ in
       ssh-private-key = { };
       ssh-public-key = { };
       cli-proxy-api-key = { };
+      penpot-mcp-key = { };
     };
   };
 
