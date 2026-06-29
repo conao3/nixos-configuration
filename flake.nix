@@ -166,7 +166,9 @@
                 ./darwin/configuration.nix
                 ./darwin/home-manager.nix
                 ./darwin/portless.nix
+                ./darwin/[REDACTED-SECRET-TOOL].nix
                 { nixpkgs.overlays = overlaySets.common ++ overlaySets.darwin; }
+                inputs.[REDACTED-SECRET-TOOL]-nix.darwinModules.[REDACTED-SECRET-TOOL]
               ];
             };
           };
