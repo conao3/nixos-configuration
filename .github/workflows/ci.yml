@@ -30,5 +30,25 @@ jobs:
         run: |
           mkdir -p /tmp/[REDACTED-REPO]-ci
           printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]-registry.nix
-          nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
-          nix build .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel --dry-run --show-trace --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
+          for name in [REDACTED-REPO] idea-routine; do
+            mkdir -p "/tmp/[REDACTED-REPO]-ci/$name"
+            cat > "/tmp/[REDACTED-REPO]-ci/$name/flake.nix" <<'STUB'
+          {
+            outputs = _: {
+              packages.x86_64-linux.default = builtins.derivation {
+                name = "stub";
+                system = "x86_64-linux";
+                builder = "/bin/sh";
+                args = [ "-c" "mkdir $out" ];
+              };
+            };
+          }
+          STUB
+          done
+          overrides=(
+            --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
+            --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]
+            --override-input idea-routine path:/tmp/[REDACTED-REPO]-ci/idea-routine
+          )
+          nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace "${overrides[@]}"
+          nix build .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel --dry-run --show-trace "${overrides[@]}"
