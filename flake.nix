@@ -106,6 +106,10 @@
       url = "git+file:../[REDACTED-REPO]";
       flake = false;
     };
+    nix-index-database = {
+      url = "github:nix-community/nix-index-database";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-msb = {
       url = "github:conao3/nix-msb";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -194,6 +198,7 @@
                 ./hosts/${hostname}
                 { nixpkgs = commonNixpkgsConfig; }
                 inputs.[REDACTED-SECRET-TOOL]-nix.nixosModules.[REDACTED-SECRET-TOOL]
+                inputs.nix-index-database.nixosModules.nix-index
                 (import (inputs.[REDACTED-REPO] + "/[REDACTED-REPO]-registry.nix"))
               ];
             };
