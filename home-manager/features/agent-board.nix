@@ -13,10 +13,7 @@
   ...
 }:
 let
-  version = "0.54.0";
-  vb = pkgs.writeShellScriptBin "vb" ''
-    exec ${pkgs.nodejs_24}/bin/npx --yes @vercel/board@${version} "$@"
-  '';
+  vb = pkgs.callPackage ../../pkgs/vercel-board.nix { };
   t3 = (import ../../pkgs/t3code.nix { inherit inputs pkgs system; }).t3code;
   bb = "${inputs.llm-agents.packages.${system}.bb-app}/bin/bb";
   server = pkgs.writeShellApplication {
