@@ -22,6 +22,7 @@ PROJECT = str(Path.home() / "ghq/github.com/conao3/idea")
 PICKER = Path.home() / "ghq/github.com/conao3/agents-share/tools/pick-model.py"
 AGENTS_NOTE = Path.home() / ".agents/share/notes/vercel-board.md"
 OUTCOMES = ("DONE", "BLOCKED:", "FAILED:")
+CLOSED = ("blocked", "completed", "failed", "canceled")
 LIMITED = re.compile(r"usage limit|rate limit|limit reached|hit your limit|insufficient balance|purchase more credits|quota", re.IGNORECASE)
 VB = f"BOARD_URL={VIEW}/api/board vb"
 CLOUD_ENV = {**os.environ, "CLAUDE_CONFIG_DIR": os.environ["AGENT_BOARD_CLAUDE_CONFIG_DIR"]}
@@ -329,9 +330,13 @@ def resumed(task, host, harness):
 
 
 def cloud_reply(task, before):
-    for reply in sorted(vb_json("read", str(task))["replies"], key=lambda r: int(r["id"])):
+    shown = vb_json("read", str(task))
+    for reply in sorted(shown["replies"], key=lambda r: int(r["id"])):
         if int(reply["id"]) > before and reply["by"].get("profile") == f"worker-{CLOUD}" and ended(reply["text"]):
             return reply["text"]
+    state = shown["message"]["task"]["state"]
+    if state in CLOSED:
+        raise Stopped(f"FAILED: Task #{task} became {state} before Claude Code web wrote its reply.")
     return None
 
 
@@ -679,4 +684,5 @@ def main():
     sys.exit("agent-board-server: a loop stopped")
 
 
-main()
+if __name__ == "__main__":
+    main()
