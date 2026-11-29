@@ -60,6 +60,12 @@ let
       command = "${profileBin}/devin";
       args = [ "acp" ];
     }
+    {
+      id = "agy-agent001";
+      displayName = "Antigravity agent001";
+      command = "${profileBin}/agy.agent001";
+      args = [ "acp" ];
+    }
   ]
   ++ lib.optional isNixos {
     id = "cgpu-modal";

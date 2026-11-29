@@ -23,6 +23,7 @@ in
   imports = [
     inputs.nix-agents.homeManagerModules.default
     ./agmsg.nix
+    ./agy.nix
     ./ci-wait.nix
     ./codex.nix
     ./cursor.nix
@@ -117,6 +118,7 @@ in
       "pi.agent001" = { };
       "pi.agent002" = { };
       "cursor-agent.agent001" = { };
+      "agy.agent001" = { };
     };
 
     aliases = {
