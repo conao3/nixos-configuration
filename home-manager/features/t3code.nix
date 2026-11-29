@@ -98,6 +98,17 @@ let
     };
   };
 
+  antigravityAgent001ProviderInstance = {
+    driver = "antigravity";
+    displayName = "Antigravity agent001";
+    environment = boardEnvironment;
+    enabled = true;
+    config = {
+      authMethod = "oauth-personal";
+      binaryPath = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
+    };
+  };
+
   # Initial content of ~/.t3/userdata/settings.json, used only when the
   # file does not exist yet. After that the file is T3 Code's own: the
   # merge below applies only the OpenCode provider instances and keeps every
@@ -182,6 +193,7 @@ let
       opencode_cgpu_modal = cgpuProviderInstance;
       opencode_agent001 = opencodeAgent001ProviderInstance;
       acp_devin = devinProviderInstance;
+      antigravity_agent001 = antigravityAgent001ProviderInstance;
     };
   };
 
@@ -208,6 +220,14 @@ let
             "acp_devin"
           ];
           value = devinProviderInstance;
+        }
+        {
+          op = "force";
+          path = [
+            "providerInstances"
+            "antigravity_agent001"
+          ];
+          value = antigravityAgent001ProviderInstance;
         }
       ]
       ++
