@@ -3,6 +3,9 @@
   "version": "0.54.0",
   "private": true,
   "dependencies": {
-    "@vercel/board": "0.54.0"
+    "@vercel/board": "0.57.0"
+  },
+  "overrides": {
+    "zod": "^4.6.7"
   }
 }
