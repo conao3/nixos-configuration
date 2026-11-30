@@ -763,11 +763,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795848457,
-        "narHash": "sha256-WIzXsJnS15XBMl9Qpfgr8r87i9BXO0P6sqqGV89jIh4=",
+        "lastModified": 1796007104,
+        "narHash": "sha256-s25TZBK5vblnEM+8IMGi2+h9ZyB8iRuaOyc6WbpikE8=",
         "owner": "conao3",
         "repo": "gh-lookout",
-        "rev": "fcea204d86fb7849b968b1f42010d0a88cd1cecf",
+        "rev": "cdb98b3c2ad178fba1098568fbb743ed8e9ebdb5",
         "type": "github"
       },
       "original": {
