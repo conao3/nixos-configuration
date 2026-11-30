@@ -22,7 +22,7 @@ jobs:
         run: python3 pkgs/tests/agent-board-server.py
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v32.0.0
+        uses: cachix/install-nix-action@v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
           extra_nix_config: |
