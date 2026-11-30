@@ -61,6 +61,34 @@
         ''}";
       };
     };
+
+    cleanup-empty-t3code-slices = {
+      description = "Stop empty app-t3code-agents slices to prevent systemd-oomd polling overhead";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.writeShellScript "cleanup-empty-t3code-slices" ''
+          set -uo pipefail
+          my_uid=$(${pkgs.coreutils}/bin/id -u)
+          now=$(${pkgs.coreutils}/bin/date +%s)
+          base="/sys/fs/cgroup/user.slice/user-$my_uid.slice/user@$my_uid.service/app.slice/app-t3code.slice/app-t3code-agents.slice"
+          empty=()
+          while read -r unit _; do
+            [ -n "$unit" ] || continue
+            p="$base/$unit"
+            if [ -d "$p" ]; then
+              mtime=$(${pkgs.coreutils}/bin/stat -c %Y "$p" 2>/dev/null || echo "$now")
+              [ $((now - mtime)) -ge 60 ] || continue
+              procs=$(${pkgs.findutils}/bin/find "$p" -name cgroup.procs -exec ${pkgs.coreutils}/bin/cat {} + 2>/dev/null | ${pkgs.coreutils}/bin/wc -l)
+              [ "$procs" -eq 0 ] || continue
+            fi
+            empty+=("$unit")
+          done < <(${pkgs.systemd}/bin/systemctl --user list-units 'app-t3code-agents-*.slice' --state=active --no-legend --no-pager)
+          if [ "''${#empty[@]}" -gt 0 ]; then
+            ${pkgs.systemd}/bin/systemctl --user stop "''${empty[@]}"
+          fi
+        ''}";
+      };
+    };
   };
 
   systemd.user.timers = {
@@ -81,6 +109,14 @@
     };
 
     kill-orphan-lean = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "5min";
+      };
+    };
+
+    cleanup-empty-t3code-slices = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "5min";
