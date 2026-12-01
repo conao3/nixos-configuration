@@ -12,6 +12,7 @@ in
   imports = [
     ./hardware-configuration.nix
     ./board-history.nix
+    ./board-snapshot.nix
     ./llm-usage.nix
     ./sunshine.nix
     ./sysmon.nix
