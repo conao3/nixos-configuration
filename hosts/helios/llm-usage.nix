@@ -8,6 +8,7 @@ let
   claudeGistId = "[REDACTED-GIST]";
   codexGistId = "[REDACTED-GIST]";
   devinGistId = "[REDACTED-GIST]";
+  antigravityGistId = "[REDACTED-GIST]";
 in
 {
   systemd.user.services = {
@@ -175,6 +176,59 @@ in
         ''}";
       };
     };
+
+    antigravity-usage-update = {
+      description = "Publish Antigravity usage (agent001) to the widget Gist";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.writeShellScript "antigravity-usage-update" ''
+          set -u
+          agy_bin="/etc/profiles/per-user/conao/bin/agy.agent001"
+          [ -x "$agy_bin" ] || exit 0
+
+          raw=$(${llmQuota}/bin/llm-quota usage get-antigravity-usage --binary "$agy_bin" 2>/dev/null) || exit 0
+          usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
+            (.Windows | map(select(.PeriodType == "gemini_weekly")) | .[0] // null) as $w
+            | (.Windows | map(select(.PeriodType == "gemini_5h")) | .[0] // null) as $f
+            | if $w == null then {} else
+              {weekly: {used_percent: $w.UsedPercent,
+                        resets_at: $w.ResetsAt,
+                        window_seconds: 604800},
+               five_hour: (if $f == null then null else
+                 {used_percent: $f.UsedPercent, resets_at: $f.ResetsAt, window_seconds: 18000}
+               end)}
+              end') || exit 0
+          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null 2>&1 || exit 0
+
+          state_dir="$HOME/.local/share/antigravity-usage"
+          state="$state_dir/history.json"
+          ${pkgs.coreutils}/bin/mkdir -p "$state_dir"
+          [ -s "$state" ] || echo '{"points":[]}' > "$state"
+
+          now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
+          used=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.weekly.used_percent')
+          history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$used" \
+            '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1
+          echo "$history" > "$state"
+
+          echo "$usage" | ${pkgs.jq}/bin/jq -cj --arg now "$now" --slurpfile state "$state" '
+            def pace_points:
+              if .weekly.resets_at == null then [] else
+                (.weekly.resets_at | fromdateiso8601) as $r
+                | ($now | fromdateiso8601) as $n
+                | (.weekly.window_seconds) as $secs
+                | ($r - $secs) as $s
+                | [range($s; ([$n, $r] | min); 900)
+                   | {at: strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      u: ((1000 - ((. - $s) / $secs * 1000 | round)) / 10)}]
+              end;
+            {weekly, five_hour,
+             updated_at: $now,
+             history: ($state[0].points | map({at: .at, u: (100 - .u)})),
+             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"antigravity-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${antigravityGistId}" --input - >/dev/null
+        ''}";
+      };
+    };
   };
 
   systemd.user.timers = {
@@ -195,6 +249,14 @@ in
     };
 
     devin-usage-update = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*:0/15";
+        Persistent = true;
+      };
+    };
+
+    antigravity-usage-update = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "*:0/15";
