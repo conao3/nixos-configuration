@@ -1,0 +1,298 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index 4282506..d4bce51 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -219,7 +219,7 @@ import {
+ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+ import {
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
++  getT3CodeOrchestrationInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ import {
+@@ -2481,7 +2481,7 @@ export function makeClaudeQueryOptions(input: {
+         }) +
+           (input.mcpServers === undefined
+             ? ""
+-            : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
++            : getT3CodeOrchestrationInstructions() +
+               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+               (deviceInstructions
+diff --git a/apps/server/src/provider/CodexDeveloperInstructions.ts b/apps/server/src/provider/CodexDeveloperInstructions.ts
+index cbfd514..cef00cf 100644
+--- a/apps/server/src/provider/CodexDeveloperInstructions.ts
++++ b/apps/server/src/provider/CodexDeveloperInstructions.ts
+@@ -4,7 +4,7 @@ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeI
+ import {
+   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+-  T3_CODE_ORCHESTRATION_SECTIONS,
++  getT3CodeOrchestrationSections,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ 
+ /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
+@@ -46,7 +46,7 @@ export function buildCodexAdditionalContext(
+   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
+   return {
+     ...Object.fromEntries(
+-      T3_CODE_ORCHESTRATION_SECTIONS.map((section, index) => [
++      getT3CodeOrchestrationSections().map((section, index) => [
+         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
+         { kind: "application" as const, value: section },
+       ]),
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 908c99e..634343e 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -116,6 +116,7 @@ import {
+ } from "./sessionConfig.ts";
+ import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+ import {
++  getDynamicOrchestrationSection,
+   t3AcpPromptWithInstructions,
+   type T3AcpInstructionState,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+@@ -9056,6 +9057,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             interactionMode: turnInput.runtimePolicy.interactionMode,
+             hasT3Mcp: mcpSession !== undefined,
+             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
++            dynamicOrchestration:
++              mcpSession !== undefined ? getDynamicOrchestrationSection() : undefined,
+           } satisfies T3AcpInstructionState;
+           const userText =
+             flavor.rewriteUserText === undefined
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index f8536f8..dbf6936 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -1,3 +1,7 @@
++import { execFileSync } from "node:child_process";
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
+ import type { ProviderInteractionMode } from "@t3tools/contracts";
+ 
+ // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
+@@ -28,6 +32,109 @@ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+ ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
+ `;
+ 
++const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";
++const DYNAMIC_ORCHESTRATION_MAX_BYTES = 3_800;
++const DYNAMIC_ORCHESTRATION_TTL_MS = 60_000;
++const utf8Encoder = new TextEncoder();
++
++let cachedDynamicOrchestration:
++  | { readonly command: string; readonly key: string; readonly value: string | undefined }
++  | undefined;
++
++function truncateUtf8Bytes(value: string, maxBytes: number): string {
++  if (utf8Encoder.encode(value).length <= maxBytes) return value;
++  let result = "";
++  let usedBytes = 0;
++  for (const ch of value) {
++    const chBytes = utf8Encoder.encode(ch).length;
++    if (usedBytes + chBytes > maxBytes) break;
++    result += ch;
++    usedBytes += chBytes;
++  }
++  return result.trimEnd();
++}
++
++function statSignature(filePath: string): string {
++  try {
++    const stat = NodeFS.statSync(filePath);
++    return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
++  } catch {
++    return "0";
++  }
++}
++
++function dynamicOrchestrationWatchKey(): string {
++  const customWatch = process.env.T3_ORCHESTRATION_PROMPT_WATCH;
++  const signatures: Array<string> = [];
++  if (customWatch !== undefined) {
++    for (const entry of customWatch.split(NodePath.delimiter)) {
++      if (entry) signatures.push(statSignature(entry));
++    }
++  } else {
++    const home = NodeOS.homedir();
++    signatures.push(
++      statSignature(
++        NodePath.join(home, "ghq/github.com/conao3/agents-share/src/notes/model-routes.toml"),
++      ),
++    );
++    signatures.push(statSignature(NodePath.join(home, ".t3/userdata/settings.json")));
++    const cachesDir = NodePath.join(home, ".t3/caches");
++    signatures.push(statSignature(cachesDir));
++    try {
++      const entries = NodeFS.readdirSync(cachesDir)
++        .filter((entry) => entry.endsWith(".json"))
++        .sort();
++      for (const entry of entries) {
++        signatures.push(`${entry}=${statSignature(NodePath.join(cachesDir, entry))}`);
++      }
++    } catch {
++      // Ignore missing or unreadable cache directory.
++    }
++  }
++  const ttlBucket = Math.floor(Date.now() / DYNAMIC_ORCHESTRATION_TTL_MS);
++  return `${ttlBucket}|${signatures.join("|")}`;
++}
++
++export function getDynamicOrchestrationSection(): string | undefined {
++  const envCmd = process.env.T3_ORCHESTRATION_PROMPT_COMMAND;
++  const command = (
++    envCmd !== undefined ? envCmd : DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND
++  ).trim();
++  if (!command) return undefined;
++
++  const key = `${command}\0${dynamicOrchestrationWatchKey()}`;
++  if (cachedDynamicOrchestration?.key === key) {
++    return cachedDynamicOrchestration.value;
++  }
++
++  try {
++    const raw = execFileSync(command, [], {
++      encoding: "utf8",
++      timeout: 3_000,
++      stdio: ["ignore", "pipe", "ignore"],
++    }).trim();
++    const value =
++      raw.length === 0 ? undefined : truncateUtf8Bytes(raw, DYNAMIC_ORCHESTRATION_MAX_BYTES);
++    cachedDynamicOrchestration = { command, key, value };
++    return value;
++  } catch {
++    return cachedDynamicOrchestration?.command === command
++      ? cachedDynamicOrchestration.value
++      : undefined;
++  }
++}
++
++export function getT3CodeOrchestrationSections(): ReadonlyArray<string> {
++  const dynamic = getDynamicOrchestrationSection();
++  return dynamic === undefined
++    ? T3_CODE_ORCHESTRATION_SECTIONS
++    : [...T3_CODE_ORCHESTRATION_SECTIONS, dynamic];
++}
++
++export function getT3CodeOrchestrationInstructions(): string {
++  return `\n\n${getT3CodeOrchestrationSections().join("\n\n")}\n`;
++}
++
+ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+ 
+ ## T3 Code browser
+@@ -70,6 +177,7 @@ export interface T3AcpInstructionState {
+   readonly interactionMode: ProviderInteractionMode;
+   readonly hasT3Mcp: boolean;
+   readonly hasDeviceTools: boolean;
++  readonly dynamicOrchestration?: string | undefined;
+ }
+ 
+ /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
+@@ -83,7 +191,8 @@ export function t3AcpPromptWithInstructions(input: {
+   if (
+     input.previousState?.interactionMode === input.state.interactionMode &&
+     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
+-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
++    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
++    input.previousState.dynamicOrchestration === input.state.dynamicOrchestration
+   ) {
+     return input.prompt;
+   }
+@@ -95,7 +204,7 @@ export function t3AcpPromptWithInstructions(input: {
+       ? [
+           T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
++          getT3CodeOrchestrationInstructions().trim(),
+           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+         ]
+       : []),
+@@ -103,10 +212,10 @@ export function t3AcpPromptWithInstructions(input: {
+   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+ }
+ 
+-const orchestrationInstructions = (hasDeviceTools: boolean) =>
+-  hasDeviceTools
+-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
+-    : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
++const orchestrationInstructions = (hasDeviceTools: boolean) => {
++  const base = getT3CodeOrchestrationInstructions();
++  return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
++};
+ 
+ function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
+   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
+diff --git a/packages/provider-pi/src/server/mcpExtensionSource.ts b/packages/provider-pi/src/server/mcpExtensionSource.ts
+index e934ce6..ff643b0 100644
+--- a/packages/provider-pi/src/server/mcpExtensionSource.ts
++++ b/packages/provider-pi/src/server/mcpExtensionSource.ts
+@@ -1,5 +1,5 @@
+ // No T3 imports inside the string; resolve Pi and typebox from the user's Pi install.
+-import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
++import { getT3CodeOrchestrationInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+ 
+ export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
+@@ -13,7 +13,8 @@ export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
+ // These tools trigger file-change approvals, bypassed by Auto-accept edits.
+ export const PI_FILE_CHANGE_TOOLS = ["edit", "write"] as const;
+ 
+-export const PI_T3_MCP_EXTENSION_SOURCE = `\
++export function buildPiT3McpExtensionSource(): string {
++  return `\
+ import { stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+ import * as NodeCrypto from "node:crypto";
+ import * as NodeFSP from "node:fs/promises";
+@@ -24,7 +25,7 @@ const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
+ const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
+ const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
+ const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
+-const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
++const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(getT3CodeOrchestrationInstructions().trim())};
+ const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
+ const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
+ const PROTOCOL = "2025-06-18";
+@@ -540,3 +541,6 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
+   });
+ }
+ `;
++}
++
++export const PI_T3_MCP_EXTENSION_SOURCE = buildPiT3McpExtensionSource();
+diff --git a/packages/provider-pi/src/server/mcpInjection.ts b/packages/provider-pi/src/server/mcpInjection.ts
+index 679b81a..97dc130 100644
+--- a/packages/provider-pi/src/server/mcpInjection.ts
++++ b/packages/provider-pi/src/server/mcpInjection.ts
+@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
+ import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+ import {
+   PI_T3_MCP_EXTENSION_FILENAME,
+-  PI_T3_MCP_EXTENSION_SOURCE,
++  buildPiT3McpExtensionSource,
+   T3_MCP_BEARER_ENV,
+   T3_MCP_URL_ENV,
+   T3_PI_RUNTIME_MODE_ENV,
+@@ -230,15 +230,16 @@ export const materializePiT3McpExtension = Effect.fn("materializePiT3McpExtensio
+   const fs = yield* FileSystem.FileSystem;
+   yield* fs.makeDirectory(cacheDir, { recursive: true });
+   const dest = piT3McpExtensionDestPath(cacheDir);
++  const source = buildPiT3McpExtensionSource();
+   const existing = yield* fs.readFileString(dest).pipe(Effect.orElseSucceed(() => ""));
+-  if (existing !== PI_T3_MCP_EXTENSION_SOURCE) {
++  if (existing !== source) {
+     // Concurrent pi launches read this file: stage it in a per-call directory
+     // and rename so readers and other writers never see a partial file.
+     yield* Effect.scoped(
+       Effect.gen(function* () {
+         const stagingDir = yield* fs.makeTempDirectoryScoped({ directory: cacheDir });
+         const staging = `${stagingDir.replace(/\\/g, "/")}/${PI_T3_MCP_EXTENSION_FILENAME}`;
+-        yield* fs.writeFileString(staging, PI_T3_MCP_EXTENSION_SOURCE);
++        yield* fs.writeFileString(staging, source);
+         yield* fs.rename(staging, dest).pipe(Effect.retry({ times: 3 }));
+       }),
+     );

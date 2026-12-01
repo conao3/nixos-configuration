@@ -59,6 +59,9 @@
       wrangler = pkgs.writeShellScriptBin "wrangler" ''
         exec ${pkgs.nodejs_24}/bin/npx --yes wrangler@4.62.0 "$@"
       '';
+      pick-model = pkgs.writeShellScriptBin "pick-model" ''
+        exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/agents-share/tools/pick-model.py" "$@"
+      '';
       inherit
         (pkgs.callPackage ../pkgs/dev.nix {
           inherit devo;
@@ -118,6 +121,7 @@
         outbound-manifest
         parallel
         perl
+        pick-model
         portless
         postgresql
         python3

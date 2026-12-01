@@ -6,6 +6,12 @@
 let
   llmAgents = inputs.llm-agents.packages.${system};
   llmAgentsPkgs = inputs.llm-agents.inputs.nixpkgs.legacyPackages.${system};
+  orchestrationPromptCmd = pkgs.writeShellScript "t3-orchestration-prompt" ''
+    script="$HOME/ghq/github.com/conao3/agents-share/tools/pick-model.py"
+    if [ -f "$script" ]; then
+      exec ${pkgs.python3}/bin/python3 "$script" prompt
+    fi
+  '';
   t3code = llmAgents.t3code.override {
     codex = pkgs.callPackage ./codex.nix { fallbackPackage = llmAgents.codex; };
     t3code-unwrapped =
@@ -25,6 +31,7 @@ let
             ./t3code-user-message-jump.patch
             ./t3code-environment-label-aliases.patch
             ./t3code-no-inline-visuals.patch
+            ./t3code-dynamic-orchestration-prompt.patch
             ./t3code-no-history-swipe.patch
             ./t3code-file-markdown-table-sort.patch
             ./t3code-file-find.patch
@@ -34,6 +41,12 @@ let
             ./t3code-thread-cli-configure.patch
             ./t3code-no-sidebar-settle-button.patch
           ];
+          postPatch = (old.postPatch or "") + ''
+            substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
+              --replace-fail \
+                'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";' \
+                'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "${orchestrationPromptCmd}";'
+          '';
         });
   };
 in
