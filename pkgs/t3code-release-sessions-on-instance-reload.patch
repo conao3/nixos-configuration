@@ -1,0 +1,426 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts b/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts
+index 5cbb4975e5..b4bdb51895 100644
+--- a/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts
+@@ -2623,4 +2623,140 @@ describe("AntigravityAdapterV2 session system prompt", () => {
+         assert.include(sent, "<pull_request_linking>");
+       }).pipe(Effect.provide(layerSession)),
+   );
++
++  it.effect(
++    "restarts the ACP runtime on the next turn after withProcess stops the current one",
++    () =>
++      Effect.gen(function* () {
++        const fileSystem = yield* FileSystem.FileSystem;
++        const path = yield* Path.Path;
++        const crypto = yield* SecureRandom.SecureRandom;
++        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
++        const mockAgentPath = yield* path.fromFileUrl(
++          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
++        );
++        const instanceId = ProviderInstanceId.make("antigravity-stop-test");
++        let runtimeCreations = 0;
++        let stopCurrentRuntime: Effect.Effect<void> | undefined;
++        const adapter = yield* makeAntigravityAdapterV2({
++          instanceId,
++          selfInvocation: yield* resolveSelfInvocation(),
++          makeRuntime: (runtimeInput) =>
++            Effect.sync(() => {
++              runtimeCreations += 1;
++            }).pipe(
++              Effect.andThen(
++                makeAntigravityAcpRuntime({
++                  ...runtimeInput,
++                  childProcessSpawner,
++                  spawn: {
++                    command: process.execPath,
++                    args: [mockAgentPath],
++                    cwd: runtimeInput.cwd,
++                    env: {
++                      T3_ACP_ANTIGRAVITY: "1",
++                      T3_ACP_AGENT_VERSION: "1.5.20",
++                    },
++                  },
++                }),
++              ),
++              Effect.provideService(SecureRandom.SecureRandom, crypto),
++            ),
++          withProcess: (stop, task) => {
++            stopCurrentRuntime = stop;
++            return task;
++          },
++          defaultModel: Effect.undefined,
++        });
++
++        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-stop-ws-" });
++        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
++          runtimeMode: "full-access",
++          interactionMode: "default",
++          cwd: workspace,
++        });
++        const threadId = ThreadId.make("thread-antigravity-withprocess-stop");
++        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
++        const session = yield* adapter.openSession({
++          threadId,
++          providerSessionId: ProviderSessionId.make("provider-session-antigravity-withprocess-stop"),
++          modelSelection,
++          runtimePolicy,
++        });
++        const providerThread = yield* session.ensureThread({
++          threadId,
++          modelSelection,
++          runtimePolicy,
++        });
++        const makeTurnInput = (ordinal: number) =>
++          Effect.gen(function* () {
++            const now = yield* DateTime.now;
++            return {
++              appThread: {
++                createdBy: "user" as const,
++                creationSource: "web" as const,
++                id: threadId,
++                projectId: ProjectId.make("project-antigravity-withprocess-stop"),
++                title: "Antigravity stop recovery",
++                providerInstanceId: instanceId,
++                modelSelection,
++                runtimeMode: "full-access" as const,
++                interactionMode: "default" as const,
++                branch: null,
++                worktreePath: null,
++                activeProviderThreadId: providerThread.id,
++                lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
++                forkedFrom: null,
++                createdAt: now,
++                updatedAt: now,
++                archivedAt: null,
++                settledOverride: null,
++                settledAt: null,
++                lastVisitedAt: null,
++                deletedAt: null,
++              },
++              threadId,
++              runId: RunId.make(`run-antigravity-stop-${ordinal}`),
++              runOrdinal: ordinal,
++              providerTurnOrdinal: ordinal,
++              attemptId: RunAttemptId.make(`attempt-antigravity-stop-${ordinal}`),
++              rootNodeId: NodeId.make(`node-antigravity-stop-${ordinal}`),
++              providerThread,
++              message: {
++                createdBy: "user" as const,
++                creationSource: "web" as const,
++                messageId: MessageId.make(`message-antigravity-stop-${ordinal}`),
++                text: `turn ${ordinal}`,
++                attachments: [],
++              },
++              modelSelection,
++              runtimePolicy,
++            };
++          });
++
++        const firstDone = yield* Deferred.make<string>();
++        const secondDone = yield* Deferred.make<string>();
++        yield* session.events.pipe(
++          Stream.runForEach((event) => {
++            if (event.type !== "turn.terminal") return Effect.void;
++            if (event.runOrdinal === 1) return Deferred.succeed(firstDone, event.status).pipe(Effect.asVoid);
++            if (event.runOrdinal === 2) return Deferred.succeed(secondDone, event.status).pipe(Effect.asVoid);
++            return Effect.void;
++          }),
++          Effect.forkScoped,
++        );
++
++        yield* session.startTurn(yield* makeTurnInput(1));
++        assert.equal(yield* Deferred.await(firstDone), "completed");
++        assert.equal(runtimeCreations, 1);
++
++        // Simulate authFlow stopping all owned Antigravity processes externally.
++        assert.isDefined(stopCurrentRuntime);
++        yield* stopCurrentRuntime!;
++
++        yield* session.startTurn(yield* makeTurnInput(2));
++        assert.equal(yield* Deferred.await(secondDone), "completed");
++        assert.equal(runtimeCreations, 2);
++      }).pipe(Effect.provide(layerSession)),
++  );
+ });
+diff --git a/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts
+index c20afa04e3..49129b6207 100644
+--- a/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts
+@@ -152,9 +152,19 @@ export function makeAntigravityAcpAdapterFlavor(
+   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
+     function* (input: AcpAdapterV2RuntimeInput) {
+       const scope = yield* Scope.fork(yield* Effect.scope);
++      const stop = Scope.close(scope, Exit.void).pipe(
++        Effect.andThen(
++          input.onTermination(
++            new EffectAcpErrors.AcpTransportError({
++              detail: "The Antigravity process was stopped.",
++              cause: undefined,
++            }),
++          ),
++        ),
++      );
+       const runtime = yield* options
+         .withProcess(
+-          Scope.close(scope, Exit.void),
++          stop,
+           options.makeRuntime({
+             ...input,
+             clientFileReads: true,
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
+index fcee608e30..f32727b2d8 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
+@@ -35,6 +35,7 @@ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+ import * as Queue from "effect/Queue";
+ import * as Ref from "effect/Ref";
++import * as PubSub from "effect/PubSub";
+ import * as Stream from "effect/Stream";
+ import { TestClock } from "effect/testing";
+ import { HttpServer } from "effect/http";
+@@ -686,6 +687,7 @@ function layerTest(input: {
+   readonly releaseRecorded?: Deferred.Deferred<void>;
+   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
++  readonly providerInstanceRegistryLayer?: Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry>;
+   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+ }) {
+   const layerConfiguredEventSink =
+@@ -786,6 +788,9 @@ function layerTest(input: {
+           input.installationGateLayer ?? ProviderInstallationGate.layer,
+           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
++          ...(input.providerInstanceRegistryLayer === undefined
++            ? []
++            : [input.providerInstanceRegistryLayer]),
+         ),
+       ),
+     ),
+@@ -5917,3 +5922,71 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
+     assert.isTrue(child?.capabilities?.has("device"));
+   }),
+ );
++
++it.effect("ProviderSessionManagerV2 releases sessions when their provider instance is replaced", () =>
++  Effect.gen(function* () {
++    const state = yield* Ref.make(emptyState);
++    const firstInstance = { instanceId: modelSelection.instanceId } as unknown as NonNullable<
++      Effect.Success<ReturnType<ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]["getInstance"]>>
++    >;
++    const secondInstance = { instanceId: modelSelection.instanceId } as unknown as NonNullable<
++      Effect.Success<ReturnType<ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]["getInstance"]>>
++    >;
++    const currentInstanceRef = yield* Ref.make<typeof firstInstance | undefined>(firstInstance);
++    const changes = yield* PubSub.unbounded<void>();
++    const providerInstanceRegistryLayer = Layer.succeed(
++      ProviderInstanceRegistry.ProviderInstanceRegistry,
++      {
++        getInstance: (id) =>
++          id === modelSelection.instanceId ? Ref.get(currentInstanceRef) : Effect.undefined,
++        listInstances: Effect.succeed([]),
++        listUnavailable: Effect.succeed([]),
++        streamChanges: Stream.fromPubSub(changes),
++        subscribeChanges: PubSub.subscribe(changes),
++      },
++    );
++
++    const effect = Effect.gen(function* () {
++      const eventSink = yield* EventSink.EventSinkV2;
++      const idAllocator = yield* IdAllocator.IdAllocatorV2;
++      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
++      const now = yield* DateTime.now;
++      const threadId = ThreadId.make("thread-provider-session-manager-instance-replaced");
++      const providerSessionId = yield* idAllocator.allocate.providerSession({
++        providerInstanceId: modelSelection.instanceId,
++        threadId,
++      });
++      yield* eventSink.write({
++        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
++      });
++
++      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
++      assert.equal((yield* Ref.get(state)).openCount, 1);
++      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
++
++      // Replace the instance without notifying yet: open() must release the stale session synchronously.
++      yield* Ref.set(currentInstanceRef, secondInstance);
++      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
++      assert.equal((yield* Ref.get(state)).closeCount, 1);
++      assert.equal((yield* Ref.get(state)).openCount, 2);
++
++      // Replace the instance again and notify via streamChanges: get() sees the released session.
++      const thirdInstance = { instanceId: modelSelection.instanceId } as unknown as typeof firstInstance;
++      yield* Ref.set(currentInstanceRef, thirdInstance);
++      yield* PubSub.publish(changes, undefined);
++      yield* Effect.yieldNow;
++      assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
++      assert.equal((yield* Ref.get(state)).closeCount, 2);
++    });
++
++    yield* effect.pipe(
++      Effect.provide(
++        layerTest({
++          state,
++          idleTimeoutMs: 60_000,
++          providerInstanceRegistryLayer,
++        }),
++      ),
++    );
++  }),
++);
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+index dd573acb1f..6ddd9cb6ec 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+@@ -53,7 +53,9 @@ import {
+ } from "../observability/Metrics.ts";
+ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
++import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+ import * as ProjectService from "../project/ProjectService.ts";
++import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+@@ -327,6 +329,7 @@ interface LiveSessionEntry {
+   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
+   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
+   readonly openedWithLinkedEnvironments: boolean | null | undefined;
++  readonly openedWithInstance: ProviderInstance | undefined;
+   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
+   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
+   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
+@@ -463,6 +466,9 @@ export const layerWithOptions = (
+       /** Unreadable settings must preserve explicit browser-access opt-outs. */
+       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
++      const providerInstances = yield* Effect.serviceOption(
++        ProviderInstanceRegistry.ProviderInstanceRegistry,
++      );
+       const eventSink = yield* EventSink.EventSinkV2;
+       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
+       const promptSuggestionStore = yield* SubscriptionRef.make<
+@@ -2342,6 +2348,26 @@ export const layerWithOptions = (
+         );
+       });
+ 
++      const releaseForReplacedInstance = Effect.fn(
++        "ProviderSessionManager.releaseForReplacedInstance",
++      )(function* (entry: LiveSessionEntry) {
++        if (Option.isNone(providerInstances) || entry.openedWithInstance === undefined) {
++          return false;
++        }
++        const currentInstance = yield* providerInstances.value.getInstance(
++          entry.runtime.instanceId,
++        );
++        if (currentInstance === entry.openedWithInstance) {
++          return false;
++        }
++        yield* releaseEntry({
++          providerSessionId: entry.runtime.providerSessionId,
++          reason: "manual_shutdown",
++          detail: `Provider instance ${entry.runtime.instanceId} was reloaded.`,
++        }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
++        return true;
++      });
++
+       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
+       const releaseForLinkedEnvironments = Effect.fn(
+         "ProviderSessionManager.releaseForLinkedEnvironments",
+@@ -3149,6 +3175,25 @@ export const layerWithOptions = (
+           Effect.ensuring(closeScopeWithin(sessionScopes, { reason: "server_shutdown" })),
+         ),
+       );
++      if (Option.isSome(providerInstances) && providerInstances.value.streamChanges !== undefined) {
++        yield* providerInstances.value.streamChanges.pipe(
++          Stream.runForEach(() =>
++            Ref.get(sessions).pipe(
++              Effect.flatMap((current) =>
++                Effect.forEach(
++                  [...current.values()],
++                  (entry) => releaseForReplacedInstance(entry),
++                  { concurrency: "unbounded", discard: true },
++                ),
++              ),
++            ),
++          ),
++          Effect.catchCause((cause) =>
++            Effect.logWarning("orchestration-v2.provider-instance-watch-failed", { cause }),
++          ),
++          Effect.forkIn(layerScope),
++        );
++      }
+ 
+       return ProviderSessionManagerV2.of({
+         shutdown,
+@@ -3171,7 +3216,10 @@ export const layerWithOptions = (
+               }
+               const key = sessionKey(input.providerSessionId);
+               const live = (yield* Ref.get(sessions)).get(key);
+-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
++              if (live !== undefined) {
++                const replaced = yield* releaseForReplacedInstance(live);
++                if (!replaced) yield* releaseForLinkedEnvironments(live);
++              }
+               const existing = (yield* Ref.get(sessions)).get(key);
+               if (existing !== undefined) {
+                 const attached = existing.attachedThreadIds.has(input.threadId);
+@@ -3192,6 +3240,9 @@ export const layerWithOptions = (
+                 return existing.exposedRuntime;
+               }
+ 
++              const openedWithInstance = Option.isSome(providerInstances)
++                ? yield* providerInstances.value.getInstance(input.modelSelection.instanceId)
++                : undefined;
+               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(
+                 Effect.mapError(
+                   (cause) =>
+@@ -3282,6 +3333,7 @@ export const layerWithOptions = (
+                 attachedThreadIds: new Set([input.threadId]),
+                 loadedProviderThreadKeyByThread: new Map(),
+                 openedWithLinkedEnvironments,
++                openedWithInstance,
+                 linkedEnvironmentsByThread: new Map(),
+                 mcpCredentialIdByThread:
+                   mcpCredentialId === undefined
+@@ -3348,6 +3400,9 @@ export const layerWithOptions = (
+             if (entry === undefined) {
+               return Option.none<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+             }
++            if (yield* releaseForReplacedInstance(entry)) {
++              return Option.none<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
++            }
+             yield* touchActivity(providerSessionId);
+             return Option.some(entry.exposedRuntime);
+           },
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 908c99e4ea..e930c22846 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -9347,18 +9347,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                       error.success._tag === "AcpRequestError" &&
+                       error.success.code === -32800);
+                   const failure = Cause.squash(cause);
++                  // An agent that answered with an error may still finish tools it started,
++                  // never pending ones; any other failure means its process or pipe is gone.
++                  const agentAnswered =
++                    Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+                   // A resumed prompt stands in for an outcome failure, which always restarts.
+                   if (
+                     !interrupted &&
+-                    (context.outcomeResumed ||
++                    (!agentAnswered ||
++                      context.outcomeResumed ||
+                       flavor.restartRuntimeAfterPromptError?.(failure) === true)
+                   ) {
+                     yield* Ref.set(runtimeRestartRequired, true);
+                   }
+-                  // An agent that answered with an error may still finish tools it started,
+-                  // never pending ones; any other failure means its process or pipe is gone.
+-                  const agentAnswered =
+-                    Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+                   if (!interrupted) {
+                     yield* terminalizeOpenForegroundTools(context, "failed", {
+                       unstartedOnly: agentAnswered,
