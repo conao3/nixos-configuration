@@ -167,6 +167,7 @@
         logseq
         microsandbox
         moonlight-qt
+        neothesia
         ollama
         pavucontrol
         pciutils
