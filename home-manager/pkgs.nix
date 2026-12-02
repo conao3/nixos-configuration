@@ -33,6 +33,9 @@
       document-packet = inputs.document-packet.packages.${system}.default;
       ghq-sync = pkgs.callPackage ../pkgs/ghq-sync.nix { };
       idea-routine = inputs.idea-routine.packages.${system}.default;
+      latest-model = pkgs.writeShellScriptBin "latest-model" ''
+        exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/latest-model.py" "$@"
+      '';
       lightpanda = pkgs.callPackage ../pkgs/lightpanda.nix { };
       mo = pkgs.callPackage ../pkgs/mo.nix { };
       musewire = inputs.musewire.packages.${system}.default;
@@ -60,7 +63,7 @@
         exec ${pkgs.nodejs_24}/bin/npx --yes wrangler@4.62.0 "$@"
       '';
       pick-model = pkgs.writeShellScriptBin "pick-model" ''
-        exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/agents-share/tools/pick-model.py" "$@"
+        exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py" "$@"
       '';
       inherit
         (pkgs.callPackage ../pkgs/dev.nix {
@@ -110,6 +113,7 @@
         idea-routine
         imagemagick
         inetutils
+        latest-model
         libgccjit
         mo
         modal

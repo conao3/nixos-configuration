@@ -1,0 +1,181 @@
+# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。
+# 説明は agents-share の notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
+
+[[route]]
+id = "fable-codex"
+class = "fable"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "astra"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "fable-opencode-models"
+class = "fable"
+provider = "opencode_agent001"
+launch = "delegate"
+series = "astra"
+status = "no-balance"
+until = ""
+note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "fable-claude"
+class = "fable"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "fable"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "opus-codex"
+class = "opus"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "opus-opencode-models"
+class = "opus"
+provider = "opencode_agent001"
+launch = "delegate"
+series = "sol"
+status = "no-balance"
+until = ""
+note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "opus-claude"
+class = "opus"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "opus"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "sonnet-codex"
+class = "sonnet"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "sonnet-opencode-models"
+class = "sonnet"
+provider = "opencode_agent001"
+launch = "delegate"
+series = "sol"
+status = "no-balance"
+until = ""
+note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "sonnet-claude"
+class = "sonnet"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "sonnet"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "haiku-devin"
+class = "haiku"
+provider = "acp_devin"
+bb_provider = "acp-devin"
+launch = "delegate"
+model = "swe-2-high"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "haiku-codex"
+class = "haiku"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "luna"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "haiku-claude"
+class = "haiku"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "haiku"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "rewrite-devin"
+class = "rewrite"
+provider = "devin"
+launch = "cli"
+model = "gemini-4-argon-medium"
+status = "limited"
+until = "2026-11-22T08:00:00Z"
+note = "Devin の週のクォータを使い切った。日曜 00:00 (太平洋時間) に戻る"
+
+[[route]]
+id = "rewrite-opencode-go"
+class = "rewrite"
+provider = "opencode"
+launch = "cli"
+model = "opencode-go/gemini-4-argon#medium"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "proofread-antigravity"
+class = "proofread"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-neon"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "decision-opencode-free"
+class = "decision"
+provider = "opencode-systemone"
+launch = "api"
+model = "jev-1.13-free"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "decision-opencode-models"
+class = "decision"
+provider = "opencode-systemone"
+launch = "api"
+model = "jev-1.14"
+status = "no-balance"
+until = ""
+note = "OpenCode Models (opencode/*) の従量課金の残高なし"
