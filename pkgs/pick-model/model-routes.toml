@@ -131,6 +131,16 @@ until = ""
 note = ""
 
 [[route]]
+id = "write-antigravity"
+class = "write"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-neon"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
 id = "rewrite-devin"
 class = "rewrite"
 provider = "devin"
