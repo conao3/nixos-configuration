@@ -156,6 +156,14 @@ lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
     Environment=BB_CLAUDE_CODE_EXECUTABLE=${profileBin}/claude
   '';
 
+  xdg.configFile."systemd/user/bb-host-daemon-.service.d/scheduling.conf" = lib.mkIf isServer {
+    text = ''
+      [Service]
+      Nice=10
+      CPUWeight=50
+    '';
+  };
+
   home.activation.configureBb = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     $DRY_RUN_CMD ${bbConfigure}
   '';
