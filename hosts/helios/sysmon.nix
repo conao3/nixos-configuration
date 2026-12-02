@@ -77,6 +77,7 @@ in
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* *:*:00";
+      AccuracySec = "1s";
       Persistent = false;
     };
   };

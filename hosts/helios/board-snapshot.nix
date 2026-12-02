@@ -36,7 +36,8 @@ in
   systemd.user.timers.board-snapshot-update = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/5";
+      OnCalendar = "*:0/5:20";
+      AccuracySec = "5s";
       Persistent = true;
     };
   };
