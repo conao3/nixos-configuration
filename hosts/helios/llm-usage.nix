@@ -235,7 +235,8 @@ in
     claude-usage-update = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "*:0/15";
+        OnCalendar = "*:2/15:20";
+        AccuracySec = "5s";
         Persistent = true;
       };
     };
@@ -243,7 +244,8 @@ in
     codex-usage-update = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "*:0/15";
+        OnCalendar = "*:4/15:20";
+        AccuracySec = "5s";
         Persistent = true;
       };
     };
@@ -251,7 +253,8 @@ in
     devin-usage-update = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "*:0/15";
+        OnCalendar = "*:6/15:20";
+        AccuracySec = "5s";
         Persistent = true;
       };
     };
@@ -259,7 +262,8 @@ in
     antigravity-usage-update = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "*:0/15";
+        OnCalendar = "*:8/15:20";
+        AccuracySec = "5s";
         Persistent = true;
       };
     };

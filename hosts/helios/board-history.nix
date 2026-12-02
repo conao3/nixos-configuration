@@ -57,7 +57,8 @@ in
   systemd.user.timers.board-history-update = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/15";
+      OnCalendar = "*:1/15:20";
+      AccuracySec = "5s";
       Persistent = true;
     };
   };
