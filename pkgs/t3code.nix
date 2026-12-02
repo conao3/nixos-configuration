@@ -7,7 +7,7 @@ let
   llmAgents = inputs.llm-agents.packages.${system};
   llmAgentsPkgs = inputs.llm-agents.inputs.nixpkgs.legacyPackages.${system};
   orchestrationPromptCmd = pkgs.writeShellScript "t3-orchestration-prompt" ''
-    script="$HOME/ghq/github.com/conao3/agents-share/tools/pick-model.py"
+    script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py"
     if [ -f "$script" ]; then
       exec ${pkgs.python3}/bin/python3 "$script" prompt
     fi

@@ -121,7 +121,7 @@ index f8536f8..dbf6936 100644
 +    const home = NodeOS.homedir();
 +    signatures.push(
 +      statSignature(
-+        NodePath.join(home, "ghq/github.com/conao3/agents-share/src/notes/model-routes.toml"),
++        NodePath.join(home, "ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/model-routes.toml"),
 +      ),
 +    );
 +    signatures.push(statSignature(NodePath.join(home, ".t3/userdata/settings.json")));

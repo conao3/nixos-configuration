@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Unit tests for pick-model.py."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+TOOL_PATH = pathlib.Path(__file__).resolve().parents[1] / "pick-model" / "pick-model.py"
+SPEC = importlib.util.spec_from_file_location("pick_model", TOOL_PATH)
+assert SPEC is not None and SPEC.loader is not None
+pick_model = importlib.util.module_from_spec(SPEC)
+sys.modules["pick_model"] = pick_model
+SPEC.loader.exec_module(pick_model)
+
+SAMPLE_ROUTES = """# sample routes
+[[route]]
+id = "fable-codex"
+class = "fable"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "astra"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "fable-claude"
+class = "fable"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "fable"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "opus-codex"
+class = "opus"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "opus-opencode-models"
+class = "opus"
+provider = "opencode_agent001"
+launch = "delegate"
+series = "sol"
+status = "no-balance"
+until = ""
+note = "no balance"
+
+[[route]]
+id = "opus-claude"
+class = "opus"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "opus"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "haiku-devin"
+class = "haiku"
+provider = "acp_devin"
+bb_provider = "acp-devin"
+launch = "delegate"
+model = "swe-2-high"
+status = "available"
+until = ""
+note = ""
+"""
+
+
+def write_json(path: pathlib.Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+class PickModelTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.routes_path = self.root / "pkgs" / "pick-model" / "model-routes.toml"
+        self.routes_path.parent.mkdir(parents=True)
+        self.routes_path.write_text(SAMPLE_ROUTES, encoding="utf-8")
+        self.last_path = self.root / "state" / "last.json"
+        self.t3_dir = self.root / ".t3"
+        self.home_dir = self.root / "home"
+        self.home_dir.mkdir(parents=True, exist_ok=True)
+
+        write_json(
+            self.t3_dir / "userdata" / "settings.json",
+            {
+                "providerInstances": {
+                    "codex_agent001": {"driver": "codex"},
+                    "claude_conao3": {"driver": "claudeAgent"},
+                    "claude_agent001": {"driver": "claudeAgent", "enabled": False},
+                    "opencode_agent001": {"driver": "opencode", "enabled": True},
+                }
+            },
+        )
+        write_json(
+            self.t3_dir / "caches" / "codex_agent001.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "gpt-6.1-sol",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "reasoningEffort",
+                                    "type": "select",
+                                    "options": [{"id": "low", "isDefault": True}, {"id": "high"}],
+                                }
+                            ]
+                        },
+                    },
+                    {
+                        "slug": "gpt-6.2-sol",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "reasoningEffort",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "low", "isDefault": True},
+                                        {"id": "medium"},
+                                        {"id": "high"},
+                                        {"id": "xhigh"},
+                                    ],
+                                }
+                            ]
+                        },
+                    },
+                ],
+            },
+        )
+        write_json(
+            self.t3_dir / "caches" / "claude_conao3.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "claude-opus-5",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "effort",
+                                    "type": "select",
+                                    "options": [{"id": "medium", "isDefault": True}, {"id": "high"}],
+                                }
+                            ]
+                        },
+                    },
+                    {
+                        "slug": "claude-opus-5-5",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "effort",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "low"},
+                                        {"id": "medium", "isDefault": True},
+                                        {"id": "high"},
+                                        {"id": "max"},
+                                    ],
+                                }
+                            ]
+                        },
+                    },
+                ],
+            },
+        )
+
+        self.patchers = [
+            mock.patch.object(pick_model, "ROUTES", self.routes_path),
+            mock.patch.object(pick_model, "LAST", self.last_path),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+        self.addCleanup(self._stop_patchers)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _stop_patchers(self) -> None:
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+
+    def run_command(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["pick-model", *args]), redirect_stdout(stdout), redirect_stderr(stderr):
+            pick_model.main()
+        return stdout.getvalue(), stderr.getvalue()
+
+    def prefer(self, target, *args):
+        stdout, _ = self.run_command("prefer", target, "--t3-dir", str(self.t3_dir), *args)
+        return json.loads(stdout)
+
+    def route_ids(self, cls):
+        return [r["id"] for r in pick_model.load() if r["class"] == cls]
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def init_git(self):
+        self.git("init", "--quiet", "--template=")
+        self.git("config", "user.name", "Pick Model Test")
+        self.git("config", "user.email", "pick-model@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", str(self.root / "no-hooks"))
+        self.git("add", "--", str(self.routes_path))
+        self.git("commit", "-qm", "Initial routes")
+        (self.root / "unrelated.txt").write_text("staged separately\n", encoding="utf-8")
+        self.git("add", "--", "unrelated.txt")
+
+    def assert_route_commit(self, message):
+        self.assertEqual(self.git("log", "-1", "--format=%s"), message)
+        self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "pkgs/pick-model/model-routes.toml")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "unrelated.txt")
+
+    def test_resolve_is_deterministic_and_ignores_last_json(self) -> None:
+        write_json(self.last_path, {"opus:sol": "opus-codex", "opus:opus": "opus-claude"})
+        for _ in range(3):
+            payload, ok = pick_model.build_resolve_payload(
+                "opus",
+                effort="high",
+                t3_dir=self.t3_dir,
+                include_all=True,
+            )
+            self.assertTrue(ok)
+            self.assertEqual(payload["route"], "opus-codex")
+            self.assertEqual(
+                payload["target"],
+                {
+                    "providerInstanceId": "codex_agent001",
+                    "model": "gpt-6.2-sol",
+                    "options": {"reasoningEffort": "high"},
+                },
+            )
+            self.assertEqual(
+                payload["fallbacks"],
+                [
+                    {
+                        "route": "opus-claude",
+                        "target": {
+                            "providerInstanceId": "claude_conao3",
+                            "model": "claude-opus-5-5",
+                            "options": {"effort": "high"},
+                        },
+                    }
+                ],
+            )
+            skipped = [e for e in payload["evaluated"] if not e["usable"]]
+            self.assertEqual(len(skipped), 1)
+            self.assertEqual(skipped[0]["route"], "opus-opencode-models")
+            self.assertEqual(skipped[0]["reason"], "status=no-balance")
+
+    def test_resolve_skips_disabled_and_limited_and_uses_codex_fallback(self) -> None:
+        # Mark codex limited in the future -> falls back to claude
+        pick_model.cmd_mark(
+            argparse.Namespace(
+                id="opus-codex",
+                status="limited",
+                until="2099-01-01T00:00:00Z",
+                note="rate limit",
+                no_sync=False,
+            )
+        )
+        payload, ok = pick_model.build_resolve_payload("opus", effort="high", t3_dir=self.t3_dir)
+        self.assertTrue(ok)
+        self.assertEqual(payload["route"], "opus-claude")
+
+        # Mark available again, disable in settings.json -> skipped
+        pick_model.cmd_mark(argparse.Namespace(id="opus-codex", status="available", until="", note="", no_sync=False))
+        write_json(
+            self.t3_dir / "userdata" / "settings.json",
+            {"providerInstances": {"codex_agent001": {"enabled": False}}},
+        )
+        payload, ok = pick_model.build_resolve_payload("opus", effort="high", t3_dir=self.t3_dir, include_all=True)
+        self.assertTrue(ok)
+        self.assertEqual(payload["route"], "opus-claude")
+        self.assertEqual(payload["evaluated"][0]["reason"], "disabled in T3 settings")
+
+        # Re-enable in settings.json, remove T3 cache, and verify fallback to codex models_cache.json
+        write_json(
+            self.t3_dir / "userdata" / "settings.json",
+            {"providerInstances": {"codex_agent001": {"enabled": True}}},
+        )
+        (self.t3_dir / "caches" / "codex_agent001.json").unlink()
+        write_json(
+            self.home_dir / ".agents" / ".codex.agent001" / "models_cache.json",
+            {
+                "models": [
+                    {
+                        "slug": "gpt-6.3-sol",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    }
+                ]
+            },
+        )
+        usable_entries, _ = pick_model.resolve_t3_routes(
+            "opus",
+            effort="high",
+            t3_dir=self.t3_dir,
+            home_dir=self.home_dir,
+        )
+        self.assertEqual(usable_entries[0]["route"], "opus-codex")
+        self.assertEqual(
+            usable_entries[0]["target"],
+            {
+                "providerInstanceId": "codex_agent001",
+                "model": "gpt-6.3-sol",
+                "options": {"reasoningEffort": "high"},
+            },
+        )
+
+    def test_prefer_round_trip_preserves_other_classes(self) -> None:
+        before_fable = self.route_ids("fable")
+        before_haiku = self.route_ids("haiku")
+
+        after_claude = self.prefer("claude", "--class", "opus")
+        self.assertEqual(after_claude["route"], "opus-claude")
+        self.assertEqual(after_claude["updatedClasses"], ["opus"])
+        self.assertEqual(
+            self.route_ids("opus"),
+            ["opus-claude", "opus-codex", "opus-opencode-models"],
+        )
+        self.assertEqual(self.route_ids("fable"), before_fable)
+        self.assertEqual(self.route_ids("haiku"), before_haiku)
+
+        after_codex = self.prefer("codex", "--class", "opus")
+        self.assertEqual(after_codex["route"], "opus-codex")
+        self.assertEqual(
+            self.route_ids("opus"),
+            ["opus-codex", "opus-claude", "opus-opencode-models"],
+        )
+
+    def test_prefer_defaults_and_all(self) -> None:
+        routes = pick_model.load()
+        codex = next(r for r in routes if r["id"] == "opus-codex")
+        claude = next(r for r in routes if r["id"] == "opus-claude")
+        routes.extend([
+            dict(codex, id="sonnet-codex", **{"class": "sonnet"}),
+            dict(claude, id="sonnet-claude", **{"class": "sonnet"}),
+            dict(codex, id="haiku-codex", **{"class": "haiku"}),
+            dict(claude, id="haiku-claude", **{"class": "haiku"}),
+        ])
+        pick_model.save(routes)
+        before_haiku = self.route_ids("haiku")
+
+        default = self.prefer("claude")
+        self.assertEqual(default["updatedClasses"], ["fable", "opus", "sonnet"])
+        for cls in default["updatedClasses"]:
+            self.assertEqual(self.route_ids(cls)[0], f"{cls}-claude")
+        self.assertEqual(self.route_ids("haiku"), before_haiku)
+
+        all_classes = self.prefer("codex", "--class", "all")
+        self.assertCountEqual(all_classes["updatedClasses"], ["fable", "opus", "sonnet", "haiku"])
+        for cls in all_classes["updatedClasses"]:
+            self.assertEqual(self.route_ids(cls)[0], f"{cls}-codex")
+
+    def test_board_follows_table_order_and_claude_web_filters_routes(self) -> None:
+        routes = pick_model.load()
+        codex = next(r for r in routes if r["id"] == "opus-codex")
+        routes.append(dict(codex, id="opus-codex-backup", provider="codex_agent002"))
+        pick_model.save(routes)
+        for name in ("agent001", "agent002"):
+            write_json(
+                self.home_dir / ".agents" / f".codex.{name}" / "models_cache.json",
+                {"models": [{"slug": "gpt-6.2-sol", "supported_reasoning_levels": [{"effort": "high"}]}]},
+            )
+        write_json(self.last_path, {"opus:sol": "opus-codex"})
+        with mock.patch.object(pathlib.Path, "home", return_value=self.home_dir):
+            stdout, _ = self.run_command("board", "opus", "--harness", "t3", "--effort", "high")
+            self.assertEqual(json.loads(stdout)["route"], "opus-codex")
+            stdout, _ = self.run_command("board", "opus", "--harness", "claudecodeweb")
+            self.assertEqual(json.loads(stdout), {"route": "opus-claude", "provider": "claude", "model": "opus"})
+
+            self.prefer("claude", "--class", "opus")
+            stdout, _ = self.run_command("board", "opus", "--harness", "t3", "--effort", "high")
+            self.assertEqual(json.loads(stdout)["route"], "opus-claude")
+
+    def test_prefer_and_mark_commit_only_the_route_table(self) -> None:
+        self.init_git()
+        with mock.patch.object(pick_model.shutil, "which") as which, mock.patch.object(pick_model, "sync_repo") as sync:
+            payload = self.prefer("claude", "--class", "opus", "--no-sync")
+            self.assertEqual(payload["route"], "opus-claude")
+            self.assert_route_commit("pick-model: prefer claude (opus)")
+
+            stdout, _ = self.run_command("mark", "opus-codex", "no-balance", "--no-sync")
+            self.assertEqual(stdout, "")
+            self.assert_route_commit("pick-model: mark opus-codex no-balance")
+            self.assertEqual(self.git("rev-list", "--count", "HEAD"), "3")
+
+            self.run_command("mark", "opus-codex", "no-balance", "--no-sync")
+            self.assertEqual(self.git("rev-list", "--count", "HEAD"), "3")
+            which.assert_not_called()
+            sync.assert_not_called()
+
+    def test_sync_uses_local_and_peer_and_keeps_json_on_stdout(self) -> None:
+        self.init_git()
+        local = ["/test/bin/ghq-sync", f"--repo={self.root}"]
+        peer = [
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "conao-nixos-helios",
+            "ghq-sync", '--repo="$HOME/ghq/github.com/conao3/nixos-configuration"',
+        ]
+        run_git = subprocess.run
+        sync_commands = []
+
+        def run(command, **kwargs):
+            if command[0] == "git":
+                return run_git(command, **kwargs)
+            sync_commands.append(command)
+            if command == local:
+                return subprocess.CompletedProcess(command, 0, stdout="PUSHED (1 commits)\n")
+            return subprocess.CompletedProcess(command, 255, stdout="peer offline\n")
+
+        with (
+            mock.patch.object(pick_model.shutil, "which", return_value=local[0]),
+            mock.patch.object(pick_model.socket, "gethostname", return_value="conao-nixos-eos"),
+            mock.patch.object(pick_model.subprocess, "run", side_effect=run),
+        ):
+            stdout, stderr = self.run_command("prefer", "claude", "--t3-dir", str(self.t3_dir), "--class", "opus")
+
+        self.assertEqual(json.loads(stdout)["route"], "opus-claude")
+        self.assertEqual(sync_commands, [local, peer])
+        self.assertIn("PUSHED (1 commits)", stderr)
+        self.assertIn("warning: ghq-sync on conao-nixos-helios: peer offline", stderr)
+        self.assert_route_commit("pick-model: prefer claude (opus)")
+
+    def test_prompt_output_size_and_targets(self) -> None:
+        rendered = pick_model.render_prompt(cls="opus", effort="high", t3_dir=self.t3_dir)
+        self.assertLess(len(rendered.encode("utf-8")), 3800)
+        self.assertNotIn("·", rendered)
+        self.assertNotIn("—", rendered)
+        self.assertIn("delegate_task", rendered)
+        self.assertIn("Anti-recursion rule", rendered)
+        self.assertIn('"providerInstanceId": "codex_agent001"', rendered)
+        self.assertIn('"model": "gpt-6.2-sol"', rendered)
+        self.assertIn('"providerInstanceId": "claude_conao3"', rendered)
+        self.assertIn('"model": "claude-opus-5-5"', rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()
