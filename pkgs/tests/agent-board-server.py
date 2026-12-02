@@ -1,8 +1,12 @@
+import hashlib
 import importlib.util
+import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
 from unittest import mock
 
 
@@ -11,7 +15,7 @@ TASK = "9445"
 CLAIM = {"actor": "local:user:conao+runner-claudecodeweb"}
 
 
-def load(root):
+def load(root, board_url="http://127.0.0.1/api/board"):
     (root / "hosts.json").write_text('["helios"]')
     (root / "slots.json").write_text('{"helios": 5, "claudecodeweb": 20}')
     env = {
@@ -21,6 +25,9 @@ def load(root):
         "AGENT_BOARD_VIEW": "http://127.0.0.1",
         "AGENT_BOARD_BB": "bb",
         "AGENT_BOARD_CLAUDE_CONFIG_DIR": str(root),
+        "BOARD_URL": board_url,
+        "BOARD_PROFILE": "server-helios",
+        "XDG_CONFIG_HOME": str(root / "config"),
         "XDG_STATE_HOME": str(root),
     }
     with mock.patch.dict(os.environ, env):
@@ -51,7 +58,7 @@ class CloudWaitTest(unittest.TestCase):
 
     def wait(self, *reads):
         with (
-            mock.patch.object(self.server, "vb_json", side_effect=reads),
+            mock.patch.object(self.server, "board_thread", side_effect=reads),
             mock.patch.object(self.server.time, "sleep", side_effect=[None] * (len(reads) - 1) + [StillWaiting]),
         ):
             return self.server.wait(TASK, "claudecodeweb", "claudecodeweb", "session_1", 10)
@@ -77,7 +84,7 @@ class CloudWaitTest(unittest.TestCase):
         self.server.running[TASK] = ("claudecodeweb", "work/dev")
         self.server.save_task(TASK, "session_1", 10)
         with (
-            mock.patch.object(self.server, "vb_json", return_value=shown("canceled")),
+            mock.patch.object(self.server, "board_thread", return_value=shown("canceled")),
             mock.patch.object(self.server, "vb") as vb,
             mock.patch.object(self.server.time, "sleep", side_effect=StillWaiting),
         ):
@@ -85,6 +92,158 @@ class CloudWaitTest(unittest.TestCase):
         self.assertEqual(self.server.running, {})
         self.assertFalse(self.server.task_file(TASK).exists())
         vb.assert_not_called()
+
+
+class BbWaitTest(unittest.TestCase):
+    def test_an_immediate_wait_failure_is_rate_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = load(Path(directory))
+            with (
+                mock.patch.object(server.subprocess, "run", side_effect=[mock.Mock(returncode=4), mock.Mock(returncode=0)]) as wait,
+                mock.patch.object(server, "bb_thread", return_value={"thread": {"status": "running"}}),
+                mock.patch.object(server, "run", return_value="DONE") as run,
+                mock.patch.object(server.time, "sleep") as sleep,
+            ):
+                self.assertEqual(server.wait(TASK, "helios", "bb", "thread_1", 0), "DONE")
+        self.assertEqual(wait.call_args_list, [mock.call(["bb", "thread", "wait", "thread_1", "--status", "idle", "--timeout", "1m"], capture_output=True)] * 2)
+        self.assertEqual(sleep.call_args_list, [mock.call(5), mock.call(10), mock.call(5)])
+        run.assert_called_once_with("bb", "thread", "output", "thread_1")
+
+
+class BoardHttpTest(unittest.TestCase):
+    CLAIMED = "/api/board/tasks?channel=work%2F&state=claimed&limit=500"
+    READY = "/api/board/tasks?channel=work%2F&state=ready&limit=500"
+    ACTORS = "/api/board/actors"
+
+    def setUp(self):
+        self.requests = []
+        self.responses = {self.CLAIMED: (200, {"tasks": []}), self.READY: (200, {"tasks": []})}
+        requests, responses = self.requests, self.responses
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization"), self.headers.get("X-Board-Profile")))
+                status, payload = responses.get(self.path, (404, {}))
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+            def log_message(self, *_):
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = Thread(target=httpd.serve_forever)
+        worker.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(httpd.shutdown)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.url = f"http://127.0.0.1:{httpd.server_port}/api/board"
+        self.server = load(root, self.url + "/")
+        self.credential = root / "config/board/local" / (hashlib.sha256(self.url.encode()).hexdigest()[:32] + ".json")
+        self.credential.parent.mkdir(parents=True)
+        self.save_token("local-token")
+        self.enterContext(mock.patch.dict(os.environ, {"BOARD_TOKEN": ""}))
+
+    def save_token(self, token, url=None):
+        self.credential.write_text(json.dumps({"url": url or self.url, "token": token}))
+
+    def task(self, task_id, channel, *, host="helios", harness=None, principal="person", claim=None):
+        labels = {"host": host}
+        if harness is not None:
+            labels["harness"] = harness
+        return {"message": {"id": task_id, "channel": channel, "labels": labels, "by": {"principal": principal}, "task": {"claim": claim}}}
+
+    def test_idle_poll_only_lists_ready_tasks(self):
+        with (
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(self.server.time, "sleep", side_effect=(None, StillWaiting)) as sleep,
+            self.assertRaises(StillWaiting),
+        ):
+            self.server.dispatch()
+        vb.assert_not_called()
+        self.assertEqual(sleep.call_args_list, [mock.call(10), mock.call(10)])
+        self.assertEqual(self.requests, [(path, "Bearer local-token", "server-helios") for path in (self.CLAIMED, self.READY, self.READY)])
+
+    def test_dispatch_resumes_owned_claims_and_prioritizes_eligible_tasks(self):
+        self.responses[self.CLAIMED] = (200, {"tasks": [
+            self.task("1", "work/busy", harness="bb", claim={"actor": "person+runner-helios"}),
+            self.task("2", "work/free", harness="bb", claim={"actor": "person+other-runner"}),
+        ]})
+        self.responses[self.READY] = (200, {"tasks": [
+            self.task("3", "work/free", principal="service"),
+            self.task("4", "work/free", host="unknown"),
+            self.task("5", "work/busy"),
+            self.task("7", "work/free"),
+            self.task("6", "work/free"),
+        ]})
+        self.responses[self.ACTORS] = (200, {"actors": [{"id": "person", "kind": "person"}, {"id": "service", "kind": "service"}]})
+        self.server.SLOTS["helios"] = 2
+        self.server.save_task("6", "stale-thread", 0)
+
+        def begin(task, host, harness, channel):
+            self.server.running[task] = (host, channel)
+
+        with (
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(self.server, "reachable", return_value=True) as reachable,
+            mock.patch.object(self.server, "begin", side_effect=begin) as start,
+            mock.patch.object(self.server.time, "sleep", side_effect=StillWaiting),
+            self.assertRaises(StillWaiting),
+        ):
+            self.server.dispatch()
+        self.assertEqual([path for path, _, _ in self.requests], [self.CLAIMED, self.READY, self.ACTORS])
+        self.assertEqual(vb.call_args_list, [
+            mock.call("tasks", "renew", "1", "--as", "runner-helios"),
+            mock.call("tasks", "claim", "6", "--as", "runner-helios"),
+            mock.call("label", "6", "harness=bb"),
+        ])
+        self.assertEqual(start.call_args_list, [mock.call("1", "helios", "bb", "work/busy"), mock.call("6", "helios", "bb", "work/free")])
+        reachable.assert_called_once_with("helios", "bb")
+        self.assertFalse(self.server.task_file("6").exists())
+
+    def test_dispatch_retries_http_failures(self):
+        self.responses[self.READY] = (503, {})
+
+        def sleep(seconds):
+            self.assertEqual(seconds, 10)
+            if self.responses[self.READY][0] == 200:
+                raise StillWaiting
+            self.responses[self.READY] = (200, {"tasks": []})
+
+        with (
+            mock.patch.object(self.server, "log") as log,
+            mock.patch.object(self.server.time, "sleep", side_effect=sleep),
+            self.assertRaises(StillWaiting),
+        ):
+            self.server.dispatch()
+        log.assert_called_once()
+        self.assertIn("HTTP Error 503", log.call_args.args[0])
+        self.assertEqual([path for path, _, _ in self.requests], [self.CLAIMED, self.READY, self.READY])
+
+    def test_cloud_poll_reads_thread_and_picks_up_token_rotation(self):
+        path = f"/api/board/messages/{TASK}"
+        self.responses[path] = (200, shown("claimed"))
+
+        def sleep(seconds):
+            self.assertEqual(seconds, 20)
+            self.save_token("new-token")
+            self.responses[path] = (200, shown("claimed", (11, "ok\nDONE")))
+
+        with mock.patch.object(self.server.time, "sleep", side_effect=sleep):
+            self.assertEqual(self.server.wait(TASK, "claudecodeweb", "claudecodeweb", "session_1", 10), "ok\nDONE")
+        self.assertEqual(self.requests, [(path, "Bearer local-token", "server-helios"), (path, "Bearer new-token", "server-helios")])
+
+    def test_explicit_token_takes_precedence_over_local_credential(self):
+        self.save_token("wrong-token", url="http://127.0.0.1:1/api/board")
+        with self.assertRaisesRegex(RuntimeError, "invalid local credential"):
+            self.server.board_tasks("ready")
+        with mock.patch.dict(os.environ, {"BOARD_TOKEN": "explicit-token"}):
+            self.assertEqual(self.server.board_tasks("ready"), [])
+        self.assertEqual(self.requests, [(self.READY, "Bearer explicit-token", "server-helios")])
 
 
 if __name__ == "__main__":

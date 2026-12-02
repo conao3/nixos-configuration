@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -6,7 +7,11 @@ import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
 
 HOSTS = json.loads(Path(os.environ["AGENT_BOARD_HOSTS"]).read_text())
 SLOTS = json.loads(Path(os.environ["AGENT_BOARD_SLOTS"]).read_text())
@@ -15,6 +20,12 @@ CLOUD = "claudecodeweb"
 HOST = os.environ["AGENT_BOARD_HOST"]
 VIEW = os.environ["AGENT_BOARD_VIEW"]
 BB = os.environ["AGENT_BOARD_BB"]
+BOARD_URL = os.environ["BOARD_URL"].strip().rstrip("/")
+BOARD_PROFILE = os.environ["BOARD_PROFILE"]
+BOARD_TOKEN_FILE = (
+    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "board/local"
+    / (hashlib.sha256(BOARD_URL.encode()).hexdigest()[:32] + ".json")
+)
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "agent-board"
 PENDING = STATE / "pending"
 TASKS = STATE / "tasks"
@@ -59,12 +70,35 @@ def vb(*args):
     return run("vb", *args)
 
 
-def vb_json(*args):
-    return json.loads(vb(*args, "--json"))
+def board_get(path, **query):
+    try:
+        token = os.environ.get("BOARD_TOKEN")
+        if not token:
+            saved = json.loads(BOARD_TOKEN_FILE.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict) or saved.get("url") != BOARD_URL or not isinstance(saved.get("token"), str):
+                raise RuntimeError(f"invalid local credential in {BOARD_TOKEN_FILE} for {BOARD_URL}")
+            token = saved["token"]
+        request = Request(f"{BOARD_URL}{path}" + (f"?{urlencode(query)}" if query else ""))
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        request.add_unredirected_header("X-Board-Profile", BOARD_PROFILE)
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+    except (OSError, HTTPException, ValueError) as e:
+        if isinstance(e, HTTPError):
+            e.close()
+        raise RuntimeError(f"Board GET {path}: {e}") from e
+
+
+def board_tasks(state):
+    return [t["message"] for t in board_get("/tasks", channel="work/", state=state, limit=500)["tasks"]]
+
+
+def board_thread(task):
+    return board_get(f"/messages/{quote(str(task), safe='')}")
 
 
 def task_root(task):
-    return vb_json("read", str(task))["message"]
+    return board_thread(task)["message"]
 
 
 def machine(host):
@@ -271,7 +305,7 @@ def send(host, harness, thread, text):
 
 
 def last_reply(task):
-    return max((int(r["id"]) for r in vb_json("read", str(task))["replies"]), default=0)
+    return max((int(r["id"]) for r in board_thread(task)["replies"]), default=0)
 
 
 def runs(host, harness, thread):
@@ -330,7 +364,7 @@ def resumed(task, host, harness):
 
 
 def cloud_reply(task, before):
-    shown = vb_json("read", str(task))
+    shown = board_thread(task)
     for reply in sorted(shown["replies"], key=lambda r: int(r["id"])):
         if int(reply["id"]) > before and reply["by"].get("profile") == f"worker-{CLOUD}" and ended(reply["text"]):
             return reply["text"]
@@ -615,8 +649,7 @@ def harness_for(labels):
 
 
 def dispatch():
-    for t in vb_json("tasks", "work/", "--state", "claimed", "--limit", "500")["tasks"]:
-        m = t["message"]
+    for m in board_tasks("claimed"):
         host = m["labels"].get("host")
         if (host in HOSTS or host == CLOUD) and (m["task"]["claim"] or {}).get("actor", "").endswith(f"+{runner(host)}"):
             log(f"{runner(host)} holds task {m['id']}")
@@ -625,8 +658,9 @@ def dispatch():
                 begin(m["id"], host, m["labels"]["harness"], m["channel"])
     while True:
         try:
-            people = {a["id"] for a in vb_json("actors")["actors"] if a["kind"] == "person"}
-            ready = [t["message"] for t in vb_json("tasks", "work/", "--state", "ready", "--limit", "500")["tasks"]]
+            ready = board_tasks("ready")
+            if ready:
+                people = {a["id"] for a in board_get("/actors")["actors"] if a["kind"] == "person"}
             up = {}
             while ready:
                 with critical:
