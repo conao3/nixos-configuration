@@ -17,7 +17,7 @@
           "eos"
         ];
         slots = {
-          helios = 5;
+          helios = 2;
           eos = 5;
           claudecodeweb = 20;
         };
