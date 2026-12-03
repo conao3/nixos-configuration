@@ -36,7 +36,7 @@ let
       send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sellaite-chrome-desktop","version":"1"}}}'
       send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
       send "$(jq -cn --argjson w "$width" --argjson h "$height" \
-        '{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"start_desktop",arguments:{width:$w,height:$h}}}')"
+        '{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"start_desktop",arguments:{width:$w,height:$h,xwayland:false}}}')"
 
       response=""
       while IFS= read -r -t 120 -u "$server_out" line; do
