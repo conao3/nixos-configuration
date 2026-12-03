@@ -4,11 +4,11 @@
 
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
-    pick-model.py resolve [CLASS] [--effort high] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
-    pick-model.py prefer TARGET [--class CLASS|all] [--effort high] [--t3-dir DIR] [--no-sync]
-    pick-model.py prompt [--class opus] [--effort high] [--t3-dir DIR]
-    pick-model.py board opus --harness t3 [--effort high]
-    pick-model.py board opus --harness bb --bb /path/to/bb [--effort high]
+    pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
+    pick-model.py prefer TARGET [--class CLASS|all] [--effort medium] [--t3-dir DIR] [--no-sync]
+    pick-model.py prompt [--class opus] [--effort medium] [--t3-dir DIR]
+    pick-model.py board opus --harness t3 [--effort medium]
+    pick-model.py board opus --harness bb --bb /path/to/bb [--effort medium]
     pick-model.py board opus --harness claudecodeweb
     pick-model.py mark opus-codex limited --until 2026-11-19T21:02:00Z --note '...'
     pick-model.py mark opus-codex available [--no-sync]
@@ -270,7 +270,7 @@ def _resolve_route_from_cache(route, cache, effort):
     return entry["slug"], _select_t3_reasoning_option(entry, effort), None
 
 
-def resolve_t3_routes(cls, effort="high", t3_dir=None, skip=(), now=None, home_dir=None):
+def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home_dir=None):
     t3_path = pathlib.Path(t3_dir) if t3_dir is not None else pathlib.Path.home() / ".t3"
     home_path = pathlib.Path(home_dir) if home_dir is not None else pathlib.Path.home()
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
@@ -352,7 +352,7 @@ def resolve_t3_routes(cls, effort="high", t3_dir=None, skip=(), now=None, home_d
     return usable_entries, evaluated
 
 
-def build_resolve_payload(cls, effort="high", t3_dir=None, skip=(), include_all=False):
+def build_resolve_payload(cls, effort="medium", t3_dir=None, skip=(), include_all=False):
     usable_entries, evaluated = resolve_t3_routes(cls, effort=effort, t3_dir=t3_dir, skip=skip)
     if not usable_entries:
         payload = {"class": cls, "route": None, "target": None, "fallbacks": []}
@@ -542,7 +542,7 @@ def cmd_prefer(args):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
-def render_prompt(cls="opus", effort="high", t3_dir=None):
+def render_prompt(cls="opus", effort="medium", t3_dir=None):
     usable_entries, _ = resolve_t3_routes(cls, effort=effort, t3_dir=t3_dir)
     if not usable_entries:
         return "\n".join([
@@ -605,7 +605,7 @@ def main():
     pick.set_defaults(func=cmd_pick)
     resolve_cmd = sub.add_parser("resolve")
     resolve_cmd.add_argument("cls", metavar="CLASS", nargs="?", default="opus")
-    resolve_cmd.add_argument("--effort", default="high")
+    resolve_cmd.add_argument("--effort", default="medium")
     resolve_cmd.add_argument("--t3-dir")
     resolve_cmd.add_argument("--skip", action="append", default=[])
     resolve_cmd.add_argument("--all", action="store_true")
@@ -613,13 +613,13 @@ def main():
     prefer = sub.add_parser("prefer")
     prefer.add_argument("target", metavar="TARGET")
     prefer.add_argument("--class", dest="cls", default=None)
-    prefer.add_argument("--effort", default="high")
+    prefer.add_argument("--effort", default="medium")
     prefer.add_argument("--t3-dir")
     prefer.add_argument("--no-sync", action="store_true", help="commit locally without syncing")
     prefer.set_defaults(func=cmd_prefer)
     prompt = sub.add_parser("prompt")
     prompt.add_argument("--class", dest="cls", default="opus")
-    prompt.add_argument("--effort", default="high")
+    prompt.add_argument("--effort", default="medium")
     prompt.add_argument("--t3-dir")
     prompt.set_defaults(func=cmd_prompt)
     board = sub.add_parser("board")
