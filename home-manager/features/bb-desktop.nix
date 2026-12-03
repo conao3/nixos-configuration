@@ -90,6 +90,29 @@ let
     "plugin:tweaks/next-attention-thread" = "Alt+o";
   };
 
+  devinTitleCommand = pkgs.writeShellScript "bb-devin-title" ''
+    set -euo pipefail
+    scratch="$("${pkgs.coreutils}/bin/mktemp" -d)"
+    trap '${pkgs.findutils}/bin/find "$scratch" -depth -delete' EXIT
+    export XDG_CONFIG_HOME="$scratch/config"
+    export XDG_DATA_HOME="$scratch/data"
+    export XDG_CACHE_HOME="$scratch/cache"
+    ${pkgs.coreutils}/bin/mkdir -p "$XDG_CONFIG_HOME/devin" "$XDG_DATA_HOME/devin" "$scratch/work"
+    ${pkgs.coreutils}/bin/ln -s "${home}/.agents/.devin.conao3/credentials.toml" "$XDG_DATA_HOME/devin/credentials.toml"
+    ${jq} '{
+      devin,
+      read_config_from: {
+        agents_standard: false, cursor: false, windsurf: false, claude: false, copilot: false,
+        codex: false, kiro: false, opencode: false, zed: false, cloud: false
+      },
+      subagents_enabled: false
+    }' "${home}/.agents/.devin.conao3/config.json" > "$XDG_CONFIG_HOME/devin/config.json"
+    cd "$scratch/work"
+    ${pkgs.coreutils}/bin/timeout --kill-after=3s 50s ${profileBin}/devin \
+      --process-model in-process --permission-mode auto --model swe-2-1-medium \
+      --respect-workspace-trust false --verbosity 0 --prompt-file /dev/stdin --print
+  '';
+
   # The same title instructions as T3 Code's threadTitleInstructions. The
   # plugin pipes its prompt to this command at the end of a thread's first
   # turn and then every tenth user message. tailscaleCommand resolves which
@@ -97,7 +120,11 @@ let
   tweaksSettings = {
     tailscaleCommand = tailscale;
     titleInstructions = "Write the title in English, and end it with category tags separated by single spaces (e.g. \"Find a home in Toronto #housing #canada\"). Each tag is # followed by one lowercase English word naming the area of the work (e.g. #job #accounting #housing #english #routine #t3code #nixos). Add as many tags as apply. Keep the tags of the previous title when they still fit the current work.";
-    titleCommand = "cd /tmp && ${envBin} CLAUDE_CONFIG_DIR=${home}/.agents/.claude.conao3 ${profileBin}/claude -p --model claude-haiku-5-5 --system-prompt 'You write titles for coding-agent conversations.' --setting-sources '' --strict-mcp-config --no-session-persistence";
+    titleCommand =
+      if isNixos then
+        "exec ${devinTitleCommand}"
+      else
+        "cd /tmp && ${envBin} CLAUDE_CONFIG_DIR=${home}/.agents/.claude.conao3 ${profileBin}/claude -p --model claude-haiku-5-5 --system-prompt 'You write titles for coding-agent conversations.' --setting-sources '' --strict-mcp-config --no-session-persistence";
   };
 
   customAgentsFile = pkgs.writeText "bb-custom-agents.json" (builtins.toJSON customAgents);
