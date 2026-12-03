@@ -69,6 +69,7 @@
         '';
       };
       wrangler = pkgs.writeShellScriptBin "wrangler" ''
+        export WRANGLER_SEND_METRICS="''${WRANGLER_SEND_METRICS:-false}"
         exec ${pkgs.nodejs_24}/bin/npx --yes wrangler@4.62.0 "$@"
       '';
       pick-model = pkgs.writeShellScriptBin "pick-model" ''
