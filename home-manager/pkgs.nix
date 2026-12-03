@@ -11,6 +11,15 @@
     let
       agent-friction = inputs.agent-friction.packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
+      cf = pkgs.symlinkJoin {
+        name = "cf";
+        paths = [ pkgs.cf ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          wrapProgram $out/bin/cf --set-default CF_SEND_TELEMETRY 0
+          wrapProgram $out/bin/cloudflare --set-default CF_SEND_TELEMETRY 0
+        '';
+      };
       cgpu = pkgs.callPackage ../pkgs/cgpu { };
       claude-desktop-with-fhs = pkgs.callPackage ../pkgs/claude-desktop-fhs.nix {
         src = inputs.claude-desktop;
