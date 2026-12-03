@@ -13,6 +13,7 @@ in
     ./hardware-configuration.nix
     ./board-history.nix
     ./board-snapshot.nix
+    ./devin-needs-you.nix
     ./llm-usage.nix
     ./sunshine.nix
     ./sysmon.nix
