@@ -84,6 +84,7 @@
         agent-friction
         babashka
         bottom
+        cf
         cgpu
         chrome-devtools
         cli-proxy-api-management-center
