@@ -9,7 +9,7 @@ CREDENTIALS = pathlib.Path.home() / ".local/share/devin/credentials.toml"
 STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "devin-needs-you"
 STATE = STATE_DIR / "seen.json"
 WATCHES = STATE_DIR / "watches.json"
-LINK = re.compile(r"\[([^\]]{1,200})\]\(inbox:(INBOX-\d+)\)")
+LINK = re.compile(r"\[([^\]]{1,200})\]\(inbox:([A-Z][A-Z0-9_-]*-\d+)\)")
 WATCH_STATUS_WORDS = r"done|blocked|completed|failed|完了|止まった"
 
 
