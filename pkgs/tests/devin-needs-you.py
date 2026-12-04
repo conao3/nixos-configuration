@@ -12,6 +12,11 @@ SPEC.loader.exec_module(MOD)
 
 
 class DevinNeedsYouWatchTest(unittest.TestCase):
+    def test_inbox_link_matches_inbox_and_inbx_prefixes(self):
+        text = "Approve [PR 183](inbox:INBOX-46) and [PR 184](inbox:INBX-47) and [PR 185](inbox:INBX-48)"
+        found = [(m.group(2), m.group(1)) for m in MOD.LINK.finditer(text)]
+        self.assertEqual(found, [("INBOX-46", "PR 183"), ("INBX-47", "PR 184"), ("INBX-48", "PR 185")])
+
     def test_matches_done_blocked_and_japanese_markers_ignoring_user(self):
         items = [
             {"event_id": "e1", "source": "user", "created_at": 100, "message": "Reply with [task-1 done]"},
