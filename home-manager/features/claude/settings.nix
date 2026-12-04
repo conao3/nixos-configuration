@@ -95,7 +95,7 @@ in
             ];
           }
           {
-            matcher = "Agent|Task";
+            matcher = "Agent|Task|Bash|mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch|mcp__t3-code__create_threads";
             hooks = [
               {
                 type = "command";
