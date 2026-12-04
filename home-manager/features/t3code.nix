@@ -332,6 +332,13 @@ in
       path = "/home/conao/.config/cgpu/modal/opencode.json";
       content = builtins.toJSON {
         "$schema" = "https://opencode.ai/config.json";
+        agent = {
+          minimal = {
+            mode = "primary";
+            description = "Minimal system prompt without OpenCode's default CLI instructions";
+            prompt = "Answer the user's request directly and accurately. Use file and shell tools only when needed for the task.";
+          };
+        };
         provider = {
           "qwen3-6-35b-a3b-abliterated" =
             cgpuProvider "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" "qwen3.6-35b-a3b-abliterated";

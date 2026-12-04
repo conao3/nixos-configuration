@@ -272,7 +272,17 @@ cmd_opencode_config() {
     providers=$(jq -c --arg name "$name" --argjson provider "$provider" '. + {($name): $provider}' <<<"$providers")
   done
   mkdir -p "$CONFIG_DIR"
-  jq -n --argjson providers "$providers" '{"$schema": "https://opencode.ai/config.json", provider: $providers}' >"$OPENCODE_CONFIG_FILE"
+  jq -n --argjson providers "$providers" '{
+    "$schema": "https://opencode.ai/config.json",
+    agent: {
+      minimal: {
+        mode: "primary",
+        description: "Minimal system prompt without OpenCode'\''s default CLI instructions",
+        prompt: "Answer the user'\''s request directly and accurately. Use file and shell tools only when needed for the task."
+      }
+    },
+    provider: $providers
+  }' >"$OPENCODE_CONFIG_FILE"
   echo "wrote $OPENCODE_CONFIG_FILE ($(jq -r '.provider | to_entries | map("\(.key)/\(.value.models | keys[0])") | join(", ")' "$OPENCODE_CONFIG_FILE"))"
 }
 
