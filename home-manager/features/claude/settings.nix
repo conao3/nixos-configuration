@@ -15,6 +15,7 @@ let
     printf '%s | %s | %s' "$email" "$model_info" "$(${pkgs.coreutils}/bin/basename "$dir")"
   '';
   ciWaitHook = import ./ci-wait/hook.nix { inherit pkgs; };
+  agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
 in
 {
   programs.agents.types.claude = {
@@ -90,6 +91,15 @@ in
               {
                 type = "command";
                 command = "${ciWaitHook}";
+              }
+            ];
+          }
+          {
+            matcher = "Agent|Task";
+            hooks = [
+              {
+                type = "command";
+                command = "${agentModelHook}";
               }
             ];
           }
