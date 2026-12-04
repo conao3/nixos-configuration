@@ -4,7 +4,7 @@
 }:
 {
   systemd.user.services.devin-needs-you = {
-    description = "Start a T3 Code thread for new Devin Bot Needs you items";
+    description = "Notify T3 Code on new Devin Bot Needs you items and watched task completions";
     serviceConfig = {
       Type = "oneshot";
       Environment = "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin";
