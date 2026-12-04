@@ -20,6 +20,7 @@
       enableFor = [ "claude" ];
     };
     freee.url = "https://mcp.freee.co.jp/mcp";
+    clickup.url = "https://mcp.clickup.com/mcp";
     flovia = {
       url = "https://api.flovia.dev/mcp";
       bearerTokenFile = "~/.config/flovia/key";
