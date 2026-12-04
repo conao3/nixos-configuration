@@ -7,6 +7,21 @@
 }:
 let
   agy = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
+  agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  hooks = builtins.toJSON {
+    agent-model.PreToolUse = [
+      {
+        matcher = "^(invoke_subagent|call_mcp_tool|run_command)$";
+        hooks = [
+          {
+            type = "command";
+            command = "${agentModelHook} agy";
+            timeout = 10;
+          }
+        ];
+      }
+    ];
+  };
 in
 {
   programs.agents.types.agy = {
@@ -17,5 +32,9 @@ in
     ''}";
     envVar = "GEMINI_HOME";
   };
-  home.file.".gemini/AGENTS.md".source = ./AGENTS.md;
+  home.file = {
+    ".gemini/AGENTS.md".source = ./AGENTS.md;
+    ".gemini/config/hooks.json".text = hooks;
+    ".agents/.agy.agent001/config/hooks.json".text = hooks;
+  };
 }

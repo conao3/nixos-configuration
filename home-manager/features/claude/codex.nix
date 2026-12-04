@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   inputs,
   system,
@@ -17,6 +18,31 @@ let
     stream_max_retries = 5;
     request_max_retries = 4;
   };
+  agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  codexShare = config.programs.agents.types.codex.share;
+  sharedCodexDirs = pkgs.lib.mapAttrsToList (_: instance: instance.dir) (
+    pkgs.lib.filterAttrs (_: instance: instance.type == "codex" && instance.share) (
+      config.programs.agents.instances
+    )
+  );
+  # Codex runs a config.toml hook only when hooks.state holds the hash of its
+  # normalized declaration (codex-rs hooks/src/engine/discovery.rs hook_hash).
+  agentModelHookGroup = {
+    matcher = "^(Bash|mcp__.+__(delegate_task|t3_thread_launch|create_threads))$";
+    hooks = [
+      {
+        type = "command";
+        command = "${agentModelHook}";
+        timeout = 10;
+        async = false;
+      }
+    ];
+  };
+  agentModelHookHash =
+    "sha256:"
+    + builtins.hashString "sha256" (
+      builtins.toJSON (agentModelHookGroup // { event_name = "pre_tool_use"; })
+    );
 in
 {
   programs.agents.types.codex = {
@@ -43,21 +69,42 @@ in
     files = {
       "config.toml" = {
         onConflict = "overwrite";
-        settings = {
-          approval_policy = "never";
-          model_reasoning_effort = "medium";
-          developer_instructions = ''Run every exec_command call with the shell argument set to "${pkgs.bashInteractive}/bin/bash" and login set to false. Write commands in bash syntax.'';
-          sandbox_mode = "danger-full-access";
-          features = agentsLib.force { goals = true; };
-          model_providers.sakana = agentsLib.force fuguProvider;
-          tui.status_line = [
-            "thread-title"
-            "model-with-reasoning"
-            "context-remaining"
-            "current-dir"
-          ];
-          profiles.fugu = agentsLib.delete;
-        };
+        settings =
+          { dir }:
+          let
+            home = config.home.homeDirectory;
+            # Codex keys trust by the config path visible to each profile.
+            configDirs = [
+              dir
+            ]
+            ++ pkgs.lib.optionals (codexShare.enable && dir == "${home}/${codexShare.dir}") (
+              map (profileDir: "${home}/${profileDir}") sharedCodexDirs
+            );
+          in
+          {
+            approval_policy = "never";
+            model_reasoning_effort = "medium";
+            developer_instructions = ''Run every exec_command call with the shell argument set to "${pkgs.bashInteractive}/bin/bash" and login set to false. Write commands in bash syntax.'';
+            sandbox_mode = "danger-full-access";
+            features = agentsLib.force { goals = true; };
+            model_providers.sakana = agentsLib.force fuguProvider;
+            tui.status_line = [
+              "thread-title"
+              "model-with-reasoning"
+              "context-remaining"
+              "current-dir"
+            ];
+            profiles.fugu = agentsLib.delete;
+            hooks = {
+              PreToolUse = agentsLib.force [ agentModelHookGroup ];
+              state = builtins.listToAttrs (
+                map (configDir: {
+                  name = "${configDir}/config.toml:pre_tool_use:0:0";
+                  value.trusted_hash = agentModelHookHash;
+                }) configDirs
+              );
+            };
+          };
       };
       "fugu.json" = {
         strategy = "overwrite";
