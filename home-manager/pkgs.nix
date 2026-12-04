@@ -40,6 +40,9 @@
       };
       cosense-cli = pkgs.callPackage ../pkgs/cosense-cli.nix { src = inputs.cosense-cli; };
       document-packet = inputs.document-packet.packages.${system}.default;
+      firefox = pkgs.firefox.override {
+        extraPolicies.Certificates.Install = [ "${../secrets/portless-ca.crt}" ];
+      };
       ghq-sync = pkgs.callPackage ../pkgs/ghq-sync.nix { };
       idea-routine = inputs.idea-routine.packages.${system}.default;
       latest-model = pkgs.writeShellScriptBin "latest-model" ''
