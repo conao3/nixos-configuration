@@ -41,6 +41,7 @@ let
             ./t3code-thread-cli-configure.patch
             ./t3code-no-sidebar-settle-button.patch
             ./t3code-release-sessions-on-instance-reload.patch
+            ./t3code-toggle-system-prompt.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
