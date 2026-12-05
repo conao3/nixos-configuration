@@ -1,0 +1,428 @@
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index 4c9d9dc..b0c1882 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -51,6 +51,7 @@ import {
+ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+ import * as McpInvocationContext from "./McpInvocationContext.ts";
+ import * as McpToolAccess from "./McpToolAccess.ts";
++import { isMcpToolEnabled } from "@t3tools/provider-core/server/mcpToolPolicy";
+ import * as McpToolExposure from "./McpToolExposure.ts";
+ import { MCP_TOOL_EXPOSURE_HEADER } from "@t3tools/provider-core/server/mcpSession";
+ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+@@ -1169,7 +1170,7 @@ const withToolAnalytics =
+     return yield* registration.pipe(Effect.provideService(McpServer.McpServer, recordingServer));
+   });
+ 
+-/** Each tool call gets a span named for its tool; arguments stay out, as they carry prompts and IDs. */
++/** Both toolkit and image registrations pass here before the server and tool search see them. */
+ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, R>(
+   registration: Effect.Effect<A, E, R>,
+ ) {
+@@ -1178,6 +1179,8 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E,
+     ...server,
+     addTool: Effect.fn("McpServer.addTool")(function (options) {
+       const name = options.tool.name;
++      if (!isMcpToolEnabled(name)) return Effect.void;
++      // Trace calls by name while keeping their arguments out of spans.
+       return server.addTool({
+         ...options,
+         // Never the current span: Toolkit.handle annotates that one with the raw arguments.
+diff --git a/apps/server/src/mcp/McpSessionRegistry.ts b/apps/server/src/mcp/McpSessionRegistry.ts
+index 9a7142c..c0d2823 100644
+--- a/apps/server/src/mcp/McpSessionRegistry.ts
++++ b/apps/server/src/mcp/McpSessionRegistry.ts
+@@ -11,6 +11,10 @@ import * as NetAddress from "effect/net/NetAddress";
+ 
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+ import * as McpInvocationContext from "./McpInvocationContext.ts";
++import { isMcpToolEnabled } from "@t3tools/provider-core/server/mcpToolPolicy";
++import { PreviewToolkit } from "./toolkits/preview/tools.ts";
++import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
++import { DeviceToolkit } from "./toolkits/device/tools.ts";
+ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+ 
+ export interface McpCredentialRequest {
+@@ -118,6 +122,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
+       .digest(Digest.sha256, new TextEncoder().encode(token))
+       .pipe(Effect.map(bytesToHex), Effect.orDie);
+ 
++  const browserEnabled = Object.keys(PreviewToolkit.tools).some(isMcpToolEnabled);
++  const previewEnabled =
++    browserEnabled || Object.keys(PreviewControlsToolkit.tools).some(isMcpToolEnabled);
++  const deviceEnabled = Object.keys(DeviceToolkit.tools).some(isMcpToolEnabled);
++
+   const issue: McpSessionRegistryShape["issue"] = Effect.fn("McpSessionRegistry.issue")(
+     function* (request) {
+       const issuedAlive = yield* currentAliveMark;
+@@ -125,6 +134,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
+       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
+       const tokenHash = yield* hashToken(rawToken);
+       const browserToolsAvailable = request.browserToolsAvailable ?? true;
++      const capabilities: Array<McpInvocationContext.McpCapability> = [
++        "orchestration",
++        "worktree",
++        "pull-requests",
++        "issues",
++        ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
++      ];
+       const scope: McpInvocationContext.McpThreadInvocationScope = {
+         environmentId,
+         requestNamespace: providerSessionId,
+@@ -135,13 +151,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
+           subagent: request.subagent === true,
+         },
+         client: undefined,
+-        capabilities: new Set<McpInvocationContext.McpCapability>([
+-          "orchestration",
+-          "worktree",
+-          "pull-requests",
+-          "issues",
+-          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
+-        ]),
++        capabilities: new Set(
++          capabilities.filter(
++            (capability) =>
++              (capability !== "preview" || previewEnabled) &&
++              (capability !== "device" || deviceEnabled),
++          ),
++        ),
+         issuedAt: issuedAlive.wallMs,
+       };
+       yield* SynchronizedRef.update(state, ({ records }) => {
+@@ -157,7 +173,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
+           providerInstanceId: scope.thread.providerInstanceId,
+           endpoint,
+           authorizationHeader: `Bearer ${rawToken}`,
+-          browserToolsAvailable: scope.capabilities.has("preview"),
++          browserToolsAvailable: browserEnabled && scope.capabilities.has("preview"),
+           capabilities: scope.capabilities,
+         },
+       };
+diff --git a/apps/server/src/mcp/toolkits/toolSearch/tools.ts b/apps/server/src/mcp/toolkits/toolSearch/tools.ts
+index 74741cc..bf8e636 100644
+--- a/apps/server/src/mcp/toolkits/toolSearch/tools.ts
++++ b/apps/server/src/mcp/toolkits/toolSearch/tools.ts
+@@ -7,7 +7,7 @@ import * as McpToolExposure from "../../McpToolExposure.ts";
+ 
+ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
+   description:
+-    "Load T3 Code tools you do not have yet, then call them by name. Search by name or purpose: threads (t3_thread_*), projects (t3_project_*), worktrees, preview_* browser, device_*, html_preview/html_render, schedule_task, pull requests and guides, attachments, request_secret, environment links. Exact names work too.",
++    "Load T3 Code tools you do not have yet, then call them by name. Search the available catalog by exact name or by purpose.",
+   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
+   success: Schema.Struct({
+     tools: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index 4ac52e0..1fcc1c5 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -221,6 +221,7 @@ import {
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+   getT3CodeOrchestrationInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
++import { deviceToolInstructionsAvailable, isMcpToolEnabled } from "@t3tools/provider-core/server/mcpToolPolicy";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ import {
+   mcpToolPresentation,
+@@ -2422,7 +2423,10 @@ export function makeClaudeQueryOptions(input: {
+               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+           },
+         } as ClaudeSdkSettings);
+-  const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
++  const deviceInstructions =
++    input.mcpServers !== undefined &&
++    input.deviceToolsAvailable === true &&
++    deviceToolInstructionsAvailable;
+   const options: ClaudeAgentSdkQueryOptions = {
+     model: compiledSelection.apiModelId,
+     // T3 names threads; a supplied title skips Claude's redundant naming request.
+@@ -2486,8 +2490,8 @@ export function makeClaudeQueryOptions(input: {
+                 (input.mcpServers === undefined
+                   ? ""
+                   : getT3CodeOrchestrationInstructions() +
+-                    CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+-                    CLAUDE_SEND_TO_USER_INSTRUCTIONS +
++                    (isMcpToolEnabled("t3_background_wait") ? CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS : "") +
++                    (isMcpToolEnabled("send_to_user") ? CLAUDE_SEND_TO_USER_INSTRUCTIONS : "") +
+                     (deviceInstructions
+                       ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                       : "")),
+@@ -2645,7 +2649,9 @@ export function claudeMcpQueryOverrides(input: {
+     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
+   }
+   const mcpAllowedTools = input.readOnlySandbox
+-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
++    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS.filter((tool) =>
++        isMcpToolEnabled(tool.slice("mcp__t3-code__".length)),
++      )
+     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+   return {
+     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+diff --git a/apps/server/src/provider/CodexDeveloperInstructions.ts b/apps/server/src/provider/CodexDeveloperInstructions.ts
+index cef00cf..0f84ba8 100644
+--- a/apps/server/src/provider/CodexDeveloperInstructions.ts
++++ b/apps/server/src/provider/CodexDeveloperInstructions.ts
+@@ -1,4 +1,5 @@
+ import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
++import { browserToolInstructionsAvailable, deviceToolInstructionsAvailable } from "@t3tools/provider-core/server/mcpToolPolicy";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ 
+ import {
+@@ -24,8 +25,8 @@ const normalizeAvailability = (
+ const toolInstructions = (availability: boolean | T3CodeToolAvailability): string => {
+   const tools = normalizeAvailability(availability);
+   return [
+-    tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "",
+-    tools.device ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
++    tools.browser && browserToolInstructionsAvailable ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "",
++    tools.device && deviceToolInstructionsAvailable ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
+   ]
+     .filter(Boolean)
+     .join("\n\n");
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 2164e39..a738747 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -9060,6 +9060,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             interactionMode: turnInput.runtimePolicy.interactionMode,
+             hasT3Mcp: mcpSession !== undefined,
+             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
++            hasBrowserTools: mcpSession?.browserToolsAvailable === true,
+             dynamicOrchestration:
+               mcpSession !== undefined ? getDynamicOrchestrationSection() : undefined,
+           } satisfies T3AcpInstructionState;
+diff --git a/packages/provider-core/package.json b/packages/provider-core/package.json
+index 66942a0..a227c28 100644
+--- a/packages/provider-core/package.json
++++ b/packages/provider-core/package.json
+@@ -135,6 +135,10 @@
+       "types": "./src/server/randomUuid.ts",
+       "import": "./src/server/randomUuid.ts"
+     },
++    "./server/mcpToolPolicy": {
++      "types": "./src/server/mcpToolPolicy.ts",
++      "import": "./src/server/mcpToolPolicy.ts"
++    },
+     "./server/runtimeInstructions": {
+       "types": "./src/server/runtimeInstructions.ts",
+       "import": "./src/server/runtimeInstructions.ts"
+diff --git a/packages/provider-core/src/server/mcpToolPolicy.ts b/packages/provider-core/src/server/mcpToolPolicy.ts
+new file mode 100644
+index 0000000..4b9a3b0
+--- /dev/null
++++ b/packages/provider-core/src/server/mcpToolPolicy.ts
+@@ -0,0 +1,19 @@
++const DEFAULT_MCP_DISABLED_TOOLS = "";
++
++// The server and provider prompt builders share a process-wide startup policy.
++// An explicit empty environment value replaces the packaged defaults.
++const disabledPatterns = (process.env.T3_MCP_DISABLED_TOOLS ?? DEFAULT_MCP_DISABLED_TOOLS)
++  .split(/[,\s]+/)
++  .filter(Boolean);
++
++export function isMcpToolEnabled(name: string): boolean {
++  return !disabledPatterns.some((pattern) =>
++    pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern,
++  );
++}
++
++export const browserToolInstructionsAvailable =
++  ["preview_status", "preview_open", "preview_snapshot"].every(isMcpToolEnabled);
++
++export const deviceToolNames = ["device_list", "device_open", "device_screenshot", "device_close"];
++export const deviceToolInstructionsAvailable = deviceToolNames.every(isMcpToolEnabled);
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index b219367..afc2b75 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -4,13 +4,18 @@ import * as NodeOS from "node:os";
+ import * as NodePath from "node:path";
+ import type { ProviderInteractionMode } from "@t3tools/contracts";
+ 
++import {
++  browserToolInstructionsAvailable,
++  deviceToolInstructionsAvailable,
++  deviceToolNames,
++  isMcpToolEnabled,
++} from "./mcpToolPolicy.ts";
++
+ // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
+ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+   `## T3 Code orchestration
+ 
+-Ordinary coding tasks need no T3 tools.
+-
+-- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Background agent: \`delegate_task\`, never a background \`Agent\`. Workflow only when asked.
++- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too. Workflow only when asked.
+ - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
+ - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
+ - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
+@@ -22,9 +27,9 @@ Ordinary coding tasks need no T3 tools.
+ - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
+ - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
+ - T3 tools may load late. Try the name once before you call it absent.`,
+-  `### Visuals and preview
++  ...(browserToolInstructionsAvailable ? [`### Visuals and preview
+ 
+-- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
++- Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. For work in the shared browser, use the preview tools when the user asks to use that browser.${isMcpToolEnabled("t3_preview_close") ? " Close a tab you opened before you reply, unless the user asked for it or uses it." : ""}`] : []),
+ ];
+ 
+ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+@@ -142,8 +147,6 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+ When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+ `;
+ 
+-const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
+-
+ const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
+ 
+ When a task needs an iOS Simulator or Android Emulator, on this machine or on an SSH device host such as a remote Mac, use the device tools so the user can watch it in the Device panel.${loadTools}
+@@ -151,14 +154,14 @@ When a task needs an iOS Simulator or Android Emulator, on this machine or on an
+ 2. Call \`device_open\` with both. It returns an \`agent-device\` command bound to that device; if you lose it, call \`device_open\` again. Run that command for every app launch or relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists the options.
+ 3. Call \`device_screenshot\` to look at the screen.
+ 
+-Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, the project's test runners, and what agent-device cannot do, such as \`simctl addmedia\` or \`simctl keychain add-root-cert\`. These rules override memory notes, docs and delegated tasks that say otherwise; drive a device over ssh only when the user explicitly asks. If a device tool or the command it returned fails, quote its error and follow its advice once, but never reuse or close another session; if it still fails, tell the user and stop, unless they explicitly asked you to drive it over ssh. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and device \`id\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
++Follow the user’s device workflow and project instructions. If a device tool or the command it returned fails, quote its error and follow its advice once, but never reuse or close another session; if it still fails, tell the user and stop, unless they explicitly asked you to drive it over ssh. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and device \`id\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
+ 
+ /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
+ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
+ 
+ /** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says how to load them. */
+ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstructions(
+-  ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
++  ` Load them with ToolSearch \`select:${deviceToolNames.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
+ );
+ 
+ // ACP only: some ACP agents accept the injected MCP server but never expose
+@@ -177,6 +180,7 @@ export interface T3AcpInstructionState {
+   readonly interactionMode: ProviderInteractionMode;
+   readonly hasT3Mcp: boolean;
+   readonly hasDeviceTools: boolean;
++  readonly hasBrowserTools?: boolean;
+   readonly dynamicOrchestration?: string | undefined;
+ }
+ 
+@@ -192,6 +196,7 @@ export function t3AcpPromptWithInstructions(input: {
+     input.previousState?.interactionMode === input.state.interactionMode &&
+     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
+     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
++    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
+     input.previousState.dynamicOrchestration === input.state.dynamicOrchestration
+   ) {
+     return input.prompt;
+@@ -202,10 +207,16 @@ export function t3AcpPromptWithInstructions(input: {
+       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+     ...(input.state.hasT3Mcp
+       ? [
+-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
++          ...(input.state.hasBrowserTools !== false && browserToolInstructionsAvailable
++            ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()]
++            : []),
++          ...(input.state.hasDeviceTools && deviceToolInstructionsAvailable
++            ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS]
++            : []),
+           getT3CodeOrchestrationInstructions().trim(),
+-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
++          ...(["orchestrator_capabilities", "delegate_task"].every(isMcpToolEnabled)
++            ? [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]
++            : []),
+         ]
+       : []),
+   ];
+@@ -214,7 +225,7 @@ export function t3AcpPromptWithInstructions(input: {
+ 
+ const orchestrationInstructions = (hasDeviceTools: boolean) => {
+   const base = getT3CodeOrchestrationInstructions();
+-  return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
++  return hasDeviceTools && deviceToolInstructionsAvailable ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
+ };
+ 
+ function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
+@@ -236,7 +247,7 @@ export function t3OrchestrationPrompt(input: {
+   const instructions = [
+     !input.orchestrationDelivered
+       ? orchestrationInstructions(input.hasDeviceTools)
+-      : input.hasDeviceTools && !input.deviceInstructionsDelivered
++      : input.hasDeviceTools && deviceToolInstructionsAvailable && !input.deviceInstructionsDelivered
+         ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+         : undefined,
+     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+diff --git a/packages/provider-core/src/server/runtimeInstructions.ts b/packages/provider-core/src/server/runtimeInstructions.ts
+index 4631485..36dcea0 100644
+--- a/packages/provider-core/src/server/runtimeInstructions.ts
++++ b/packages/provider-core/src/server/runtimeInstructions.ts
+@@ -1,10 +1,30 @@
+ import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
+ 
++import { isMcpToolEnabled } from "./mcpToolPolicy.ts";
++
+ /** Session-invariant; harnesses with a native system-prompt append can carry it once per session. */
+-export const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
+-Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children never watch, even if the brief says babysit. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, no sleep, loops, gh --watch, Monitor or ScheduleWakeup. Before handback, call unwatch_pull_request on any PR you watch. When pull_request_* tools are listed, use them, not gh or cafe, to read, list, open, edit, review, reply on, close, or merge PRs, and ci_logs and ci_rerun for their checks. pull_request_create links for you.
+-If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
+-</pull_request_linking>`;
++const linkingInstructions = [
++  isMcpToolEnabled("link_pull_request")
++    ? `Link each PR you create, take over, or push to with link_pull_request as your next call. Use the full URL for each PR in the stack. Skip PRs you only read or review.${isMcpToolEnabled("link_pull_requests") ? " Use link_pull_requests to link several at once." : ""}`
++    : "",
++  isMcpToolEnabled("watch_pull_request")
++    ? "Use watch_pull_request when asked to subscribe to asynchronous PR updates. Follow the repository's CI verification workflow."
++    : "",
++  isMcpToolEnabled("unwatch_pull_request")
++    ? "Before handing back a PR, call unwatch_pull_request if you started a watch."
++    : "",
++  isMcpToolEnabled("pull_request_create")
++    ? "The pull_request_create tool links the PR automatically."
++    : "",
++  isMcpToolEnabled("link_issue")
++    ? "Call link_issue for each issue you take on or file, including through the CLI. Skip issues you only read."
++    : "",
++].filter(Boolean);
++
++export const PULL_REQUEST_LINKING_INSTRUCTIONS =
++  linkingInstructions.length === 0
++    ? ""
++    : `<pull_request_linking>\n${linkingInstructions.join("\n")}\n</pull_request_linking>`;
+ 
+ /** Omit model and effort when the harness manages them dynamically. */
+ export function buildRuntimeInstructions(runtime: {
+@@ -25,12 +45,14 @@ export function buildRuntimeInstructions(runtime: {
+     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
+   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
+   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
+-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
++  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link files inside the thread’s working directory with relative Markdown paths and files outside it with absolute Markdown paths.</runtime_info>`;
+   const workspace =
+     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
+   return [
+     runtimeInfo,
+-    ...(runtime.pullRequestLinking === false ? [] : [PULL_REQUEST_LINKING_INSTRUCTIONS]),
++    ...(runtime.pullRequestLinking === false || PULL_REQUEST_LINKING_INSTRUCTIONS === ""
++      ? []
++      : [PULL_REQUEST_LINKING_INSTRUCTIONS]),
+     ...(workspace === "" ? [] : [workspace]),
+   ].join("\n\n");
+ }
+diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
+index 0809d33..3769555 100644
+--- a/packages/provider-opencode/src/server/v2/adapter.ts
++++ b/packages/provider-opencode/src/server/v2/adapter.ts
+@@ -67,6 +67,7 @@ import * as OpenCode2Server from "./OpenCode2Server.ts";
+ import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
+ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
++import { isMcpToolEnabled } from "@t3tools/provider-core/server/mcpToolPolicy";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+@@ -4450,7 +4451,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+               mcpAvailable,
+               mcpSession?.capabilities?.has("device") === true,
+             ),
+-            mcpAvailable
++            mcpAvailable && isMcpToolEnabled("t3_background_wait")
+               ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
+               : undefined,
+           ]
