@@ -28,6 +28,8 @@ in
     Unit = {
       Description = "T3 Code headless server (Tailscale Serve :8443)";
       After = [ "network-online.target" ];
+      # Keep the running server and its sessions across Home Manager switches.
+      X-SwitchMethod = "keep-old";
     };
     Service = {
       ExecStart = "${t3}/bin/t3 serve --port 3774 --tailscale-serve --tailscale-serve-port 8443 %h";

@@ -12,6 +12,24 @@ let
       exec ${pkgs.python3}/bin/python3 "$script" prompt
     fi
   '';
+  defaultMcpDisabledTools = builtins.concatStringsSep "," [
+    "preview_*"
+    "t3_preview_*"
+    "html_preview"
+    "html_render"
+    "device_*"
+    "pull_request_*"
+    "ci_logs"
+    "ci_rerun"
+    "write_pull_request_guides"
+    "read_pull_request_guide"
+    "list_issues"
+    "read_issue"
+    "create_issue"
+    "comment_on_issue"
+    "set_issue_state"
+    "t3_theme_*"
+  ];
   t3code = llmAgents.t3code.override {
     codex = pkgs.callPackage ./codex.nix { fallbackPackage = llmAgents.codex; };
     t3code-unwrapped =
@@ -42,12 +60,17 @@ let
             ./t3code-no-sidebar-settle-button.patch
             ./t3code-release-sessions-on-instance-reload.patch
             ./t3code-toggle-system-prompt.patch
+            ./t3code-mcp-tool-policy.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
               --replace-fail \
                 'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";' \
                 'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "${orchestrationPromptCmd}";'
+            substituteInPlace packages/provider-core/src/server/mcpToolPolicy.ts \
+              --replace-fail \
+                'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
+                'const DEFAULT_MCP_DISABLED_TOOLS = "${defaultMcpDisabledTools}";'
           '';
         });
   };

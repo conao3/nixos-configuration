@@ -548,7 +548,7 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None):
         return "\n".join([
             "### Active Opus-class Delegation Policy",
             "",
-            '- Override "Ordinary coding tasks need no T3 tools" for substantial work: prefer Opus-class delegation when available, unless you are already running as a delegated child or subagent.',
+            '- Prefer Opus-class delegation for substantial work when available, unless you are already running as a delegated child or subagent.',
             "- No usable Opus-class T3 route is currently available in `pkgs/pick-model/model-routes.toml` and `~/.t3/caches`. Run `pick-model resolve --all` to inspect skipped routes or `pick-model prefer <target>` to adjust priority.",
         ])
     primary = usable_entries[0]
@@ -556,7 +556,7 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None):
     lines = [
         "### Active Opus-class Delegation Policy",
         "",
-        '- Override "Ordinary coding tasks need no T3 tools" for substantial work (multi-file edits, implementation, architecture, debugging, deep investigation, or code review): proactively delegate it to an Opus-class model with `delegate_task` instead of solving it only with a weaker model.',
+        '- For substantial work (multi-file edits, implementation, architecture, debugging, deep investigation, or code review), proactively delegate to an Opus-class model with `delegate_task`.',
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
         f"- Deterministic target (`class={cls}`, `effort={effort}`, route `{primary['route']}`):",
         f"  Primary: `{primary_json}`",
