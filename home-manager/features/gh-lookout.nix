@@ -24,6 +24,7 @@ in
         [github]
         webhook_secret_file = "${configHome}/gh-lookout/webhook-secret"
         token_command = ["${pkgs.gh}/bin/gh", "auth", "token"]
+        webhook_owners = ["conao3", "sancode-org"]
 
         [relay]
         secret_file = "${configHome}/gh-lookout/relay-secret"
