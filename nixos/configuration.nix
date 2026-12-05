@@ -49,6 +49,7 @@
         "https://cache.numtide.com"
         "https://emacs-ci.cachix.org"
         "https://nix-community.cachix.org"
+        "https://pub-da78c0bd9fc84d998fefca158806f160.r2.dev"
         # keep-sorted end
       ];
       trusted-public-keys = [
@@ -56,6 +57,7 @@
         "emacs-ci.cachix.org-1:B5FVOrxhXXrOL0S+tQ7USrhjMT5iOPH+QN9q0NItom4="
         "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
         "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+        "vug-cache-1:zYfTa96LeygsYLsAxix+pW36tSP29wQTLJkP/MQbjPg="
         # keep-sorted end
       ];
     };

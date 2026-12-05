@@ -126,6 +126,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    vug = {
+      url = "github:conao3/rust-vug/ab0dae646222f865283ed9abbeb83616b66f00e5";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     outbound-manifest = {
       url = "github:conao3/rust-outbound-manifest";
       inputs.nixpkgs.follows = "nixpkgs";
