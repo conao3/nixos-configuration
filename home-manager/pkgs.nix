@@ -10,7 +10,6 @@
   home.packages =
     let
       agent-friction = inputs.agent-friction.packages.${system}.default;
-      brave = pkgs.callPackage ../pkgs/brave { };
       cf = pkgs.symlinkJoin {
         name = "cf";
         paths = [ pkgs.cf ];
@@ -96,7 +95,6 @@
         # keep-sorted start
         agent-friction
         babashka
-        bottom
         cf
         cgpu
         chrome-devtools
@@ -110,22 +108,15 @@
         dev-stop
         devenv
         devin-cli
-        diffutils
-        dig
         document-packet
-        duckdb
         eask-cli
         ffmpeg
-        file
         ghostscript
-        ghq
         ghq-sync
-        git-secrets
         git-wt
         gogcli
         groff
         idea-routine
-        imagemagick
         inetutils
         latest-model
         libgccjit
@@ -134,37 +125,28 @@
         musewire
         neil
         ngrok
-        nkf
         obsidian
         outbound-manifest
-        parallel
         perl
         pick-model
         portless
         postgresql
         python3
         rar
-        rlwrap
         ruby
-        sqldef
-        sqlite
         ssm-session-manager-plugin
-        tig
-        tokei
-        tree
         unixtools.watch
-        unzip
         wrangler
-        zip
         zlib
         # keep-sorted end
       ];
 
       linuxPackages = with pkgs; [
+        # Alacritty itself comes from vug. Shells and TUI programs use this terminfo.
+        alacritty.terminfo
         # keep-sorted start
         anki
         binutils
-        brave
         burpsuite
         chromium
         dbeaver-bin
@@ -183,10 +165,8 @@
         moonlight-qt
         neothesia
         ollama
-        pavucontrol
         pciutils
         qdirstat
-        qpdfview
         rec-audio
         seahorse
         slack
@@ -197,15 +177,31 @@
         tigervnc
         vlc
         voice-type
-        xclip
-        xsel
         # keep-sorted end
       ];
 
       macPackages = with pkgs; [
         # keep-sorted start
+        bottom
+        diffutils
+        dig
+        duckdb
+        file
+        ghq
+        git-secrets
         gnumake
+        imagemagick
+        nkf
+        parallel
         pngpaste
+        rlwrap
+        sqldef
+        sqlite
+        tig
+        tokei
+        tree
+        unzip
+        zip
         # keep-sorted end
       ];
 
@@ -250,6 +246,7 @@
         else
           [
             claude-desktop-with-fhs
+            inputs.vug.packages.${system}.default
           ]
       )
       ++ (with inputs.llm-agents.packages.${system}; [

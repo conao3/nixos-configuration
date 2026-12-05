@@ -87,3 +87,27 @@ vm-agent-switch:
 .PHONY: vm-agent-fix-openclaw
 vm-agent-fix-openclaw:
 	cat prompts/fix-openclaw.md | claude --dangerously-skip-permissions
+
+VUG ?= vug
+VUG_HOST ?= $(shell hostname -s)
+VUG_USER ?= $(shell id -un)
+VUG_LOCK := vug/locks/$(VUG_HOST).lock
+VUG_CONFIG_DIR ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/vug
+VUG_REGISTRY ?= ../vug-packages
+
+.PHONY: vug-plan vug-switch vug-lock
+vug-plan:
+	$(VUG) plan --file vug.star --lock "$(VUG_LOCK)"
+
+vug-switch:
+	$(VUG) switch --file vug.star --lock "$(VUG_LOCK)"
+
+vug-lock:
+	@mkdir -p vug/locks
+	@vug_out=$$(nix build --option cores 3 --max-jobs 1 --no-link --print-out-paths --impure \
+		--expr '(builtins.getFlake ("git+file://" + toString ./.)).inputs.vug.packages.x86_64-linux.default') && \
+	NIX_CONFIG="$$NIX_CONFIG"$$'\ncores = 3\nmax-jobs = 1' \
+	"$$vug_out/bin/vug" record lock --file vug.star --lock "$(VUG_LOCK)" \
+		--host "$(VUG_HOST)" --user "$(VUG_USER)" \
+		--signing-key "$(VUG_CONFIG_DIR)/lock.key" --trust "$(VUG_CONFIG_DIR)/trust.toml" \
+		--runtime "vug=$$vug_out:bin/vug" --registry "vug-packages=$(VUG_REGISTRY)" --allow-local-build
