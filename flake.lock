@@ -929,11 +929,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796007104,
-        "narHash": "sha256-s25TZBK5vblnEM+8IMGi2+h9ZyB8iRuaOyc6WbpikE8=",
+        "lastModified": 1796504143,
+        "narHash": "sha256-y8tYRreTau3AKZLZjS2UqpfnrqcYkgsluXc4Ot5AfWw=",
         "owner": "conao3",
         "repo": "gh-lookout",
-        "rev": "cdb98b3c2ad178fba1098568fbb743ed8e9ebdb5",
+        "rev": "473a995e3f656043d19d24287ffe964e0d2b3c31",
         "type": "github"
       },
       "original": {
