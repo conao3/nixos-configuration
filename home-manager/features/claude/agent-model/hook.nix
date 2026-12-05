@@ -40,10 +40,17 @@ pkgs.writeShellScript "agent-model-hook" ''
     fi
   fi
   [ -z "$missing" ] && exit 0
-  message="$missing を指定していないため止めた。ユーザーがモデルを指定していなければ、作業に合う能力クラスを notes/model-selection.md の表から選び (ブラウザ操作・読み取り・検索・定型作業は sonnet、件数の多い定型変換は haiku、判断・設計・実装は opus)、\`pick-model resolve <クラス>\` で決まるモデルを明示して呼び直す (notes/subagent.md「作業の分担」)。"
+  tool_name="$(printf '%s' "$normalized" | $jq -r '.tool')"
+  if [ "$tool_name" = "t3_thread_launch" ] || [ "$tool_name" = "create_threads" ]; then
+    message="$missing を指定していないため止めた。新規スレッドは、ユーザーが別モデルを指定していない限り現在のスレッドと同じモデルで起動する (t3_thread_configure で確認したモデルを明示して呼び直す。notes/t3-code.md「選び方の規則」)。"
+  else
+    message="$missing を指定していないため止めた。ユーザーがモデルを指定していなければ、作業に合う能力クラスを notes/model-selection.md の表から選び (ブラウザ操作・読み取り・検索・定型作業は sonnet、件数の多い定型変換は haiku、判断・設計・実装は opus)、\`pick-model resolve <クラス>\` で決まるモデルを明示して呼び直す (notes/subagent.md「作業の分担」)。"
+  fi
   case "$format" in
     agy)
-      message="$message invoke_subagent の Model は、件数の多い定型変換なら flash_lite、読み取り・検索・ブラウザ操作なら flash、判断・設計・実装なら pro を選ぶ。"
+      if [ "$tool_name" != "t3_thread_launch" ] && [ "$tool_name" != "create_threads" ]; then
+        message="$message invoke_subagent の Model は、件数の多い定型変換なら flash_lite、読み取り・検索・ブラウザ操作なら flash、判断・設計・実装なら pro を選ぶ。"
+      fi
       $jq -nc --arg m "$message" '{decision: "deny", reason: $m}'
       ;;
     *)
