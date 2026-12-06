@@ -4,7 +4,7 @@ API = "https://api.devin.ai"
 BOT = "bot-41bc53d63ea8488486671ac5650ad6ea"
 BOT_URL_PREFIX = "https://app.devin.ai/org/naoya-yamashita/bots/"
 BOT_URL = BOT_URL_PREFIX + BOT.removeprefix("bot-")
-PROJECT = str(pathlib.Path.home() / "ghq/github.com/conao3/idea")
+PROJECT = str(pathlib.Path.home() / "agent-hub")
 CREDENTIALS = pathlib.Path.home() / ".local/share/devin/credentials.toml"
 STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "devin-needs-you"
 STATE = STATE_DIR / "seen.json"
@@ -100,7 +100,7 @@ def watch_prompt(watch, status, matched_messages):
 
 Bot の会話: {bot_url(bot)}
 
-1. `~/ghq/github.com/conao3/agents-share/tools/devin-bot list-messages --bot {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
+1. `~/agent-hub/tools/devin-bot list-messages --bot {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
 2. 対象リポジトリの PR、CI、commit、本番反映を一次確認し、必要な検証や監査を実施してユーザーへ報告する。
 """
 
@@ -140,8 +140,8 @@ def prompt(cards):
 
 Bot の会話: {BOT_URL}
 
-1. agents-share `notes/playbook/devin-bot-delegate.md` と idea `projects/20261119-poke-devin-bots/bot-structure.md`「承認カード (Needs you)」を読む。
-2. `~/ghq/github.com/conao3/agents-share/tools/devin-bot list-messages --bot {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
+1. `sanmemory` MCP で `personal/playbook/devin-bot-delegate.md` と `personal/projects/20261119-poke-devin-bots/bot-structure.md`「承認カード (Needs you)」を読む。
+2. `~/agent-hub/tools/devin-bot list-messages --bot {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
 3. master のルールでカードが要らない操作なら、master にそう伝えて片付けさせる。エージェントが代わりにできる操作 (GitHub や Devin の設定など、ユーザーが許可済みの範囲) は実施し、master に伝えてカードを閉じさせる。
 4. ユーザーの判断や操作が要るもの (外部への公開・送信、お金がかかるもの、許可の無い権限の付与) だけを、選択肢と推奨を添えてユーザーに確認する。
 """

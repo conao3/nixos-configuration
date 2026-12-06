@@ -53,6 +53,7 @@
       outbound-manifest = inputs.outbound-manifest.packages.${system}.default;
       portless = pkgs.callPackage ../pkgs/portless.nix { };
       rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix { };
+      sanmemory = inputs.sanmemory.packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       texassolver = pkgs.callPackage ../pkgs/texassolver.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
@@ -134,6 +135,7 @@
         python3
         rar
         ruby
+        sanmemory
         ssm-session-manager-plugin
         unixtools.watch
         wrangler

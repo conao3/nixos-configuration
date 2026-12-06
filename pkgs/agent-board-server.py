@@ -29,9 +29,9 @@ BOARD_TOKEN_FILE = (
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "agent-board"
 PENDING = STATE / "pending"
 TASKS = STATE / "tasks"
-PROJECT = str(Path.home() / "ghq/github.com/conao3/idea")
+PROJECT = str(Path.home() / "agent-hub")
 PICKER = Path.home() / "ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py"
-AGENTS_NOTE = Path.home() / ".agents/share/notes/vercel-board.md"
+AGENTS_NOTE = "sanmemory MCP `personal/notes/vercel-board.md`"
 OUTCOMES = ("DONE", "BLOCKED:", "FAILED:")
 CLOSED = ("blocked", "completed", "failed", "canceled")
 LIMITED = re.compile(r"usage limit|rate limit|limit reached|hit your limit|insufficient balance|purchase more credits|quota", re.IGNORECASE)
@@ -192,7 +192,7 @@ Use BLOCKED instead of step 3 when you need a decision from the owner, and FAILE
 
 def intro(task, host, harness):
     if harness == CLOUD:
-        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel that has no write access to GitHub. The board's notes and ~/.agents/share are not here: the thread is your whole request. Do not commit, push or add a repository: attach each file you change to the reply of step 3 with --attach <file> (one --attach per file), and the task's creator commits them. The first vb call joins the tailnet and takes about 15 seconds."
+        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel that has no write access to GitHub. Local memory and sanmemory MCP are not here: the thread is your whole request. Do not commit, push or add a repository: attach each file you change to the reply of step 3 with --attach <file> (one --attach per file), and the task's creator commits them. The first vb call joins the tailnet and takes about 15 seconds."
     where = f" This thread runs in its own git worktree of {repo_path(task)}, on a new branch from the default branch. Work and commit there: when your turn ends with DONE, the board server archives this thread and bb discards the worktree, keeping only the branch. When the task says to push to a branch, rebase onto it and push with git push origin HEAD:<branch>." if harness == "bb" else ""
     return f"You are a worker for board task #{task} on host {host}.{where} Before anything else, read {AGENTS_NOTE} and follow its section on workers."
 

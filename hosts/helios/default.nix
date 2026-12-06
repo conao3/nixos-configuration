@@ -15,6 +15,7 @@ in
     ./board-snapshot.nix
     ./devin-needs-you.nix
     ./llm-usage.nix
+    ./sanmemory.nix
     ./sunshine.nix
     ./sysmon.nix
   ];

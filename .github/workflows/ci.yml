@@ -35,7 +35,7 @@ jobs:
           printf '{ }\n' > /tmp/nix-flakes-ci/nix-flakes-registry.nix
           mkdir -p /tmp/nix-flakes-ci/nixos
           printf '{ }\n' > /tmp/nix-flakes-ci/nixos/substituters.nix
-          for name in agent-friction idea-routine musewire t3code-gpui; do
+          for name in agent-friction idea-routine musewire t3code-gpui sanmemory; do
             mkdir -p "/tmp/nix-flakes-ci/$name"
             cat > "/tmp/nix-flakes-ci/$name/flake.nix" <<'STUB'
           {
@@ -57,6 +57,7 @@ jobs:
             --override-input idea-routine path:/tmp/nix-flakes-ci/idea-routine
             --override-input musewire path:/tmp/nix-flakes-ci/musewire
             --override-input t3code-gpui path:/tmp/nix-flakes-ci/t3code-gpui
+            --override-input sanmemory path:/tmp/nix-flakes-ci/sanmemory
           )
           nix fmt "${overrides[@]}" -- --fail-on-change .
           nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace "${overrides[@]}"

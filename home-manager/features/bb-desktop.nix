@@ -176,7 +176,7 @@ lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
   ];
 
   home.file.${if isServer then "${bbServerDataDir}/AGENTS.md" else ".bb/AGENTS.md"}.source =
-    config.lib.file.mkOutOfStoreSymlink "${home}/ghq/github.com/conao3/agents-share/src/notes/bb-session.md";
+    ./claude/bb-session.md;
 
   xdg.configFile."systemd/user/bb-host-daemon-.service.d/claude.conf".text = ''
     [Service]

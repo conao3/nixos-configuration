@@ -26,5 +26,15 @@
       bearerTokenFile = "~/.config/flovia/key";
       enableFor = [ "claude" ];
     };
+    sanmemory = {
+      url = "https://conao-nixos-helios.tail6dd115.ts.net:8444/mcp";
+      bearerTokenFile = "~/.config/sanmemory/full-token";
+      enableFor = [ "claude" ];
+    };
+    sanmemory-codex = {
+      url = "https://conao-nixos-helios.tail6dd115.ts.net:8444/mcp";
+      bearerTokenEnvVar = "SANMEMORY_TOKEN";
+      enableFor = [ "codex" ];
+    };
   };
 }

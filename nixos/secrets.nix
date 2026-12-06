@@ -15,6 +15,8 @@
         export ANTHROPIC_WORKER_API_TOKEN=${config.sops.placeholder."cli-proxy-api-key"}
         export PENPOT_MCP_KEY=${config.sops.placeholder."penpot-mcp-key"}
         export SAKANA_API_KEY=${config.sops.placeholder."sakana-api-key"}
+        export SANMEMORY_SERVER=https://conao-nixos-helios.tail6dd115.ts.net:8444
+        export SANMEMORY_TOKEN=${config.sops.placeholder."sanmemory-full-token"}
       '';
     };
     secrets.devin-api-key = {
@@ -25,6 +27,10 @@
     secrets.cli-proxy-api-key = { };
     secrets.penpot-mcp-key = { };
     secrets.sakana-api-key = { };
+    secrets.sanmemory-full-token = {
+      owner = "conao";
+      path = "/home/conao/.config/sanmemory/full-token";
+    };
     secrets.dev-ca-key = {
       owner = "conao";
       path = "/home/conao/.local/share/dev-ca/rootCA-key.pem";
