@@ -1,8 +1,8 @@
 schema_version = 1
 declaration_digest = "588622522895ede104728cc1602c4a70669a212621c57dc06d24376ecedbd2f8"
-lock_digest = "acda531d2709c83d6a7aeb794399ce004c98df243bee2e4b73adffa176c27876"
+lock_digest = "72664b97e1a09704be62455270cd2cda1167fd5fe9efdc73ada4dd4f1c3530eb"
 lock_key_name = "vug-lock-1"
-lock_signature = "85YxvVs/ErtcCbN+txIiy3FVldEP1Lho5mlIKbe6TievBDY2Heq/x3Vmfwsu4q4oxwoOSFHiHZUmYpm9XBCwCQ=="
+lock_signature = "s0X3px5+uDQ8JcWpClLrj9rXcvPaWXKmr65iksocs5RNiFlWMlYROwxSkXluvNE5CSdT1Ma36dDMZCUJAWAXCQ=="
 
 [eval]
 nixpkgs_rev = "643809054d65fdd466a63e3155b8c498cb483c04"
@@ -257,9 +257,9 @@ drv_path = "/nix/store/z9jp972xqdgrqsrldibd7cdqsxxaydnx-zip-3.0.drv"
 store_path = "/nix/store/i4v40ki3sjh1a7kvgdnw6czs269ij2p2-zip-3.0"
 
 [runtime.vug]
-store_path = "/nix/store/xw1kpf6zhlraiqc7j4r04a825jhsccfd-vug-0.2.29"
+store_path = "/nix/store/h9cdjlk076rrvpc1nk4g5jpcwd8y5h1n-vug-0.2.29"
 executable = "bin/vug"
-drv_path = "/nix/store/ws42787k1242vvf98fm1h5p50ca6sp6m-vug-0.2.29.drv"
+drv_path = "/nix/store/xxx6jda72q1xvp82xpjw2x4wp8k3w0qa-vug-0.2.29.drv"
 
 [closure."/nix/store/007gdspbpk01318r3v7djzzcdwq50vrw-soundtouch-2.4.1"]
 nar_hash = "sha256:1q6qsrrr4a1l8ayb6vg0h9inlssihy9yb96wdbdfp05f7ghbqsgz"
@@ -2821,6 +2821,15 @@ substituter_hint = "https://cache.nixos.org"
 verified_key_name = "cache.nixos.org-1"
 nar_signature = "9o/U8ZpH3wAzsYWuh/SM7eTNsufEylGFKvjH6y7n5cr9Ncb0emmVcIaJZCzxhRLRo+BdTwcWDhyVT2e69/LlBA=="
 
+[closure."/nix/store/h9cdjlk076rrvpc1nk4g5jpcwd8y5h1n-vug-0.2.29"]
+nar_hash = "sha256:1x915598b25wz62siqln7v5da71jr0wsj07329mxw7mxbrhgf8by"
+nar_size = 26631488
+references = ["/nix/store/1cyiaq51190ixf0i9zs3rk4wqrfcxsvl-bash-5.3p20", "/nix/store/4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib", "/nix/store/754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57", "/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1", "/nix/store/h9cdjlk076rrvpc1nk4g5jpcwd8y5h1n-vug-0.2.29", "/nix/store/ijvvbnzx7jq3lx1l6cs31f7qwy9k25kp-nix-2.35.6", "/nix/store/k9j95q6b9888dhfj4ymxxjh2m3ibdsyp-zstd-1.5.7", "/nix/store/r8ifq0dl070z8namhk6mirxschy9lc8a-openssh-10.6p2", "/nix/store/yny85c6c9zy1kgyqgzyz1s08dxd9xv7i-git-minimal-2.56.1"]
+substituter_hint = ""
+verified_key_name = ""
+nar_signature = ""
+local_build = true
+
 [closure."/nix/store/haxjvirj4hk92rpjhx0qygqsf3a5iimz-perl-5.42.0"]
 nar_hash = "sha256:0lj5n966k0grpyk1i0cpn71rw7vwq1350wh8qqq6k2fwx42np4yi"
 nar_size = 57724016
@@ -4612,15 +4621,6 @@ references = ["/nix/store/754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57", "/nix
 substituter_hint = "https://cache.nixos.org"
 verified_key_name = "cache.nixos.org-1"
 nar_signature = "FH0mpOVNFtwvimncfvUhLTIFGkji+leirGGV7R29Nc+ZNAQtD1VinLhle6q8n+fP5QYNhCTX6/Noj6D6tH4yAQ=="
-
-[closure."/nix/store/xw1kpf6zhlraiqc7j4r04a825jhsccfd-vug-0.2.29"]
-nar_hash = "sha256:047236bglmmnamm9jdl920jhmjg5ak36dpz4znbp4j0g82a3w87n"
-nar_size = 26603840
-references = ["/nix/store/1cyiaq51190ixf0i9zs3rk4wqrfcxsvl-bash-5.3p20", "/nix/store/4xqn7w1bzyqq6sbdwsa2kq6718vj9f6g-gcc-16.2.0-lib", "/nix/store/754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57", "/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1", "/nix/store/ijvvbnzx7jq3lx1l6cs31f7qwy9k25kp-nix-2.35.6", "/nix/store/k9j95q6b9888dhfj4ymxxjh2m3ibdsyp-zstd-1.5.7", "/nix/store/r8ifq0dl070z8namhk6mirxschy9lc8a-openssh-10.6p2", "/nix/store/xw1kpf6zhlraiqc7j4r04a825jhsccfd-vug-0.2.29", "/nix/store/yny85c6c9zy1kgyqgzyz1s08dxd9xv7i-git-minimal-2.56.1"]
-substituter_hint = ""
-verified_key_name = ""
-nar_signature = ""
-local_build = true
 
 [closure."/nix/store/xwb22yhik5hb6ry442snrwiwilnfw2q0-libdatrie-2019-12-20-lib"]
 nar_hash = "sha256:0db893cns5fqcpjx5aid5qa2zb657ay874095k9w5qg8r90vzi1z"

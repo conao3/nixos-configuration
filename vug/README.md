@@ -22,12 +22,16 @@ The package roots are signed by `cache.nixos.org-1` (nixpkgs) and
 1. On each host, ensure the user manager has lingering enabled and
    `trust.toml` trusts both caches and the lock signing key.
    `make vug-plan` can report Home Manager ownership until handoff.
-2. Apply the NixOS configuration with `make switch` to release the
-   migrated files and install the CLI. Open a fresh login for the session
-   PATH. Preserve any `.backup` siblings of vug-managed files at another
+2. For daily Home-only updates (packages and `vug/files/`), run `make vug-switch`
+   (no sudo, no flake evaluation). For combined OS + Home updates, run
+   `make switch`: it builds the NixOS toplevel and passes `--os-candidate` to
+   `vug switch`, which skips OS switching (zero sudo) when `/run/current-system`
+   already matches and runs `observe-os` protected checks plus OS switch before
+   Home when the OS changed. Pass `VUG_SWITCH_FLAGS="--allow-protected UNIT"`
+   when approving a protected unit restart.
+   Preserve any `.backup` siblings of vug-managed files at another
    location because vug refuses to replace paths with a backup sibling.
    On helios, check the MIME list, XFCE helpers, and both Fcitx targets.
-   Run `make vug-plan` followed by `make vug-switch`.
 3. Before changing a vug generation, record its number with
    `vug home status --profile home`. To restore it, plan with
    `vug home rollback --file vug.star --lock "vug/locks/$(hostname -s).lock" --generation N > rollback.json`
