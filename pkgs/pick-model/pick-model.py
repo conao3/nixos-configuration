@@ -221,7 +221,11 @@ def latest(ids, series):
     return max(versions, key=lambda i: (versions[i], -len(i), i)) if versions else None
 
 
-T3_EFFORT = {"claude": ("effort", ["low", "medium", "high", "xhigh", "max"]), "codex": ("reasoningEffort", None)}
+T3_EFFORT = {
+    "antigravity": ("thought_level", ["low", "medium", "high", "xhigh"]),
+    "claude": ("effort", ["low", "medium", "high", "xhigh", "max"]),
+    "codex": ("reasoningEffort", None),
+}
 REASONING_DESCRIPTOR_IDS = ("reasoningEffort", "effort", "thought_level")
 
 

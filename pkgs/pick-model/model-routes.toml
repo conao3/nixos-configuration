@@ -2,6 +2,16 @@
 # 説明は agents-share の notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
 
 [[route]]
+id = "fable-antigravity"
+class = "fable"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-carbon"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
 id = "fable-codex"
 class = "fable"
 provider = "codex_agent001"
@@ -34,6 +44,16 @@ until = ""
 note = ""
 
 [[route]]
+id = "opus-antigravity"
+class = "opus"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-neon"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
 id = "opus-codex"
 class = "opus"
 provider = "codex_agent001"
@@ -61,6 +81,16 @@ provider = "claude_conao3"
 bb_provider = "claude-code"
 launch = "agent"
 series = "opus"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "sonnet-antigravity"
+class = "sonnet"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-neon"
 status = "available"
 until = ""
 note = ""
@@ -104,6 +134,16 @@ provider = "acp_devin"
 bb_provider = "acp-devin"
 launch = "delegate"
 model = "swe-2-1-medium"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "haiku-antigravity"
+class = "haiku"
+provider = "antigravity_agent001"
+launch = "delegate"
+model = "gemini-4-hydrogen"
 status = "available"
 until = ""
 note = ""

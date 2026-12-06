@@ -403,6 +403,35 @@ class PickModelTest(unittest.TestCase):
             stdout, _ = self.run_command("board", "opus", "--harness", "t3", "--effort", "high")
             self.assertEqual(json.loads(stdout)["route"], "opus-claude")
 
+    def test_board_t3_supports_antigravity_thought_level(self) -> None:
+        routes = pick_model.load()
+        routes.insert(
+            0,
+            {
+                "id": "opus-antigravity",
+                "class": "opus",
+                "provider": "antigravity_agent001",
+                "launch": "delegate",
+                "model": "gemini-4-neon",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        )
+        pick_model.save(routes)
+        with mock.patch.object(pathlib.Path, "home", return_value=self.home_dir):
+            stdout, _ = self.run_command("board", "opus", "--harness", "t3", "--effort", "medium")
+            self.assertEqual(
+                json.loads(stdout),
+                {
+                    "route": "opus-antigravity",
+                    "provider": "antigravity_agent001",
+                    "model": "gemini-4-neon",
+                    "effort": "medium",
+                    "option": "thought_level=medium",
+                },
+            )
+
     def test_prefer_and_mark_commit_only_the_route_table(self) -> None:
         self.init_git()
         with mock.patch.object(pick_model.shutil, "which") as which, mock.patch.object(pick_model, "sync_repo") as sync:
