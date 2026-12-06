@@ -1,7 +1,11 @@
 # Linux Home profile
 
 The signed `home` profile covers `conao` on `conao-nixos-helios` and
-`conao-nixos-eos` (x86_64-linux, shared Nix daemon). The Home package
+`conao-nixos-eos` (x86_64-linux, shared Nix daemon). Static files deployed by
+vug live under `vug/files/` mirroring their `$HOME`-relative target paths (and
+are referenced from the macOS Home Manager modules to avoid duplication); only
+`secrets/dev-rootCA.pem` remains in `secrets/` because `nixos/secrets.nix`
+shares it. The Home package
 revision `6438090` is the one required by the Brave registry record.
 The NixOS flake has its own nixpkgs pin. The vug CLI comes from the flake,
 and its exact store output and derivation are recorded as the lock runtime.

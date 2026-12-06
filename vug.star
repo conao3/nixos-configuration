@@ -2,82 +2,10 @@ load("vug/dotfiles.star", "DOTFILES")
 load("vug/packages.star", "PACKAGES")
 
 _HOME_FILES = {
+    # Shared with nixos/secrets.nix (system PKI trust).
     ".config/dev-ca/rootCA.pem": {
         "owner": "vug",
         "source": "secrets/dev-rootCA.pem",
-    },
-    ".config/zellij/config.kdl": {
-        "owner": "vug",
-        "source": "home-manager/features/zellij/config.kdl",
-    },
-    ".config/zellij/layouts/sando.kdl": {
-        "owner": "vug",
-        "source": "home-manager/features/zellij/layouts/sando.kdl",
-    },
-    ".config/tigervnc/default.tigervnc": {
-        "owner": "vug",
-        "text": '''TigerVNC Configuration file Version 1.0
-AutoSelect=0
-PreferredEncoding=Tight
-QualityLevel=6
-CompressLevel=2
-Shared=1
-''',
-    },
-    ".config/worktrunk/config.toml": {
-        "owner": "vug",
-        "text": '''[post-start]
-copy-agent-config = """
-set -e
-MAIN={{ primary_worktree_path }}
-cd {{ worktree_path }}
-
-# .claude/ 配下の追跡ファイル
-if [ -d "$MAIN/.claude" ]; then
-  git ls-files .claude/ | while IFS= read -r f; do
-    [ -e "$MAIN/$f" ] && [ -e "$f" ] && \\
-      cp "$MAIN/$f" "$f" && \\
-      git update-index --skip-worktree "$f"
-  done
-fi
-
-# 単独ファイル
-for f in .mcp.json AGENTS.md CLAUDE.md; do
-  [ -e "$MAIN/$f" ] && [ -e "$f" ] && \\
-    cp "$MAIN/$f" "$f" && \\
-    git update-index --skip-worktree "$f"
-done
-"""
-''',
-    },
-    ".config/xfce4/helpers.rc": {
-        "owner": "vug",
-        "text": '''WebBrowser=firefox
-TerminalEmulator=wezterm
-''',
-    },
-    # Keep the MIME registration, file arguments, and actions of qpdfview's launcher.
-    ".local/share/applications/qpdfview.desktop": {
-        "owner": "vug",
-        "text": '''[Desktop Entry]
-Type=Application
-Name=qpdfview
-Icon=qpdfview
-Categories=Viewer;Office;
-Terminal=false
-TryExec=qpdfview
-Exec=qpdfview --unique %F
-MimeType=application/pdf;application/x-pdf;text/pdf;text/x-pdf;image/pdf;image/x-pdf;application/postscript;image/vnd.djvu;image/x-djvu;
-Actions=ChooseInstance;NonUniqueInstance;
-
-[Desktop Action ChooseInstance]
-Name=Choose instance
-Exec=qpdfview --unique --choose-instance %F
-
-[Desktop Action NonUniqueInstance]
-Name=Non-unique instance
-Exec=qpdfview %F
-''',
     },
     ".config/mimeapps.list": {
         "owner": "vug",

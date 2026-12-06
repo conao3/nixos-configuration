@@ -7,29 +7,6 @@
   # ようにする。詳細: ~/.agents/share/notes/playbook/git-ignore-claude-config.md
   xdg.configFile."worktrunk/config.toml" = {
     force = true;
-    text = ''
-      [post-start]
-      copy-agent-config = """
-      set -e
-      MAIN={{ primary_worktree_path }}
-      cd {{ worktree_path }}
-
-      # .claude/ 配下の追跡ファイル
-      if [ -d "$MAIN/.claude" ]; then
-        git ls-files .claude/ | while IFS= read -r f; do
-          [ -e "$MAIN/$f" ] && [ -e "$f" ] && \
-            cp "$MAIN/$f" "$f" && \
-            git update-index --skip-worktree "$f"
-        done
-      fi
-
-      # 単独ファイル
-      for f in .mcp.json AGENTS.md CLAUDE.md; do
-        [ -e "$MAIN/$f" ] && [ -e "$f" ] && \
-          cp "$MAIN/$f" "$f" && \
-          git update-index --skip-worktree "$f"
-      done
-      """
-    '';
+    source = ../../vug/files/.config/worktrunk/config.toml;
   };
 }
