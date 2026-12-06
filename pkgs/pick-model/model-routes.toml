@@ -181,26 +181,6 @@ until = ""
 note = ""
 
 [[route]]
-id = "rewrite-devin"
-class = "rewrite"
-provider = "devin"
-launch = "cli"
-model = "gemini-4-argon-medium"
-status = "limited"
-until = "2026-11-22T08:00:00Z"
-note = "Devin の週のクォータを使い切った。日曜 00:00 (太平洋時間) に戻る"
-
-[[route]]
-id = "rewrite-opencode-go"
-class = "rewrite"
-provider = "opencode"
-launch = "cli"
-model = "opencode-go/gemini-4-argon#medium"
-status = "available"
-until = ""
-note = ""
-
-[[route]]
 id = "proofread-antigravity"
 class = "proofread"
 provider = "antigravity_agent001"
