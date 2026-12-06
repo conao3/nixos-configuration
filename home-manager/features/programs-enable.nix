@@ -1,36 +1,11 @@
-{ lib, pkgs, ... }:
-let
-  inherit (pkgs.stdenv.hostPlatform) isDarwin isLinux;
-  lsdAliases = {
-    ls = "lsd";
-    ll = "lsd -l";
-    la = "lsd -A";
-    lt = "lsd --tree";
-    lla = "lsd -lA";
-    llt = "lsd -l --tree";
-  };
-  worktrunkInit = shell: ''
-    if [ -x "$HOME/.local/state/vug/current/bin/wt" ]; then
-      eval "$("$HOME/.local/state/vug/current/bin/wt" config shell init ${shell})"
-    fi
-  '';
-in
+{ pkgs, ... }:
 {
-  # Keep the plugin installed by Home Manager's customized Vim.
-  home.file.".vim/pack/home-manager/start/vim-sensible" = lib.mkIf isLinux {
-    source = pkgs.vimPlugins.vim-sensible;
-  };
-
   programs = {
     # https://nix-community.github.io/home-manager/options.xhtml
-    alacritty.enable = isDarwin;
-    awscli.enable = isDarwin;
-    bat.enable = isDarwin;
-    # Keep Home Manager's alias configuration with the vug binary on Linux.
-    eza = {
-      enable = true;
-      package = lib.mkIf isLinux null;
-    };
+    alacritty.enable = true;
+    awscli.enable = true;
+    bat.enable = true;
+    eza.enable = true;
     fzf = {
       enable = true;
       historyWidget.command = "";
@@ -41,20 +16,11 @@ in
     };
     go.enable = true;
     gpg.enable = true;
-    htop.enable = isDarwin;
+    htop.enable = true;
     java.enable = true;
-    jq.enable = isDarwin;
-    lsd.enable = isDarwin;
-    # The lsd module's aliases contain a store path. Use the vug command on Linux.
-    bash = lib.mkIf isLinux {
-      shellAliases = lsdAliases;
-      initExtra = worktrunkInit "bash";
-    };
-    zsh = lib.mkIf isLinux {
-      shellAliases = lsdAliases;
-      initContent = worktrunkInit "zsh";
-    };
-    ripgrep.enable = isDarwin;
+    jq.enable = true;
+    lsd.enable = true;
+    ripgrep.enable = true;
     tmux = {
       enable = true;
       package =
@@ -73,7 +39,7 @@ in
         bind -n WheelDownPane select-pane \; send-keys -M
       '';
     };
-    vim.enable = isDarwin;
+    vim.enable = true;
     vscode.enable = !pkgs.stdenv.hostPlatform.isDarwin;
     zed-editor.enable = !pkgs.stdenv.hostPlatform.isDarwin;
   };

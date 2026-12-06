@@ -12,26 +12,17 @@ ifeq ($(UNAME_S),Darwin)
 	sudo -H nix run nix-darwin -- switch --flake . --show-trace |& $(NOM)
 else
 	nix flake archive >/dev/null
-	@if [ -f "$(VUG_LOCK)" ] && command -v "$(VUG)" >/dev/null 2>&1 && "$(VUG)" switch --help 2>&1 | grep -q -- '--os-candidate'; then \
-		nix build --no-link ".#nixosConfigurations.$(VUG_HOST).config.system.build.toplevel" --log-format internal-json -v 2>&1 | $(NOM) --json; \
-		os_candidate=$$(nix build --no-link --print-out-paths ".#nixosConfigurations.$(VUG_HOST).config.system.build.toplevel"); \
-		old_sys=$$(readlink -f /run/current-system); \
-		$(VUG) switch --file vug.star --lock "$(VUG_LOCK)" --os-candidate "$$os_candidate" $(VUG_SWITCH_FLAGS); \
-		if [ "$$(readlink -f /run/current-system)" != "$$old_sys" ]; then \
-			systemctl --user daemon-reload || true; \
-			systemctl --user restart timers.target || true; \
-			pkill -f '^xfce4-appfinder( |$$)' || true; \
-			pkill -USR1 -x sxhkd || true; \
-			cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true; \
-		fi; \
-	else \
-		sudo nixos-rebuild switch --flake . --log-format internal-json -v 2>&1 | $(NOM) --json; \
-		systemctl --user daemon-reload || true; \
-		systemctl --user restart timers.target || true; \
-		pkill -f '^xfce4-appfinder( |$$)' || true; \
-		pkill -USR1 -x sxhkd || true; \
-		cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true; \
-	fi
+	nix build --no-link ".#nixosConfigurations.$$(hostname -s).config.system.build.toplevel" --log-format internal-json -v 2>&1 | $(NOM) --json
+	os_candidate=$$(/run/current-system/sw/bin/nix build --no-link --print-out-paths ".#nixosConfigurations.$$(hostname -s).config.system.build.toplevel"); \
+	python3 scripts/check-protected-units.py "$$os_candidate"
+	sudo nixos-rebuild switch --flake . --log-format internal-json -v 2>&1 | $(NOM) --json
+	systemctl --user daemon-reload || true
+	systemctl --user restart timers.target || true
+	# xfce4-appfinder は起動時の desktop エントリ (Exec の store path) を保持し続け、switch 後も古い版のアプリを起動する。止めて次回起動時に読み直させる
+	-pkill -f '^xfce4-appfinder( |$$)'
+	# sxhkd (voice-type の F9 などのホットキー) は設定ファイルを USR1 で再読み込みする。動いていなければ何もしない
+	-pkill -USR1 -x sxhkd
+	@cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true
 endif
 
 .PHONY: switch-dry-run
@@ -99,27 +90,3 @@ vm-agent-switch:
 .PHONY: vm-agent-fix-openclaw
 vm-agent-fix-openclaw:
 	cat prompts/fix-openclaw.md | claude --dangerously-skip-permissions
-
-VUG ?= vug
-VUG_HOST ?= $(shell hostname -s)
-VUG_USER ?= $(shell id -un)
-VUG_LOCK := vug/locks/$(VUG_HOST).lock
-VUG_CONFIG_DIR ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/vug
-VUG_REGISTRY ?= ../vug-packages
-
-.PHONY: vug-plan vug-switch vug-lock
-vug-plan:
-	$(VUG) plan --file vug.star --lock "$(VUG_LOCK)"
-
-vug-switch:
-	$(VUG) switch --file vug.star --lock "$(VUG_LOCK)"
-
-vug-lock:
-	@mkdir -p vug/locks
-	@vug_out=$$(nix build --option cores 3 --max-jobs 1 --no-link --print-out-paths --impure \
-		--expr '(builtins.getFlake ("git+file://" + toString ./.)).inputs.vug.packages.x86_64-linux.default') && \
-	NIX_CONFIG="$$NIX_CONFIG"$$'\ncores = 3\nmax-jobs = 1' \
-	"$$vug_out/bin/vug" record lock --file vug.star --lock "$(VUG_LOCK)" \
-		--host "$(VUG_HOST)" --user "$(VUG_USER)" \
-		--signing-key "$(VUG_CONFIG_DIR)/lock.key" --trust "$(VUG_CONFIG_DIR)/trust.toml" \
-		--runtime "vug=$$vug_out:bin/vug" --registry "vug-packages=$(VUG_REGISTRY)" --allow-local-build

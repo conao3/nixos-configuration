@@ -2,10 +2,13 @@
   ../home-manager/features/bb-desktop.nix
   ../home-manager/features/cherry-studio.nix
   ../home-manager/features/codex-desktop.nix
+  ../home-manager/features/dev-ca.nix
   ../home-manager/features/mpv.nix
   ../home-manager/features/onepassword.nix
   ../home-manager/features/overhear.nix
   ../home-manager/features/t3code.nix
+  ../home-manager/features/tigervnc.nix
   ../home-manager/features/voice-type.nix
+  ../home-manager/features/xdg.nix
   ../home-manager/features/xfce.nix
 ]
