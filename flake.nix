@@ -126,6 +126,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    [REDACTED-APP] = {
+      url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     vug = {
       url = "github:conao3/rust-vug/e2e7048ab2eabe54682b924385bc5218246941cb";
       inputs.nixpkgs.follows = "nixpkgs";

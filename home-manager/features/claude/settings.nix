@@ -69,7 +69,7 @@ in
       language = agentsLib.delete;
       advisorModel = "fable";
       autoMemoryEnabled = false;
-      autoMemoryDirectory = "~/.agents/share/auto-memory";
+      autoMemoryDirectory = agentsLib.delete;
       statusLine = agentsLib.force {
         type = "command";
         command = "${statusLineScript}";
