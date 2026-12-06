@@ -65,7 +65,7 @@ Zellij. The ledger covers the 38 feature modules under
 | direnv | home-manager | Shell integration |
 | dotfiles | vug | Clojure, cljgen, nREPL, and Fcitx files |
 | emacs | home-manager | Package overlay and editor activation |
-| gh-lookout | home-manager | Custom flake input and user service |
+| gh-lookout | home-manager | Custom flake input (gh CLI extension) |
 | git | home-manager | Git hooks, settings, and activation |
 | internal-panel-120hz | home-manager | XFCE session autostart |
 | mise | home-manager | Shell integration and tool settings |
