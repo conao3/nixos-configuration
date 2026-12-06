@@ -7,6 +7,7 @@
   ../home-manager/features/birdclaw.nix
   ../home-manager/features/claude
   ../home-manager/features/direnv.nix
+  ../home-manager/features/dotfiles
   ../home-manager/features/emacs.nix
   ../home-manager/features/git
   ../home-manager/features/mise.nix
@@ -15,6 +16,8 @@
   ../home-manager/features/programs-enable.nix
   ../home-manager/features/pure.nix
   ../home-manager/features/wezterm
+  ../home-manager/features/worktrunk.nix
+  ../home-manager/features/zellij
   ../home-manager/features/zsh.nix
   # keep-sorted end
 ]

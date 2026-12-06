@@ -59,4 +59,6 @@ in
     cliProxyApiProviderUrl
     pkgs.cherry-studio
   ];
+
+  xdg.mimeApps.defaultApplications."x-scheme-handler/cherrystudio" = "cherry-studio.desktop";
 }
