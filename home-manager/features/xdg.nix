@@ -1,10 +1,7 @@
 {
   xdg.configFile."xfce4/helpers.rc" = {
     force = true;
-    text = ''
-      WebBrowser=firefox
-      TerminalEmulator=wezterm
-    '';
+    source = ../../vug/files/.config/xfce4/helpers.rc;
   };
 
   xdg.mimeApps = {

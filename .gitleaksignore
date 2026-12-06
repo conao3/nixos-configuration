@@ -1,0 +1,2 @@
+# False positive: fcitx5 empty key `AltTriggerKeys=` followed by `EnumerateForwardKeys=`
+vug/files/.config/fcitx5/config:generic-api-key:3

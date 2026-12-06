@@ -1,8 +1,8 @@
 schema_version = 1
-declaration_digest = "91eb85098f0776775a3149f8420b9baf0f513be4007c6b791bb3ba5178d0f0d0"
-lock_digest = "6053d595eece0150db46ea10b83d9c4323b49129a5f2659af4f8562b56ed4382"
+declaration_digest = "9cec6358eaae55e64894048dd3ed5e832e1717b38e793f5edff1c5cc53e73806"
+lock_digest = "efbf44c59319a32814c716e4c0cca71b9d167a7b284d15691552f651419fd47c"
 lock_key_name = "vug-lock-1"
-lock_signature = "KcKcbgaktsnfg/0FsU9hPTuvnEQSrxJwGOTTx6N4DexMQgbVrXH7io9udGX9KLucJk2dR7Ew5nZjCamJnjiXBA=="
+lock_signature = "m5ySo8rgzC0PWUPUeBcE46zn1RNB0GxlqHmLu9oFm9XDBBj0MxyJFRLRPZLOaIJva8qZ3l/9bef/WI1ev8BLBA=="
 
 [eval]
 nixpkgs_rev = "643809054d65fdd466a63e3155b8c498cb483c04"
