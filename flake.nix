@@ -127,7 +127,7 @@
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
     vug = {
-      url = "github:conao3/rust-vug/ab0dae646222f865283ed9abbeb83616b66f00e5";
+      url = "github:conao3/rust-vug/e2e7048ab2eabe54682b924385bc5218246941cb";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";

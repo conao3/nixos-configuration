@@ -2465,17 +2465,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796502772,
-        "narHash": "sha256-PiyhCip69Pdt3rrPfj3atBIYYcPvtC5bI/nmKW1UymY=",
+        "lastModified": 1796529661,
+        "narHash": "sha256-VR9t9g8XecZfgYDZ9eUqU5ZAnZsP5As0DMBzeG69Dts=",
         "owner": "conao3",
         "repo": "rust-vug",
-        "rev": "ab0dae646222f865283ed9abbeb83616b66f00e5",
+        "rev": "e2e7048ab2eabe54682b924385bc5218246941cb",
         "type": "github"
       },
       "original": {
         "owner": "conao3",
         "repo": "rust-vug",
-        "rev": "ab0dae646222f865283ed9abbeb83616b66f00e5",
+        "rev": "e2e7048ab2eabe54682b924385bc5218246941cb",
         "type": "github"
       }
     }

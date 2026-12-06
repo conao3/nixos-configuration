@@ -12,14 +12,26 @@ ifeq ($(UNAME_S),Darwin)
 	sudo -H nix run nix-darwin -- switch --flake . --show-trace |& $(NOM)
 else
 	nix flake archive >/dev/null
-	sudo nixos-rebuild switch --flake . --log-format internal-json -v 2>&1 | $(NOM) --json
-	systemctl --user daemon-reload || true
-	systemctl --user restart timers.target || true
-	# xfce4-appfinder は起動時の desktop エントリ (Exec の store path) を保持し続け、switch 後も古い版のアプリを起動する。止めて次回起動時に読み直させる
-	-pkill -f '^xfce4-appfinder( |$$)'
-	# sxhkd (voice-type の F9 などのホットキー) は設定ファイルを USR1 で再読み込みする。動いていなければ何もしない
-	-pkill -USR1 -x sxhkd
-	@cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true
+	@if [ -f "$(VUG_LOCK)" ] && command -v "$(VUG)" >/dev/null 2>&1 && "$(VUG)" switch --help 2>&1 | grep -q -- '--os-candidate'; then \
+		nix build --no-link ".#nixosConfigurations.$(VUG_HOST).config.system.build.toplevel" --log-format internal-json -v 2>&1 | $(NOM) --json; \
+		os_candidate=$$(nix build --no-link --print-out-paths ".#nixosConfigurations.$(VUG_HOST).config.system.build.toplevel"); \
+		old_sys=$$(readlink -f /run/current-system); \
+		$(VUG) switch --file vug.star --lock "$(VUG_LOCK)" --os-candidate "$$os_candidate" $(VUG_SWITCH_FLAGS); \
+		if [ "$$(readlink -f /run/current-system)" != "$$old_sys" ]; then \
+			systemctl --user daemon-reload || true; \
+			systemctl --user restart timers.target || true; \
+			pkill -f '^xfce4-appfinder( |$$)' || true; \
+			pkill -USR1 -x sxhkd || true; \
+			cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true; \
+		fi; \
+	else \
+		sudo nixos-rebuild switch --flake . --log-format internal-json -v 2>&1 | $(NOM) --json; \
+		systemctl --user daemon-reload || true; \
+		systemctl --user restart timers.target || true; \
+		pkill -f '^xfce4-appfinder( |$$)' || true; \
+		pkill -USR1 -x sxhkd || true; \
+		cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true; \
+	fi
 endif
 
 .PHONY: switch-dry-run
