@@ -155,9 +155,9 @@ provider = "codex_agent001"
 bb_provider = "codex"
 launch = "delegate"
 series = "luna"
-status = "available"
-until = ""
-note = ""
+status = "limited"
+until = "2026-12-10T08:03:00Z"
+note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
 
 [[route]]
 id = "haiku-claude"
