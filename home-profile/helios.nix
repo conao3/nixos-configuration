@@ -6,7 +6,7 @@
     ++ [
       (import ../home-manager/features/sanimmerse-agent.nix { anki = false; })
       (import ../home-manager/features/sellaite-dashboard.nix { host = "helios"; })
-      (import ../home-manager/features/mcp-bridges.nix { enableGog = true; })
+      ../home-manager/features/mcp-bridges.nix
       ../home-manager/features/t3code-server.nix
       ../home-manager/features/gh-lookout.nix
       (import ../home-manager/features/agent-board.nix {
