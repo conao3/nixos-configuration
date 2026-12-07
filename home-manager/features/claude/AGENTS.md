@@ -4,7 +4,7 @@
 
 ## 記憶ストア (`sanmemory` MCP)
 
-- 記憶の読み書きは `sanmemory.sancode.dev` の `sanmemory` MCP サーバー経由で行う (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, `memory_apply`, `memory_propose`, `memory_log`, `memory_check`)。人間の閲覧と管理は `https://sanmemory.sancode.dev` の Web Console で行う。
+- 記憶の読み書きは `sanmemory.sancode.dev` の `sanmemory` MCP サーバー経由で行う (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, `memory_apply`, `memory_propose`, `memory_log`, `memory_check`)。人間の閲覧と管理は https://sanmemory.sancode.dev の Web Console で行う。
 - 4 階層構造:
   - `public/`: 汎用ルール、言語とツールの手順、公開 OSS 知見 (`public/MEMORY.md` 等)。
   - `clients/<client>/`: 組織とクライアント単位の隔離領域 (`clients/sancode/products/<product>/`、`clients/sancode/corp/` 等)。
@@ -27,7 +27,7 @@
 - **外部送信と破壊的操作の承認:** メール、チャット、SNS、フォーム、PR 作成やコメント、設定変更、削除、決済はユーザー確認済みの対象と文面でのみ実行する。本業在籍と並行する所属と活動は公開の場に出さない。
 - **ログイン済みブラウザ操作:** 個人ログイン済みサイトの閲覧・操作には T3 Code の `preview_*` を使わず、`PATH` 上の `chrome-devtools` CLI (`--profile conao3`) を使う (手順は `personal/notes/chrome-devtools.md`)。
 - **コミットと push:** `~/ghq/github.com/conao3/` と `~/ghq/github.com/sancode-org/` 配下に限り、`user.email = conao3@gmail.com` で検証済みの論理単位ごとに能動 commit (英語メッセージ、直前に `git diff --cached` 目視) と push を行う。他者リポジトリは明示指示後のみ commit と push を行う。
-- **応答と記述:** ユーザー本人の日本語発言への返答には冒頭に自然な B1 英語訳と変更点 2〜3 個を添える (子タスクや委任ワーカーでは省略可)。文書と報告には経緯や変更ストーリーを書かず、現在有効な仕様と事実だけを記す。判断を仰ぐときは質問ツール (`ask_question`、`AskUserQuestion` 等) を使わず、地の文で選択肢、採択案、理由を簡潔に示す。
+- **応答と記述:** ユーザー本人の日本語発言への返答には冒頭に自然な B1 英語訳と変更点 2〜3 個を添える (子タスクや委任ワーカーでは省略可)。文書と報告には経緯や変更ストーリーを書かず、現在有効な仕様と事実だけを記す。判断を仰ぐときは質問ツール (`ask_question`、`AskUserQuestion` 等) を使わず、地の文で選択肢、採択案、理由を簡潔に示す。参照先 URL はクリック可能な Markdown リンクまたはそのままの URL で書き、コマンド例や書式見本以外ではインラインコード (バッククォート) で囲まない。
 
 ## 別レポジトリへ作業を広げるとき
 
