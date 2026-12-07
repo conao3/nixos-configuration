@@ -104,7 +104,7 @@
   # SSRF protection enabled.
   services.nginx.virtualHosts =
     let
-      mkTailscaleMcpProxy = localPort: remotePort: {
+      mkTailscaleMcpProxy = localPort: remoteHost: remotePort: {
         listen = [
           {
             addr = "127.0.0.1";
@@ -112,7 +112,7 @@
           }
         ];
         locations."/" = {
-          proxyPass = "https://conao-nixos-eos.tail6dd115.ts.net:${toString remotePort}";
+          proxyPass = "https://${remoteHost}:${toString remotePort}";
           extraConfig = ''
             proxy_ssl_server_name on;
             proxy_http_version 1.1;
@@ -124,7 +124,8 @@
       };
     in
     {
-      "drawio-eos-mcp.local" = mkTailscaleMcpProxy 3743 3733;
-      "sellaite-eos-mcp.local" = mkTailscaleMcpProxy 3744 3734;
+      "drawio-eos-mcp.local" = mkTailscaleMcpProxy 3743 "conao-nixos-eos.tail6dd115.ts.net" 3733;
+      "sellaite-eos-mcp.local" = mkTailscaleMcpProxy 3744 "conao-nixos-eos.tail6dd115.ts.net" 3734;
+      "t3code-helios-mcp.local" = mkTailscaleMcpProxy 3745 "conao-nixos-helios.tail6dd115.ts.net" 8443;
     };
 }
