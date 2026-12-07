@@ -37,23 +37,23 @@
       enableFor = [ "codex" ];
     };
     sanchoris = {
-      url = "https://dev-sanchoris.sancode.dev/mcp";
+      url = "https://sanchoris.sancode.dev/mcp";
       bearerTokenFile = "~/.config/sanchoris/mcp-token";
       enableFor = [ "claude" ];
     };
     sanchoris-codex = {
-      url = "https://dev-sanchoris.sancode.dev/mcp";
+      url = "https://sanchoris.sancode.dev/mcp";
       bearerTokenEnvVar = "SANCHORIS_MCP_TOKEN";
       enableFor = [ "codex" ];
     };
-    sanchoris-prd = {
-      url = "https://sanchoris.sancode.dev/mcp";
-      bearerTokenFile = "~/.config/sanchoris/prd-mcp-token";
+    sanchoris-dev = {
+      url = "https://dev-sanchoris.sancode.dev/mcp";
+      bearerTokenFile = "~/.config/sanchoris/dev-mcp-token";
       enableFor = [ "claude" ];
     };
-    sanchoris-prd-codex = {
-      url = "https://sanchoris.sancode.dev/mcp";
-      bearerTokenEnvVar = "SANCHORIS_PRD_MCP_TOKEN";
+    sanchoris-dev-codex = {
+      url = "https://dev-sanchoris.sancode.dev/mcp";
+      bearerTokenEnvVar = "SANCHORIS_DEV_MCP_TOKEN";
       enableFor = [ "codex" ];
     };
   };

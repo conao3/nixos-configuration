@@ -18,7 +18,7 @@
         export SANMEMORY_SERVER=https://sanmemory.sancode.dev
         export SANMEMORY_TOKEN=${config.sops.placeholder."sanmemory-full-token"}
         export SANCHORIS_MCP_TOKEN=${config.sops.placeholder."sanchoris-mcp-token"}
-        export SANCHORIS_PRD_MCP_TOKEN=${config.sops.placeholder."sanchoris-prd-mcp-token"}
+        export SANCHORIS_DEV_MCP_TOKEN=${config.sops.placeholder."sanchoris-dev-mcp-token"}
       '';
     };
     templates."agy-mcp-config" = {
@@ -36,16 +36,16 @@
           };
           sanchoris = {
             disabled = false;
-            serverUrl = "https://dev-sanchoris.sancode.dev/mcp";
+            serverUrl = "https://sanchoris.sancode.dev/mcp";
             headers = {
               Authorization = "Bearer ${config.sops.placeholder."sanchoris-mcp-token"}";
             };
           };
-          sanchoris-prd = {
+          sanchoris-dev = {
             disabled = false;
-            serverUrl = "https://sanchoris.sancode.dev/mcp";
+            serverUrl = "https://dev-sanchoris.sancode.dev/mcp";
             headers = {
-              Authorization = "Bearer ${config.sops.placeholder."sanchoris-prd-mcp-token"}";
+              Authorization = "Bearer ${config.sops.placeholder."sanchoris-dev-mcp-token"}";
             };
           };
         };
@@ -65,12 +65,13 @@
     };
     secrets.sanchoris-mcp-token = {
       owner = "conao";
+      mode = "0600";
       path = "/home/conao/.config/sanchoris/mcp-token";
     };
-    secrets.sanchoris-prd-mcp-token = {
+    secrets.sanchoris-dev-mcp-token = {
       owner = "conao";
       mode = "0600";
-      path = "/home/conao/.config/sanchoris/prd-mcp-token";
+      path = "/home/conao/.config/sanchoris/dev-mcp-token";
     };
     secrets.dev-ca-key = {
       owner = "conao";
