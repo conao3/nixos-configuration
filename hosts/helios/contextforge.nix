@@ -68,7 +68,7 @@
         INSECURE_ALLOW_QUERYPARAM_AUTH = "true";
         INSECURE_QUERYPARAM_AUTH_ALLOWED_HOSTS = ''["design.penpot.app"]'';
         OAUTH_TOKEN_REFRESH_THRESHOLD_SECONDS = "600";
-        TOKEN_EXPIRY = "10080";
+        TOKEN_EXPIRY = "1440";
       };
       environmentFiles = [
         config.sops.templates."contextforge-env".path
