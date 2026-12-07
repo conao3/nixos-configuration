@@ -14,6 +14,7 @@ in
     ./board-history.nix
     ./board-snapshot.nix
     ./devin-needs-you.nix
+    ./github-runners.nix
     ./llm-usage.nix
     ./sunshine.nix
     ./sysmon.nix
