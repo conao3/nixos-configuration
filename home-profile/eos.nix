@@ -10,6 +10,7 @@
       ../home-manager/features/demo-mode.nix
       (import ../home-manager/features/sanimmerse-agent.nix { anki = true; })
       (import ../home-manager/features/sellaite-dashboard.nix { host = "eos"; })
+      (import ../home-manager/features/mcp-bridges.nix { enableGog = false; })
       ../home-manager/features/sellaite-chrome-desktop.nix
       (import ../home-manager/features/agent-board.nix {
         host = "eos";

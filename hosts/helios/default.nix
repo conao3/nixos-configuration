@@ -13,6 +13,7 @@ in
     ./hardware-configuration.nix
     ./board-history.nix
     ./board-snapshot.nix
+    ./contextforge.nix
     ./devin-needs-you.nix
     ./github-runners.nix
     ./llm-usage.nix

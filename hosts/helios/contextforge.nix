@@ -1,0 +1,94 @@
+{
+  config,
+  pkgs,
+  ...
+}:
+{
+  sops = {
+    secrets = {
+      contextforge-admin-password = { };
+      contextforge-jwt-secret = { };
+      contextforge-auth-encryption-secret = { };
+      contextforge-tunnel-token = {
+        owner = "conao";
+      };
+    };
+
+    templates."contextforge-env" = {
+      mode = "0600";
+      content = ''
+        PLATFORM_ADMIN_PASSWORD=${config.sops.placeholder."contextforge-admin-password"}
+        JWT_SECRET_KEY=${config.sops.placeholder."contextforge-jwt-secret"}
+        AUTH_ENCRYPTION_SECRET=${config.sops.placeholder."contextforge-auth-encryption-secret"}
+      '';
+    };
+  };
+
+  systemd.tmpfiles.rules = [
+    "d /var/lib/contextforge 0750 10001 10001 -"
+  ];
+
+  virtualisation.oci-containers = {
+    backend = "docker";
+    containers.contextforge = {
+      image = "ghcr.io/ibm/mcp-context-forge:1.1.2";
+      autoStart = true;
+      extraOptions = [
+        "--network=host"
+      ];
+      volumes = [
+        "/var/lib/contextforge:/data"
+      ];
+      environment = {
+        HOST = "127.0.0.1";
+        PORT = "4444";
+        DATABASE_URL = "sqlite:////data/mcp.db";
+        GUNICORN_WORKERS = "1";
+        APP_DOMAIN = "https://mcp.conao3.com";
+        ENVIRONMENT = "production";
+        SECURE_COOKIES = "true";
+        COOKIE_SAMESITE = "lax";
+        AUTH_REQUIRED = "true";
+        EMAIL_AUTH_ENABLED = "true";
+        MCP_CLIENT_AUTH_ENABLED = "true";
+        PLATFORM_ADMIN_EMAIL = "conao3@sancode.dev";
+        PLATFORM_ADMIN_FULL_NAME = "Naoya Yamashita";
+        JWT_AUDIENCE = "mcpgateway-api";
+        JWT_ISSUER = "mcpgateway";
+        MCPGATEWAY_UI_ENABLED = "true";
+        MCPGATEWAY_ADMIN_API_ENABLED = "true";
+        TRUSTED_PROXY_IPS = "127.0.0.1,::1";
+        SSRF_PROTECTION_ENABLED = "true";
+        SSRF_ALLOW_LOCALHOST = "true";
+        SSRF_ALLOW_PRIVATE_NETWORKS = "false";
+        SSRF_ALLOWED_NETWORKS = ''["100.64.0.0/10"]'';
+        SSRF_BLOCKED_NETWORKS = ''["169.254.169.254/32","169.254.169.123/32","fd00::1/128","169.254.0.0/16","fe80::/10"]'';
+        CACHE_TYPE = "memory";
+        USE_STATEFUL_SESSIONS = "true";
+        OAUTH_TOKEN_REFRESH_THRESHOLD_SECONDS = "600";
+        TOKEN_EXPIRY = "10080";
+      };
+      environmentFiles = [
+        config.sops.templates."contextforge-env".path
+      ];
+    };
+  };
+
+  systemd.services.contextforge-cloudflared = {
+    description = "Cloudflare Tunnel for IBM ContextForge (mcp.conao3.com)";
+    after = [
+      "network-online.target"
+      "docker-contextforge.service"
+    ];
+    wants = [ "network-online.target" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "simple";
+      User = "conao";
+      Group = "users";
+      ExecStart = "${pkgs.cloudflared}/bin/cloudflared tunnel --no-autoupdate run --token-file ${config.sops.secrets.contextforge-tunnel-token.path}";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
+}
