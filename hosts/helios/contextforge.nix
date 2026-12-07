@@ -65,6 +65,8 @@
         SSRF_BLOCKED_NETWORKS = ''["169.254.169.254/32","169.254.169.123/32","fd00::1/128","169.254.0.0/16","fe80::/10"]'';
         CACHE_TYPE = "memory";
         USE_STATEFUL_SESSIONS = "true";
+        INSECURE_ALLOW_QUERYPARAM_AUTH = "true";
+        INSECURE_QUERYPARAM_AUTH_ALLOWED_HOSTS = ''["design.penpot.app"]'';
         OAUTH_TOKEN_REFRESH_THRESHOLD_SECONDS = "600";
         TOKEN_EXPIRY = "10080";
       };
