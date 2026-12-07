@@ -8,6 +8,9 @@
 let
   agy = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  noAskQuestionHook = pkgs.writeShellScript "agy-no-ask-question-hook" ''
+    printf '%s\n' '{"decision":"deny","reason":"Do not use ask_question. Present options, recommendation, and reasoning in plain text."}'
+  '';
   hooks = builtins.toJSON {
     agent-model.PreToolUse = [
       {
@@ -16,6 +19,18 @@ let
           {
             type = "command";
             command = "${agentModelHook} agy";
+            timeout = 10;
+          }
+        ];
+      }
+    ];
+    no-ask-question.PreToolUse = [
+      {
+        matcher = "^ask_question$";
+        hooks = [
+          {
+            type = "command";
+            command = "${noAskQuestionHook}";
             timeout = 10;
           }
         ];

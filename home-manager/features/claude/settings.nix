@@ -35,7 +35,10 @@ in
       theme = "dark";
       # spinner・shimmer・flash を減らし、端末 (wezterm の Software 描画) の再描画負荷を下げる
       prefersReducedMotion = true;
-      permissions.defaultMode = "bypassPermissions";
+      permissions = {
+        defaultMode = "bypassPermissions";
+        deny = [ "AskUserQuestion" ];
+      };
       defaultMode = agentsLib.delete;
       skipDangerousModePermissionPrompt = true;
       cleanupPeriodDays = 9999;
