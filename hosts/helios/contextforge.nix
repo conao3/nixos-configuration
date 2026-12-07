@@ -95,4 +95,34 @@
       RestartSec = 5;
     };
   };
+
+  # ContextForge SSRF validator unconditionally blocks RFC 6598 (100.64.0.0/10)
+  # even when listed in SSRF_ALLOWED_NETWORKS. Proxy eos Tailscale Serve bridges
+  # through local nginx so ContextForge connects via 127.0.0.1 while keeping
+  # SSRF protection enabled.
+  services.nginx.virtualHosts =
+    let
+      mkTailscaleMcpProxy = localPort: remotePort: {
+        listen = [
+          {
+            addr = "127.0.0.1";
+            port = localPort;
+          }
+        ];
+        locations."/" = {
+          proxyPass = "https://conao-nixos-eos.tail6dd115.ts.net:${toString remotePort}";
+          extraConfig = ''
+            proxy_ssl_server_name on;
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_set_header Connection "";
+          '';
+        };
+      };
+    in
+    {
+      "drawio-eos-mcp.local" = mkTailscaleMcpProxy 3743 3733;
+      "sellaite-eos-mcp.local" = mkTailscaleMcpProxy 3744 3734;
+    };
 }
