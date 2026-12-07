@@ -31,7 +31,7 @@
   virtualisation.oci-containers = {
     backend = "docker";
     containers.contextforge = {
-      image = "ghcr.io/ibm/mcp-context-forge:1.1.2";
+      image = "ghcr.io/ibm/mcp-context-forge:v1.1.2";
       autoStart = true;
       extraOptions = [
         "--network=host"
