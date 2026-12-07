@@ -41,6 +41,7 @@ in
       };
       defaultMode = agentsLib.delete;
       skipDangerousModePermissionPrompt = true;
+      enableAllProjectMcpServers = true;
       cleanupPeriodDays = 9999;
       env = {
         CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR = "1";

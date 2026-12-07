@@ -92,9 +92,29 @@ in
             "service*.json"
           ];
         };
-        files."AGENTS.md" = {
-          strategy = "link";
-          source = ./AGENTS.md;
+        mcp = {
+          format = "opencode";
+          key = "mcp";
+          files = [ "opencode.json" ];
+        };
+        files = {
+          "AGENTS.md" = {
+            strategy = "link";
+            source = ./AGENTS.md;
+          };
+          "opencode.json" = { };
+        };
+      };
+      devin = {
+        executable = "/etc/profiles/per-user/conao/bin/devin";
+        envVar = "DEVIN_HOME";
+        mcp = {
+          format = "devin";
+          key = "mcpServers";
+          files = [ "mcp_config.json" ];
+        };
+        files."mcp_config.json" = {
+          scope = "instances";
         };
       };
       pi = {
@@ -122,6 +142,7 @@ in
       "pi.agent001" = { };
       "pi.agent002" = { };
       "cursor-agent.agent001" = { };
+      "devin.conao3".wrapper.enable = false;
       "agy.agent001" = { };
     };
 
@@ -138,7 +159,6 @@ in
       devinHome = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/.agents/.devin.conao3";
     in
     {
-      ".agents/.devin.conao3/AGENTS.md".source = ./AGENTS.md;
       ".devin/global_rules.md".source = ./devin-global-rules.md;
       ".config/devin".source = devinHome;
       ".local/share/devin".source = devinHome;
