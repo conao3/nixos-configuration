@@ -36,5 +36,15 @@
       bearerTokenEnvVar = "SANMEMORY_TOKEN";
       enableFor = [ "codex" ];
     };
+    sanchoris = {
+      url = "https://dev-sanchoris.sancode.dev/mcp";
+      bearerTokenFile = "~/.config/sanchoris/mcp-token";
+      enableFor = [ "claude" ];
+    };
+    sanchoris-codex = {
+      url = "https://dev-sanchoris.sancode.dev/mcp";
+      bearerTokenEnvVar = "SANCHORIS_MCP_TOKEN";
+      enableFor = [ "codex" ];
+    };
   };
 }

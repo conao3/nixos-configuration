@@ -17,6 +17,7 @@
         export SAKANA_API_KEY=${config.sops.placeholder."sakana-api-key"}
         export SANMEMORY_SERVER=https://conao-nixos-helios.tail6dd115.ts.net:8444
         export SANMEMORY_TOKEN=${config.sops.placeholder."sanmemory-full-token"}
+        export SANCHORIS_MCP_TOKEN=${config.sops.placeholder."sanchoris-mcp-token"}
       '';
     };
     secrets.devin-api-key = {
@@ -30,6 +31,10 @@
     secrets.sanmemory-full-token = {
       owner = "conao";
       path = "/home/conao/.config/sanmemory/full-token";
+    };
+    secrets.sanchoris-mcp-token = {
+      owner = "conao";
+      path = "/home/conao/.config/sanchoris/mcp-token";
     };
     secrets.dev-ca-key = {
       owner = "conao";
