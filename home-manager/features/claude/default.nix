@@ -35,14 +35,6 @@ in
   programs.agents = {
     enable = true;
     instructions = ./AGENTS.md;
-    common = {
-      ensureFiles = [ "MEMORY.md" ];
-      directories = [
-        "MEMORY_SUGGEST"
-        "projects"
-        "notes"
-      ];
-    };
     warningsFile = ".claude/settings-warnings.log";
 
     types = {

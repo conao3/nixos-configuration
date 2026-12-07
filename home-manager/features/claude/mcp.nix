@@ -13,7 +13,7 @@ in
   };
 
   # ~/agent-hub overrides the global `general` virtual server with `full`
-  # for Claude Code, Codex, OpenCode, and Devin.
+  # for Claude Code, Codex, OpenCode, Devin, and Antigravity (agy).
   home.activation.agentHubFullMcp = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
         hub="$HOME/agent-hub"
         if [ -d "$hub" ] && [ -r "${fullTokenFile}" ]; then
@@ -82,6 +82,26 @@ in
           }' > "$tmp"
           ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
           ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.devin/mcp_config.local.json"
+
+          # Antigravity / agy workspace plugin (.agents/plugins/contextforge/)
+          ${pkgs.coreutils}/bin/mkdir -p "$hub/.agents/plugins/contextforge"
+          tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/.agents/plugins/contextforge/plugin.json.XXXXXX")
+          printf '%s\n' '{"name":"contextforge"}' > "$tmp"
+          ${pkgs.coreutils}/bin/chmod 0644 "$tmp"
+          ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.agents/plugins/contextforge/plugin.json"
+          tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/.agents/plugins/contextforge/mcp_config.json.XXXXXX")
+          ${lib.getExe pkgs.jq} -n --arg url "${fullUrl}" --arg auth "Bearer $tok" '{
+            "mcpServers": {
+              "full": {
+                "serverUrl": $url,
+                "headers": {
+                  "Authorization": $auth
+                }
+              }
+            }
+          }' > "$tmp"
+          ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
+          ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.agents/plugins/contextforge/mcp_config.json"
         fi
   '';
 }

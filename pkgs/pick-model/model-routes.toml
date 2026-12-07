@@ -1,5 +1,5 @@
 # 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。
-# 説明は agents-share の notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
+# 説明は sanmemory の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
 
 [[route]]
 id = "fable-antigravity"

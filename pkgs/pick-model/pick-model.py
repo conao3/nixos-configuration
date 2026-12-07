@@ -77,7 +77,7 @@ API_ENDPOINTS = {
 FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "status", "until", "note")
 HEADER = (
     "# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。\n"
-    "# 説明は agents-share の notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。\n"
+    "# 説明は sanmemory の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。\n"
 )
 
 spec = importlib.util.spec_from_file_location("latest_model", pathlib.Path(__file__).resolve().parent / "latest-model.py")
