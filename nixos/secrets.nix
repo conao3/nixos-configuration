@@ -20,6 +20,29 @@
         export SANCHORIS_MCP_TOKEN=${config.sops.placeholder."sanchoris-mcp-token"}
       '';
     };
+    templates."agy-mcp-config" = {
+      owner = "conao";
+      mode = "0600";
+      path = "/home/conao/.config/agy/mcp_config.json";
+      content = builtins.toJSON {
+        mcpServers = {
+          sanmemory = {
+            disabled = false;
+            serverUrl = "https://sanmemory.sancode.dev/mcp";
+            headers = {
+              Authorization = "Bearer ${config.sops.placeholder."sanmemory-full-token"}";
+            };
+          };
+          sanchoris = {
+            disabled = false;
+            serverUrl = "https://dev-sanchoris.sancode.dev/mcp";
+            headers = {
+              Authorization = "Bearer ${config.sops.placeholder."sanchoris-mcp-token"}";
+            };
+          };
+        };
+      };
+    };
     secrets.devin-api-key = {
       owner = "conao";
       path = "/home/conao/.config/devin-mcp/key";
