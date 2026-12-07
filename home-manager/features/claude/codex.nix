@@ -86,7 +86,10 @@ in
             model_reasoning_effort = "medium";
             developer_instructions = ''Run every exec_command call with the shell argument set to "${pkgs.bashInteractive}/bin/bash" and login set to false. Write commands in bash syntax.'';
             sandbox_mode = "danger-full-access";
-            features = agentsLib.force { goals = true; };
+            features = agentsLib.force {
+              goals = true;
+              default_mode_request_user_input = false;
+            };
             model_providers.sakana = agentsLib.force fuguProvider;
             tui.status_line = [
               "thread-title"
