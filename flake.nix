@@ -66,6 +66,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    [REDACTED-REPO] = {
+      url = "git+ssh://git@github.com/conao3/[REDACTED-REPO].git";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     chrome-devtools = {
       url = "github:conao3/rust-chrome-devtools";
       inputs.nixpkgs.follows = "nixpkgs";

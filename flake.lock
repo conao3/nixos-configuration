@@ -113,6 +113,32 @@
         "url": "ssh://git@github.com/conao3/rust-[REDACTED-REPO].git"
       }
     },
+    "[REDACTED-REPO]": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796609472,
+        "narHash": "sha256-edTqiV9T7Us0YDdV6tLkr0ysrurYEJcahkWC2dVBJh4=",
+        "ref": "refs/heads/master",
+        "rev": "a7f2f78463a6476c00845b039e1e9f0a549fc212",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/[REDACTED-REPO].git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/[REDACTED-REPO].git"
+      }
+    },
     "agmsg": {
       "flake": false,
       "locked": {
@@ -1920,6 +1946,7 @@
     },
     "root": {
       "inputs": {
+        "[REDACTED-REPO]": "[REDACTED-REPO]",
         "[REDACTED-REPO]": "[REDACTED-REPO]",
         "agmsg": "agmsg",
         "awsr": "awsr",

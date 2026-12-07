@@ -10,6 +10,7 @@
   home.packages =
     let
       [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
+      [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
       cf = pkgs.symlinkJoin {
         name = "cf";
@@ -95,6 +96,7 @@
       # https://search.nixos.org/packages
       commonPackages = with pkgs; [
         # keep-sorted start
+        [REDACTED-REPO]
         [REDACTED-REPO]
         babashka
         bottom
