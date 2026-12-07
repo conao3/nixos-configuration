@@ -7,7 +7,7 @@ buildNpmPackage {
   version = "0.1.0";
 
   src = ./frontend;
-  npmDepsHash = "sha256-SmwjU9cZZm3tMC4MfLnenFq6GKKOXRTtXoe8gYo52Zw=";
+  npmDepsHash = "sha256-fpt6guPkdG2QOffFVkKPoeZetj2iw+Jt4xn2TW44kcg=";
 
   npmBuildScript = "build";
 
