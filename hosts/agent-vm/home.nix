@@ -239,14 +239,13 @@ in
         SLACK_BOT_TOKEN=${config.sops.placeholder."slack-bot-token"}
         SLACK_APP_TOKEN=${config.sops.placeholder."slack-app-token"}
         CLI_PROXY_API_KEY=${config.sops.placeholder."cli-proxy-api-key"}
-        PENPOT_MCP_KEY=${config.sops.placeholder."penpot-mcp-key"}
+        CONTEXTFORGE_GENERAL_TOKEN=${config.sops.placeholder."contextforge-general-token"}
+        CONTEXTFORGE_FULL_TOKEN=${config.sops.placeholder."contextforge-full-token"}
       '';
     };
     secrets = {
       siliconflow-api-key = { };
-      devin-api-key = {
-        path = "${homeDir}/.config/devin-mcp/key";
-      };
+      devin-api-key = { };
       n8n-api-key = { };
       openclaw-dot-env = {
         path = "${homeDir}/.openclaw/.env";
@@ -257,7 +256,14 @@ in
       ssh-private-key = { };
       ssh-public-key = { };
       cli-proxy-api-key = { };
-      penpot-mcp-key = { };
+      contextforge-general-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/contextforge/general-token";
+      };
+      contextforge-full-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/contextforge/full-token";
+      };
     };
   };
 

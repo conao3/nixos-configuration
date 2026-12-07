@@ -1,54 +1,84 @@
-{ pkgs, ... }:
-{
-  programs.agents.mcpServers = {
-    # drawio-mcp-server を systemd user service (drawio-mcp) として常駐させ、全エージェントで
-    # 1 プロセスを共有する。stdio でセッションごとに spawn すると拡張用 WebSocket ポート 3333 が
-    # 衝突するため常駐にしている。ブラウザ拡張は ws://localhost:3333 で同 service に接続する
-    drawio = {
-      url = "http://127.0.0.1:3733/mcp";
-    };
-    penpot.url = "https://design.penpot.app/mcp/stream?userToken=\${PENPOT_MCP_KEY}";
-    devin = {
-      url = "https://mcp.devin.ai/mcp";
-      bearerTokenFile = "~/.config/devin-mcp/key";
-      enableFor = [ "claude" ];
-    };
-    freee.url = "https://mcp.freee.co.jp/mcp";
-    clickup.url = "https://mcp.clickup.com/mcp";
-    flovia = {
-      url = "https://api.flovia.dev/mcp";
-      bearerTokenFile = "~/.config/flovia/key";
-      enableFor = [ "claude" ];
-    };
-    sanmemory = {
-      url = "https://sanmemory.sancode.dev/mcp";
-      bearerTokenFile = "~/.config/sanmemory/full-token";
-      enableFor = [ "claude" ];
-    };
-    sanmemory-codex = {
-      url = "https://sanmemory.sancode.dev/mcp";
-      bearerTokenEnvVar = "SANMEMORY_TOKEN";
-      enableFor = [ "codex" ];
-    };
-    sanchoris = {
-      url = "https://sanchoris.sancode.dev/mcp";
-      bearerTokenFile = "~/.config/sanchoris/mcp-token";
-      enableFor = [ "claude" ];
-    };
-    sanchoris-codex = {
-      url = "https://sanchoris.sancode.dev/mcp";
-      bearerTokenEnvVar = "SANCHORIS_MCP_TOKEN";
-      enableFor = [ "codex" ];
-    };
-    sanchoris-dev = {
-      url = "https://dev-sanchoris.sancode.dev/mcp";
-      bearerTokenFile = "~/.config/sanchoris/dev-mcp-token";
-      enableFor = [ "claude" ];
-    };
-    sanchoris-dev-codex = {
-      url = "https://dev-sanchoris.sancode.dev/mcp";
-      bearerTokenEnvVar = "SANCHORIS_DEV_MCP_TOKEN";
-      enableFor = [ "codex" ];
+{ lib, pkgs, ... }:
+let
+  generalUrl = "https://mcp.conao3.com/servers/538486d28d054fc08c9cd23374f8e8db/mcp";
+  fullUrl = "https://mcp.conao3.com/servers/360a1ac9a777476bbdd33af4835446fe/mcp";
+  fullTokenFile = "$HOME/.config/contextforge/full-token";
+  claudeFullMcp = builtins.toJSON {
+    mcpServers.contextforge = {
+      type = "http";
+      url = fullUrl;
+      headersHelper = ''printf '{"Authorization":"Bearer %s"}' "$(tr -d ' \t\r\n' < ~/.config/contextforge/full-token)"'';
     };
   };
+in
+{
+  programs.agents.mcpServers = {
+    contextforge = {
+      url = generalUrl;
+      bearerTokenFile = "~/.config/contextforge/general-token";
+    };
+  };
+
+  # ~/agent-hub overrides the global `general` virtual server with `full`
+  # for Claude Code, Codex, OpenCode, and Devin.
+  home.activation.agentHubFullMcp = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    hub="$HOME/agent-hub"
+    if [ -d "$hub" ] && [ -r "${fullTokenFile}" ]; then
+      tok=$(${pkgs.coreutils}/bin/tr -d ' \t\r\n' < "${fullTokenFile}")
+
+      # Claude Code (.mcp.json uses headersHelper, no plaintext token on disk)
+      tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/.mcp.json.XXXXXX")
+      printf '%s\n' ${lib.escapeShellArg claudeFullMcp} > "$tmp"
+      ${pkgs.coreutils}/bin/chmod 0644 "$tmp"
+      ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.mcp.json"
+
+      # Codex (.codex/config.toml)
+      ${pkgs.coreutils}/bin/mkdir -p "$hub/.codex"
+      tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/.codex/config.toml.XXXXXX")
+      cat > "$tmp" <<EOF
+[mcp_servers.contextforge]
+url = "${fullUrl}"
+
+[mcp_servers.contextforge.http_headers]
+Authorization = "Bearer $tok"
+EOF
+      ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
+      ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.codex/config.toml"
+
+      # OpenCode (opencode.json)
+      tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/opencode.json.XXXXXX")
+      ${lib.getExe pkgs.jq} -n --arg url "${fullUrl}" --arg auth "Bearer $tok" '{
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+          "contextforge": {
+            "type": "remote",
+            "url": $url,
+            "oauth": false,
+            "headers": {
+              "Authorization": $auth
+            }
+          }
+        }
+      }' > "$tmp"
+      ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
+      ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/opencode.json"
+
+      # Devin (.devin/mcp_config.local.json)
+      ${pkgs.coreutils}/bin/mkdir -p "$hub/.devin"
+      tmp=$(${pkgs.coreutils}/bin/mktemp "$hub/.devin/mcp_config.local.json.XXXXXX")
+      ${lib.getExe pkgs.jq} -n --arg url "${fullUrl}" --arg auth "Bearer $tok" '{
+        "mcpServers": {
+          "contextforge": {
+            "transport": "http",
+            "url": $url,
+            "headers": {
+              "Authorization": $auth
+            }
+          }
+        }
+      }' > "$tmp"
+      ${pkgs.coreutils}/bin/chmod 0600 "$tmp"
+      ${pkgs.coreutils}/bin/mv -T "$tmp" "$hub/.devin/mcp_config.local.json"
+    fi
+  '';
 }
