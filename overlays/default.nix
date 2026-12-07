@@ -6,6 +6,7 @@
     (import ./modal.nix)
   ];
   linux = [
+    (import ./discord.nix)
     (import ./livecaptions.nix)
     (import ./tigervnc.nix)
   ];
