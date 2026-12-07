@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
-    "birdclaw": "0.17.1"
+    "birdclaw": "0.18.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }

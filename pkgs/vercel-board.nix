@@ -10,7 +10,7 @@ buildNpmPackage {
   version = "0.54.0";
 
   src = ./vercel-board;
-  npmDepsHash = "sha256-eFdf/g0Ytl+oRisNYTZarS5oufWAbfEfdX8NS4rK4Os=";
+  npmDepsHash = "sha256-rthYuZ4F95CC+1Iw3LyhAR1rTor4yqGMwwwtwDXJIIY=";
 
   nodejs = nodejs_24;
   nativeBuildInputs = [ makeWrapper ];
