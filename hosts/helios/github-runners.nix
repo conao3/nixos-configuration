@@ -78,8 +78,6 @@ in
     name: "d /var/lib/github-runner/work/${name} 0750 github-runner github-runner -"
   ) runnerNames;
 
-  nix.settings.trusted-users = [ "github-runner" ];
-
   sops.secrets."github-runner-sancode-org-token" = {
     owner = "github-runner";
     group = "github-runner";
