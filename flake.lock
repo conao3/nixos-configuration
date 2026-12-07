@@ -1297,11 +1297,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796678375,
-        "narHash": "sha256-wFKNxiH2sfZ7OaFHMJETO01APJ8UZ/m2kau2KM51aBw=",
+        "lastModified": 1796679672,
+        "narHash": "sha256-toU8I2xMuc165zvw5pmEgP0/kJGgJrfsI70VQMrC3Ao=",
         "owner": "conao3",
         "repo": "nix-agents",
-        "rev": "26484399b0a39ead307cab933e27ca2dd1f68ef4",
+        "rev": "ada7f2209d8d64705559d5929af4bf3eaf8fae8d",
         "type": "github"
       },
       "original": {

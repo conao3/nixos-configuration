@@ -98,6 +98,7 @@ in
               "current-dir"
             ];
             profiles.fugu = agentsLib.delete;
+            projects."${home}/agent-hub".trust_level = "trusted";
             hooks = {
               PreToolUse = agentsLib.force [ agentModelHookGroup ];
               state = builtins.listToAttrs (
