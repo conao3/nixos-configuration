@@ -63,6 +63,10 @@
       owner = "conao";
       path = "/home/conao/.config/sanmemory/full-token";
     };
+    secrets.sanmemory-general-token = {
+      owner = "conao";
+      path = "/home/conao/.config/sanmemory/general-token";
+    };
     secrets.sanchoris-mcp-token = {
       owner = "conao";
       mode = "0600";
