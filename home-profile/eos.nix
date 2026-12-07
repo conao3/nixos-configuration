@@ -8,7 +8,6 @@
       ../home-manager/features/gh-lookout.nix
       ../home-manager/features/internal-panel-120hz.nix
       ../home-manager/features/demo-mode.nix
-      ../home-manager/features/sanmemory-mirror.nix
       (import ../home-manager/features/sanimmerse-agent.nix { anki = true; })
       (import ../home-manager/features/sellaite-dashboard.nix { host = "eos"; })
       ../home-manager/features/sellaite-chrome-desktop.nix
