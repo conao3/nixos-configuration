@@ -293,7 +293,7 @@
         "jail-nix": "jail-nix_3",
         "minirust-src": "minirust-src_3",
         "nixpkgs": "nixpkgs_15",
-        "rust-overlay": "rust-overlay_4"
+        "rust-overlay": "rust-overlay_5"
       },
       "locked": {
         "lastModified": 1793969048,
@@ -2100,6 +2100,27 @@
     "rust-overlay_4": {
       "inputs": {
         "nixpkgs": [
+          "sanmemory",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796551691,
+        "narHash": "sha256-6bXEjVZ9ZLtXiCQEyTBYIllCpCq3DokJT1bHLCYoWbw=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "3634862b2b099c01fad1fad1be7896458f22a279",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rust-overlay_5": {
+      "inputs": {
+        "nixpkgs": [
           "sellaite",
           "leanfran",
           "aeneas",
@@ -2132,16 +2153,17 @@
         "nixpkgs": [
           "nixpkgs"
         ],
+        "rust-overlay": "rust-overlay_4",
         "treefmt-nix": [
           "treefmt-nix"
         ]
       },
       "locked": {
-        "lastModified": 1796583207,
-        "narHash": "sha256-DO248Jt2SBADPsoInw6YhPVOa2L7IVa9eeb8KmN3oJU=",
+        "lastModified": 1796618288,
+        "narHash": "sha256-vyspblyQ477Pak4IubxSCZzS79Pmzj+6r/PNZfINeoQ=",
         "ref": "refs/heads/master",
-        "rev": "e4f1b0477d30f9ffbed38afc69707ac2aef2b22e",
-        "revCount": 4,
+        "rev": "124435cfc9706f962895254a58a0298e4e63ad1f",
+        "revCount": 9,
         "type": "git",
         "url": "ssh://git@github.com/sancode-org/sanmemory.git"
       },

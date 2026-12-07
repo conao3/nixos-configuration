@@ -15,7 +15,7 @@
         export ANTHROPIC_WORKER_API_TOKEN=${config.sops.placeholder."cli-proxy-api-key"}
         export PENPOT_MCP_KEY=${config.sops.placeholder."penpot-mcp-key"}
         export SAKANA_API_KEY=${config.sops.placeholder."sakana-api-key"}
-        export SANMEMORY_SERVER=https://conao-nixos-helios.tail6dd115.ts.net:8444
+        export SANMEMORY_SERVER=https://sanmemory.sancode.dev
         export SANMEMORY_TOKEN=${config.sops.placeholder."sanmemory-full-token"}
         export SANCHORIS_MCP_TOKEN=${config.sops.placeholder."sanchoris-mcp-token"}
       '';

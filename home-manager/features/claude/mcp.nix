@@ -27,12 +27,12 @@
       enableFor = [ "claude" ];
     };
     sanmemory = {
-      url = "https://conao-nixos-helios.tail6dd115.ts.net:8444/mcp";
+      url = "https://sanmemory.sancode.dev/mcp";
       bearerTokenFile = "~/.config/sanmemory/full-token";
       enableFor = [ "claude" ];
     };
     sanmemory-codex = {
-      url = "https://conao-nixos-helios.tail6dd115.ts.net:8444/mcp";
+      url = "https://sanmemory.sancode.dev/mcp";
       bearerTokenEnvVar = "SANMEMORY_TOKEN";
       enableFor = [ "codex" ];
     };
