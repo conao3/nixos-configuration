@@ -100,7 +100,7 @@ def watch_prompt(watch, status, matched_messages):
 
 Bot の会話: {bot_url(bot)}
 
-1. `~/agent-hub/tools/devin-bot list-messages --bot {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
+1. `devin-bot list-messages --bot {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
 2. 対象リポジトリの PR、CI、commit、本番反映を一次確認し、必要な検証や監査を実施してユーザーへ報告する。
 """
 
@@ -141,7 +141,7 @@ def prompt(cards):
 Bot の会話: {BOT_URL}
 
 1. `sanmemory` MCP で `personal/playbook/devin-bot-delegate.md` と `personal/projects/20261119-poke-devin-bots/bot-structure.md`「承認カード (Needs you)」を読む。
-2. `~/agent-hub/tools/devin-bot list-messages --bot {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
+2. `devin-bot list-messages --bot {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
 3. master のルールでカードが要らない操作なら、master にそう伝えて片付けさせる。エージェントが代わりにできる操作 (GitHub や Devin の設定など、ユーザーが許可済みの範囲) は実施し、master に伝えてカードを閉じさせる。
 4. ユーザーの判断や操作が要るもの (外部への公開・送信、お金がかかるもの、許可の無い権限の付与) だけを、選択肢と推奨を添えてユーザーに確認する。
 """

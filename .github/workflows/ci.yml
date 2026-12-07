@@ -35,7 +35,7 @@ jobs:
           printf '{ }\n' > /tmp/nix-flakes-ci/nix-flakes-registry.nix
           mkdir -p /tmp/nix-flakes-ci/nixos
           printf '{ }\n' > /tmp/nix-flakes-ci/nixos/substituters.nix
-          for name in agent-friction idea-routine musewire t3code-gpui sanmemory; do
+          for name in agent-friction agent-tools idea-routine musewire t3code-gpui sanmemory; do
             mkdir -p "/tmp/nix-flakes-ci/$name"
             cat > "/tmp/nix-flakes-ci/$name/flake.nix" <<'STUB'
           {
@@ -54,6 +54,7 @@ jobs:
             --no-write-lock-file
             --override-input nix-flakes path:/tmp/nix-flakes-ci
             --override-input agent-friction path:/tmp/nix-flakes-ci/agent-friction
+            --override-input agent-tools path:/tmp/nix-flakes-ci/agent-tools
             --override-input idea-routine path:/tmp/nix-flakes-ci/idea-routine
             --override-input musewire path:/tmp/nix-flakes-ci/musewire
             --override-input t3code-gpui path:/tmp/nix-flakes-ci/t3code-gpui

@@ -113,6 +113,32 @@
         "url": "ssh://git@github.com/conao3/rust-agent-friction.git"
       }
     },
+    "agent-tools": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796609472,
+        "narHash": "sha256-edTqiV9T7Us0YDdV6tLkr0ysrurYEJcahkWC2dVBJh4=",
+        "ref": "refs/heads/master",
+        "rev": "a7f2f78463a6476c00845b039e1e9f0a549fc212",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/agent-tools.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/agent-tools.git"
+      }
+    },
     "agmsg": {
       "flake": false,
       "locked": {
@@ -1921,6 +1947,7 @@
     "root": {
       "inputs": {
         "agent-friction": "agent-friction",
+        "agent-tools": "agent-tools",
         "agmsg": "agmsg",
         "awsr": "awsr",
         "bb-events": "bb-events",

@@ -10,6 +10,7 @@
   home.packages =
     let
       agent-friction = inputs.agent-friction.packages.${system}.default;
+      agent-tools = inputs.agent-tools.packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
       cf = pkgs.symlinkJoin {
         name = "cf";
@@ -96,6 +97,7 @@
       commonPackages = with pkgs; [
         # keep-sorted start
         agent-friction
+        agent-tools
         babashka
         bottom
         cf
