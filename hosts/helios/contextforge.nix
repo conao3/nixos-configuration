@@ -7,6 +7,7 @@
   sops = {
     secrets = {
       contextforge-admin-password = { };
+      contextforge-default-user-password = { };
       contextforge-jwt-secret = { };
       contextforge-auth-encryption-secret = { };
       contextforge-tunnel-token = {
@@ -18,6 +19,7 @@
       mode = "0600";
       content = ''
         PLATFORM_ADMIN_PASSWORD=${config.sops.placeholder."contextforge-admin-password"}
+        DEFAULT_USER_PASSWORD=${config.sops.placeholder."contextforge-default-user-password"}
         JWT_SECRET_KEY=${config.sops.placeholder."contextforge-jwt-secret"}
         AUTH_ENCRYPTION_SECRET=${config.sops.placeholder."contextforge-auth-encryption-secret"}
       '';
