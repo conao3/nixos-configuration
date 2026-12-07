@@ -22,6 +22,10 @@ let
       "helios"
       "nix"
     ];
+    extraEnvironment = {
+      # Prevent NixOS /etc/set-environment from overwriting workflow-modified PATH in subshells.
+      __NIXOS_SET_ENVIRONMENT_DONE = "1";
+    };
     extraPackages = with pkgs; [
       bash
       cacert
