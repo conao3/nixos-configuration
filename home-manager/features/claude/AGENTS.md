@@ -4,13 +4,13 @@
 
 ## 記憶ストア (`sanmemory` MCP)
 
-- 記憶の読み書きは `helios` 常駐の `sanmemory` MCP サーバー経由で行う (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, `memory_apply`, `memory_propose`, `memory_log`)。`~/memory/` は人間が `mo` で閲覧するための read-only ミラーであり、直接編集しない。
+- 記憶の読み書きは `sanmemory.sancode.dev` の `sanmemory` MCP サーバー経由で行う (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, `memory_apply`, `memory_propose`, `memory_log`)。`~/memory/` は人間が `mo` で閲覧するための read-only ミラーであり、直接編集しない。
 - 4 階層構造:
   - `public/`: 汎用ルール、言語とツールの手順、公開 OSS 知見 (`public/MEMORY.md` 等)。
   - `clients/<client>/`: 組織とクライアント単位の隔離領域 (`clients/sancode/products/<product>/`、`clients/sancode/corp/` 等)。
   - `personal/`: 個人タスク (`TODO*.md`、`ROUTINE*.md`)、日記、生活、アカウント、未分類。
   - `inbox/<scope>/`: `memory_propose` で起票する提案キュー。
-- オフライン時 (移動中の `eos` 等で `helios` に到達できない場合) は読取のみ `sanmemory store search-docs --root ~/memory --query <q>` へ縮退する。
+- オフライン時 (`sanmemory.sancode.dev` に到達できない場合) は読取のみ `sanmemory store search-docs --root ~/memory --query <q>` へ縮退する。
 
 ## 毎セッション開始時
 
