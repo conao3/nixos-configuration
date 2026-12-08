@@ -7,6 +7,7 @@ let
   runnerNames = [
     "sancode-org-helios-1"
     "sancode-org-helios-2"
+    "sancode-org-helios-3"
   ];
 
   mkRunner = name: {
@@ -57,8 +58,8 @@ let
     serviceOverrides = {
       PrivateTmp = true;
       Nice = 10;
-      MemoryHigh = "16G";
-      MemoryMax = "24G";
+      MemoryHigh = "12G";
+      MemoryMax = "16G";
     };
   };
 in
