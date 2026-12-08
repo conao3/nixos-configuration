@@ -13,6 +13,10 @@
       contextforge-tunnel-token = {
         owner = "conao";
       };
+      contextforge-saas-general-token = {
+        owner = "conao";
+        mode = "0400";
+      };
     };
 
     templates."contextforge-env" = {
@@ -36,6 +40,7 @@
   systemd.tmpfiles.rules = [
     "d /var/lib/contextforge 0750 10001 10001 -"
     "d /var/lib/contextforge-proxy 0750 conao users -"
+    "d /var/backups/contextforge 0700 root root -"
   ];
 
   virtualisation.oci-containers = {
@@ -100,7 +105,7 @@
       CF_PROXY_PUBLIC_URL = "https://mcp.conao3.com";
       CF_PROXY_UPSTREAM_URL = "http://127.0.0.1:4446";
       CF_PROXY_DB_PATH = "/var/lib/contextforge-proxy/oauth.db";
-      CF_PROXY_GENERAL_TOKEN_FILE = "/home/conao/.config/contextforge/general-token";
+      CF_PROXY_GENERAL_TOKEN_FILE = config.sops.secrets.contextforge-saas-general-token.path;
       CF_PROXY_FULL_TOKEN_FILE = "/home/conao/.config/contextforge/full-token";
       CF_PROXY_GENERAL_SERVER_ID = "538486d28d054fc08c9cd23374f8e8db";
       CF_PROXY_FULL_SERVER_ID = "360a1ac9a777476bbdd33af4835446fe";
@@ -113,6 +118,52 @@
       ExecStart = "${pkgs.python3}/bin/python3 ${../../pkgs/contextforge-proxy.py}";
       Restart = "always";
       RestartSec = 3;
+    };
+  };
+
+  systemd.services.contextforge-backup = {
+    description = "Daily online SQLite backup for ContextForge and contextforge-proxy";
+    serviceConfig = {
+      Type = "oneshot";
+      UMask = "0077";
+      ExecStart = pkgs.writeShellScript "contextforge-backup" ''
+        set -euo pipefail
+        dir="/var/backups/contextforge"
+        ts="$(${pkgs.coreutils}/bin/date +%Y%m%d-%H%M%S)"
+        ${pkgs.coreutils}/bin/mkdir -p "$dir"
+
+        backup_db() {
+          local src="$1"
+          local prefix="$2"
+          if [ -f "$src" ]; then
+            local dst="$dir/''${prefix}-''${ts}.db"
+            ${pkgs.sqlite}/bin/sqlite3 "$src" ".timeout 10000" ".backup '$dst'"
+            local chk
+            chk="$(${pkgs.sqlite}/bin/sqlite3 "$dst" "PRAGMA quick_check;")"
+            if [ "$chk" != "ok" ]; then
+              echo "integrity check failed for $dst: $chk" >&2
+              ${pkgs.coreutils}/bin/rm -f "$dst"
+              exit 1
+            fi
+          fi
+        }
+
+        backup_db "/var/lib/contextforge/mcp.db" "mcp"
+        backup_db "/var/lib/contextforge-proxy/oauth.db" "oauth"
+
+        # Retain the latest 14 days of backups
+        ${pkgs.findutils}/bin/find "$dir" -maxdepth 1 -type f -name '*.db' -mtime +14 -delete
+      '';
+    };
+  };
+
+  systemd.timers.contextforge-backup = {
+    description = "Run daily SQLite backup for ContextForge and contextforge-proxy";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 03:30:00";
+      RandomizedDelaySec = "15m";
+      Persistent = true;
     };
   };
 
