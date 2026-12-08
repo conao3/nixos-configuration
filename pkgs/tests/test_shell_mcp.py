@@ -70,7 +70,18 @@ class ShellMcpTests(unittest.TestCase):
         st, raw = self.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(st, 200)
         names = [t["name"] for t in json.loads(raw)["result"]["tools"]]
-        self.assertEqual(names, ["run_command", "host_info"])
+        self.assertEqual(
+            names,
+            [
+                "run_command",
+                "host_info",
+                "read_file",
+                "write_file",
+                "edit_file",
+                "list_directory",
+                "search_files",
+            ],
+        )
 
     def test_run_command_and_host_info(self) -> None:
         st, raw = self.req(
@@ -145,6 +156,112 @@ class ShellMcpTests(unittest.TestCase):
         info = json.loads(json.loads(raw)["result"]["content"][0]["text"])
         self.assertEqual(info["host"], "test-host")
         self.assertEqual(info["home"], self.tmpdir.name)
+
+    def call_tool(self, name: str, arguments: dict) -> tuple[dict, bool]:
+        st, raw = self.req(
+            "POST",
+            "/mcp",
+            {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+        )
+        self.assertEqual(st, 200)
+        res = json.loads(raw)["result"]
+        return json.loads(res["content"][0]["text"]), bool(res["isError"])
+
+    def test_file_read_write_edit_list_search(self) -> None:
+        # write_file creates parent dirs and writes atomically
+        out, err = self.call_tool(
+            "write_file",
+            {"path": "sub/demo.txt", "content": "alpha\nbeta\ngamma\nbeta\n"},
+        )
+        self.assertFalse(err)
+        self.assertTrue(out["created"])
+        self.assertEqual(out["lines"], 4)
+
+        # overwrite=False rejects existing file
+        _, err = self.call_tool(
+            "write_file",
+            {"path": "sub/demo.txt", "content": "x", "overwrite": False},
+        )
+        self.assertTrue(err)
+
+        # read_file full and sliced
+        out, err = self.call_tool("read_file", {"path": "sub/demo.txt", "start_line": 2, "end_line": 3})
+        self.assertFalse(err)
+        self.assertEqual(out["content"], "beta\ngamma\n")
+        self.assertEqual(out["total_lines"], 4)
+        self.assertEqual(out["start_line"], 2)
+        self.assertEqual(out["end_line"], 3)
+        self.assertFalse(out["truncated"])
+
+        # read_file truncation + pagination
+        big = "".join(f"line-{i:04d}-" + ("x" * 60) + "\n" for i in range(40))
+        self.call_tool("write_file", {"path": "sub/big.txt", "content": big})
+        out, err = self.call_tool("read_file", {"path": "sub/big.txt", "max_bytes": 1024})
+        self.assertFalse(err)
+        self.assertTrue(out["truncated"])
+        self.assertIn("next_start_line", out)
+        self.assertGreater(out["next_start_line"], 1)
+
+        # Binary file rejected by read_file and edit_file
+        bin_path = Path(self.tmpdir.name) / "sub" / "blob.bin"
+        bin_path.write_bytes(b"\x00\x01\x02hello")
+        _, err = self.call_tool("read_file", {"path": str(bin_path)})
+        self.assertTrue(err)
+        _, err = self.call_tool("edit_file", {"path": str(bin_path), "old_text": "hello", "new_text": "hi"})
+        self.assertTrue(err)
+
+        # edit_file ambiguity check vs replace_all
+        _, err = self.call_tool(
+            "edit_file",
+            {"path": "sub/demo.txt", "old_text": "beta", "new_text": "BETA"},
+        )
+        self.assertTrue(err)
+
+        out, err = self.call_tool(
+            "edit_file",
+            {"path": "sub/demo.txt", "old_text": "beta", "new_text": "BETA", "replace_all": True},
+        )
+        self.assertFalse(err)
+        self.assertEqual(out["replacements"], 2)
+        self.assertIn("-beta", out["diff"])
+        self.assertIn("+BETA", out["diff"])
+
+        # edit_file unique match
+        out, err = self.call_tool(
+            "edit_file",
+            {"path": "sub/demo.txt", "old_text": "gamma", "new_text": "GAMMA"},
+        )
+        self.assertFalse(err)
+        self.assertEqual(out["replacements"], 1)
+        read_after, err = self.call_tool("read_file", {"path": "sub/demo.txt"})
+        self.assertFalse(err)
+        self.assertEqual(read_after["content"], "alpha\nBETA\nGAMMA\nBETA\n")
+
+        # list_directory hides dotfiles by default
+        (Path(self.tmpdir.name) / ".hidden").write_text("secret", encoding="utf-8")
+        out, err = self.call_tool("list_directory", {"path": "."})
+        self.assertFalse(err)
+        self.assertEqual([e["name"] for e in out["entries"]], ["sub"])
+        out, err = self.call_tool("list_directory", {"path": ".", "include_hidden": True})
+        self.assertFalse(err)
+        self.assertEqual([e["name"] for e in out["entries"]], ["sub", ".hidden"])
+
+        # search_files filename glob and content query
+        out, err = self.call_tool("search_files", {"path": ".", "glob": "*.txt"})
+        self.assertFalse(err)
+        self.assertEqual(out["mode"], "files")
+        self.assertEqual(out["matches"], ["sub/big.txt", "sub/demo.txt"])
+
+        out, err = self.call_tool("search_files", {"path": ".", "query": "gamma", "case_sensitive": False})
+        self.assertFalse(err)
+        self.assertEqual(out["mode"], "content")
+        self.assertEqual(len(out["matches"]), 1)
+        self.assertEqual(out["matches"][0]["path"], "sub/demo.txt")
+        self.assertEqual(out["matches"][0]["line"], 3)
+
+        out, err = self.call_tool("search_files", {"path": ".", "query": "BETA$", "regex": True})
+        self.assertFalse(err)
+        self.assertEqual(len(out["matches"]), 2)
 
 
 if __name__ == "__main__":
