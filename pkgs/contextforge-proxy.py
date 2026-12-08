@@ -52,7 +52,6 @@ KNOWN_SERVICE_PREFIXES = (
     "google-sheets-work",
     "sanmemory-general",
     "sanmemory",
-    "sanchoris-dev",
     "sanchoris",
     "t3code-helios",
     "sellaite-helios",
@@ -557,7 +556,7 @@ def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
     scope_hint = (
         "sanmemory (general), personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite"
         if profile == "general"
-        else "sanmemory (full), personal & work Google, freee, Sanchoris (prd/dev), ClickUp, T3 Code, Devin, Flovia, Sellaite"
+        else "sanmemory (full), personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite"
     )
     return [
         {
