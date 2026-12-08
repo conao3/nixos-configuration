@@ -770,7 +770,7 @@ class ProxyApp:
             "resource": self.resource_for_profile(profile),
             "authorization_servers": [self.config.public_url],
             "bearer_methods_supported": ["header"],
-            "scopes_supported": ["mcp:general", "mcp:full", "offline_access"],
+            "scopes_supported": [f"mcp:{profile}", "offline_access"],
         }
 
     def authorization_server_metadata(self) -> dict[str, Any]:
@@ -800,6 +800,8 @@ class ProxyApp:
     def resolve_profile_from_request(self, resource: str | None, scope: str | None) -> str:
         if resource and "/p/full" in resource:
             return "full"
+        if resource and ("/p/general" in resource or "/p/mcp" in resource):
+            return "general"
         if scope and "mcp:full" in scope.split():
             return "full"
         return "general"
@@ -812,7 +814,7 @@ class ProxyApp:
             rec = self.store.validate_access_token(raw_bearer)
             if not rec:
                 return None, 401, "invalid or expired access token"
-            if rec["profile"] != profile:
+            if profile == "full" and rec["profile"] != "full":
                 return None, 403, f"token scope is '{rec['profile']}', cannot access '{profile}'"
             tok = self.config.profile_tokens.get(profile, "")
             if not tok:
@@ -1495,6 +1497,14 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             self._send_empty(200, {"Cache-Control": "no-store"})
 
         def _handle_mcp_post(self, profile: str) -> None:
+            # Always drain request body before returning early so HTTP/1.1 keep-alive stays synchronized.
+            try:
+                raw_body = self._read_body()
+            except ValueError:
+                self.close_connection = True
+                self._send_json(413, {"error": "payload_too_large"})
+                return
+
             raw_bearer = self._extract_bearer()
             upstream_tok, status, err_msg = app.resolve_upstream_bearer(profile, raw_bearer)
             if status != 200 or not upstream_tok:
@@ -1503,7 +1513,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             try:
-                payload = json.loads(self._read_body().decode("utf-8"))
+                payload = json.loads(raw_body.decode("utf-8"))
             except Exception:
                 self._send_json(
                     400,
