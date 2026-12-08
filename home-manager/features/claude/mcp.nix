@@ -1,10 +1,15 @@
 { lib, pkgs, ... }:
 let
-  generalUrl = "https://mcp.conao3.com/servers/538486d28d054fc08c9cd23374f8e8db/mcp";
-  fullUrl = "https://mcp.conao3.com/servers/360a1ac9a777476bbdd33af4835446fe/mcp";
+  generalUrl = "https://mcp.conao3.com/p/general/mcp";
+  fullUrl = "https://mcp.conao3.com/p/full/mcp";
   fullTokenFile = "$HOME/.config/contextforge/full-token";
+  contextforgeHealthCheck = pkgs.writeShellScriptBin "contextforge-health-check" ''
+    exec ${pkgs.python3}/bin/python3 ${../../../pkgs/contextforge-health-check.py} "$@"
+  '';
 in
 {
+  home.packages = [ contextforgeHealthCheck ];
+
   programs.agents.mcpServers = {
     contextforge = {
       url = generalUrl;

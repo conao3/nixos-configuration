@@ -20,12 +20,30 @@ spec.loader.exec_module(cfp)
 
 SAMPLE_GENERAL_TOOLS = [
     {
+        "name": "sanmemory-general-memory-decide",
+        "description": "Select relevant memory documents for a task.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"task": {"type": "string"}},
+            "required": ["task"],
+        },
+    },
+    {
         "name": "sanmemory-general-memory-search",
         "description": "Search memory items across public and personal docs.\nReturns snippets.",
         "inputSchema": {
             "type": "object",
             "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
             "required": ["query"],
+        },
+    },
+    {
+        "name": "sanmemory-general-memory-read",
+        "description": "Read a memory document by path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
         },
     },
     {
@@ -277,7 +295,10 @@ class ContextForgeProxyTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         tools = json.loads(raw)["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["list_services", "search_tools", "describe_tool", "call_tool"])
+        self.assertEqual(
+            [t["name"] for t in tools],
+            ["list_services", "search_tools", "describe_tool", "call_tool", "memory_decide", "memory_search", "memory_read"],
+        )
 
         status, _, _ = self.request(
             "POST",
@@ -353,8 +374,26 @@ class ContextForgeProxyTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         svcs = json.loads(json.loads(raw)["result"]["content"][0]["text"])
-        self.assertEqual(svcs["total_tools"], 4)
+        self.assertEqual(svcs["total_tools"], 6)
         self.assertIn("google-calendar-personal", [s["service"] for s in svcs["services"]])
+
+        # Direct call to pinned sanmemory tool routes to profile-scoped upstream tool
+        status, _, raw = self.request(
+            "POST",
+            "/p/general/mcp",
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {"name": "memory_read", "arguments": {"path": "public/MEMORY.md"}},
+            }).encode(),
+            hdrs,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.upstream.calls[-1],
+            ("general", "static-general-jwt", "sanmemory-general-memory-read", {"path": "public/MEMORY.md"}),
+        )
 
         # search_tools
         status, _, raw = self.request(

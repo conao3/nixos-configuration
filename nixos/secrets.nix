@@ -32,6 +32,11 @@
       mode = "0600";
       path = "/home/conao/.config/contextforge/full-token";
     };
+    secrets.shell-mcp-token = {
+      owner = "conao";
+      mode = "0600";
+      path = "/home/conao/.config/contextforge/shell-mcp-token";
+    };
     secrets.dev-ca-key = {
       owner = "conao";
       path = "/home/conao/.local/share/dev-ca/rootCA-key.pem";

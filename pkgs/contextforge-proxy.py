@@ -39,6 +39,19 @@ logging.basicConfig(
 log = logging.getLogger("contextforge-proxy")
 
 PROFILES = ("general", "full")
+
+PINNED_SANMEMORY_TOOLS: tuple[tuple[str, str, bool], ...] = (
+    ("memory_decide", "memory-decide", True),
+    ("memory_search", "memory-search", True),
+    ("memory_read", "memory-read", True),
+    ("memory_list", "memory-list", True),
+    ("memory_apply", "memory-apply", False),
+    ("memory_propose", "memory-propose", False),
+    ("memory_check", "memory-check", True),
+    ("memory_log", "memory-log", True),
+    ("memory_restore", "memory-restore", False),
+    ("memory_purge", "memory-purge", False),
+)
 KNOWN_SERVICE_PREFIXES = (
     "google-calendar-personal",
     "google-gmail-personal",
@@ -554,6 +567,43 @@ def summarize_services(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def pinned_sanmemory_map(profile: str, upstream_tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_name = {t.get("name"): t for t in upstream_tools}
+    prefixes = ("sanmemory-general-", "sanmemory-") if profile == "general" else ("sanmemory-", "sanmemory-general-")
+    mapped: dict[str, dict[str, Any]] = {}
+    for alias, suffix, _ in PINNED_SANMEMORY_TOOLS:
+        for pref in prefixes:
+            cand = f"{pref}{suffix}"
+            if cand in by_name:
+                mapped[alias] = by_name[cand]
+                break
+    return mapped
+
+
+def pinned_tools_spec(profile: str, upstream_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    mapped = pinned_sanmemory_map(profile, upstream_tools)
+    out: list[dict[str, Any]] = []
+    for alias, _, is_ro in PINNED_SANMEMORY_TOOLS:
+        up = mapped.get(alias)
+        if not up:
+            continue
+        schema = up.get("inputSchema") or {"type": "object", "properties": {}}
+        if "type" not in schema:
+            schema = {"type": "object", **schema}
+        spec: dict[str, Any] = {
+            "name": alias,
+            "description": up.get("description") or f"Pinned sanmemory tool ({up.get('name')}).",
+            "inputSchema": schema,
+            "annotations": {
+                "readOnlyHint": is_ro,
+                "idempotentHint": is_ro,
+                "openWorldHint": False,
+            },
+        }
+        out.append(spec)
+    return out
+
+
 def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
     scope_hint = (
         "sanmemory (general), personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
@@ -858,8 +908,11 @@ class ProxyApp:
                     },
                     "instructions": (
                         f"This is the progressive-disclosure ContextForge MCP gateway (profile: {profile}). "
-                        "Only 4 discovery/execution meta-tools are exposed upfront to minimize token usage. "
-                        "Use `list_services` or `search_tools` to find tools, `describe_tool` to inspect exact inputSchema, "
+                        "Core `sanmemory` tools (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, "
+                        "`memory_apply`, `memory_propose`, `memory_check`, `memory_log`, `memory_restore`, `memory_purge`) "
+                        "are pinned directly at the top level for immediate 1-hop memory access. "
+                        "For all other services (Google, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell, freee, Sanchoris), "
+                        "use `list_services` or `search_tools` to find tools, `describe_tool` to inspect exact inputSchema, "
                         "and `call_tool` to run any discovered tool."
                     ),
                 },
@@ -870,11 +923,11 @@ class ProxyApp:
 
         if method == "tools/list":
             # Ensure upstream token is valid (cached after first call)
-            self.upstream.list_tools(profile, upstream_token)
+            tools = self.upstream.list_tools(profile, upstream_token)
             return 200, {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"tools": meta_tools_spec(profile)},
+                "result": {"tools": meta_tools_spec(profile) + pinned_tools_spec(profile, tools)},
             }
 
         if method == "tools/call":
@@ -1039,10 +1092,18 @@ class ProxyApp:
                 result = self.upstream.call_tool(profile, upstream_token, target, target_args)
                 return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
 
+            # Direct dispatch for pinned sanmemory tools (e.g. `memory_read`, `memory_decide`)
+            tools = self.upstream.list_tools(profile, upstream_token)
+            pinned = pinned_sanmemory_map(profile, tools)
+            if tool_name in pinned:
+                target = str(pinned[tool_name].get("name") or "")
+                result = self.upstream.call_tool(profile, upstream_token, target, args)
+                return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
+
             return 200, {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": {"code": -32601, "message": f"Unknown meta-tool: {tool_name}"},
+                "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
             }
 
         return 200, {
