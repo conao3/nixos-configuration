@@ -194,5 +194,6 @@
       };
       "sellaite-eos-mcp.local" = mkTailscaleMcpProxy 3744 "conao-nixos-eos.tail6dd115.ts.net" 3734;
       "t3code-helios-mcp.local" = mkTailscaleMcpProxy 3745 "conao-nixos-helios.tail6dd115.ts.net" 8443;
+      "shell-eos-mcp.local" = mkTailscaleMcpProxy 3746 "conao-nixos-eos.tail6dd115.ts.net" 3735;
     };
 }

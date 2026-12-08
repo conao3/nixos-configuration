@@ -56,6 +56,8 @@ KNOWN_SERVICE_PREFIXES = (
     "t3code-helios",
     "sellaite-helios",
     "sellaite-eos",
+    "shell-helios",
+    "shell-eos",
     "clickup",
     "devin",
     "flovia",
@@ -554,9 +556,9 @@ def summarize_services(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
     scope_hint = (
-        "sanmemory (general), personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite"
+        "sanmemory (general), personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
         if profile == "general"
-        else "sanmemory (full), personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite"
+        else "sanmemory (full), personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
     )
     return [
         {
