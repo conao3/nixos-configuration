@@ -410,6 +410,19 @@ class ContextForgeProxyTests(unittest.TestCase):
         err_json = json.loads(body["content"][0]["text"])
         self.assertIn("clickup-clickup-get-task", err_json["suggestions"])
 
+    def test_head_probes(self) -> None:
+        status, _, _ = self.request("HEAD", "/p/health")
+        self.assertEqual(status, 200)
+
+        status, hdrs, _ = self.request("HEAD", "/p/general/mcp")
+        self.assertEqual(status, 401)
+        self.assertIn("resource_metadata=", hdrs.get("WWW-Authenticate", ""))
+
+        status, _, _ = self.request(
+            "HEAD", "/p/general/mcp", headers={"Authorization": "Bearer static-general-jwt"}
+        )
+        self.assertEqual(status, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

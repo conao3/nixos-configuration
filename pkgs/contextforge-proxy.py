@@ -1209,6 +1209,30 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
         def do_OPTIONS(self) -> None:
             self._send_empty(HTTPStatus.NO_CONTENT)
 
+        def do_HEAD(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if (
+                path == "/p/health"
+                or path == "/.well-known/oauth-protected-resource"
+                or path.startswith("/.well-known/oauth-protected-resource/")
+                or path == "/.well-known/oauth-authorization-server"
+                or path.startswith("/.well-known/oauth-authorization-server/")
+                or path == "/.well-known/openid-configuration"
+                or path.startswith("/.well-known/openid-configuration/")
+            ):
+                self._send_empty(200)
+                return
+            profile = self._parse_profile_path(path)
+            if profile:
+                raw_bearer = self._extract_bearer()
+                if not raw_bearer:
+                    self._send_empty(401, {"WWW-Authenticate": self._www_authenticate(profile)})
+                    return
+                self._send_empty(200)
+                return
+            self._send_empty(404)
+
         def do_DELETE(self) -> None:
             parsed = urllib.parse.urlsplit(self.path)
             if self._parse_profile_path(parsed.path):
