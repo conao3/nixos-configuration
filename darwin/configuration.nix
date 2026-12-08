@@ -21,8 +21,12 @@
     };
     linux-builder.enable = true;
     settings = {
+      connect-timeout = 5;
+      download-attempts = 2;
       experimental-features = "nix-command flakes";
+      fallback = true;
       max-jobs = 8;
+      stalled-download-timeout = 30;
       extra-substituters = [
         "https://cache.numtide.com"
         "https://claude-code.cachix.org"
