@@ -34,6 +34,7 @@ in
           "SHELL_MCP_HOST=127.0.0.1"
           "SHELL_MCP_PORT=3735"
           "SHELL_MCP_BASH=${pkgs.bashInteractive}/bin/bash"
+          "SHELL_MCP_TOKEN_FILE=%h/.config/contextforge/shell-mcp-token"
           "PATH=%h/.local/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/run/wrappers/bin"
         ];
         ExecStart = "${pkgs.python3}/bin/python3 ${../../pkgs/shell-mcp.py}";
