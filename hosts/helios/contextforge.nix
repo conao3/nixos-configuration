@@ -24,10 +24,18 @@
         AUTH_ENCRYPTION_SECRET=${config.sops.placeholder."contextforge-auth-encryption-secret"}
       '';
     };
+
+    templates."contextforge-proxy-env" = {
+      mode = "0600";
+      content = ''
+        CF_PROXY_ADMIN_PASSWORD=${config.sops.placeholder."contextforge-admin-password"}
+      '';
+    };
   };
 
   systemd.tmpfiles.rules = [
     "d /var/lib/contextforge 0750 10001 10001 -"
+    "d /var/lib/contextforge-proxy 0750 conao users -"
   ];
 
   virtualisation.oci-containers = {
@@ -43,7 +51,7 @@
       ];
       environment = {
         HOST = "127.0.0.1";
-        PORT = "4444";
+        PORT = "4446";
         DATABASE_URL = "sqlite:////data/mcp.db";
         GUNICORN_WORKERS = "1";
         APP_DOMAIN = "https://mcp.conao3.com";
@@ -69,8 +77,6 @@
         USE_STATEFUL_SESSIONS = "true";
         MCP_LIST_PAGE_SIZE = "1000";
         PAGINATION_DEFAULT_PAGE_SIZE = "500";
-        INSECURE_ALLOW_QUERYPARAM_AUTH = "true";
-        INSECURE_QUERYPARAM_AUTH_ALLOWED_HOSTS = ''["design.penpot.app"]'';
         OAUTH_TOKEN_REFRESH_THRESHOLD_SECONDS = "600";
         TOKEN_EXPIRY = "1440";
       };
@@ -80,11 +86,43 @@
     };
   };
 
+  systemd.services.contextforge-proxy = {
+    description = "Progressive-disclosure MCP + OAuth 2.1/DCR proxy for ContextForge";
+    after = [
+      "network-online.target"
+      "docker-contextforge.service"
+    ];
+    wants = [ "network-online.target" ];
+    wantedBy = [ "multi-user.target" ];
+    environment = {
+      CF_PROXY_HOST = "127.0.0.1";
+      CF_PROXY_PORT = "4445";
+      CF_PROXY_PUBLIC_URL = "https://mcp.conao3.com";
+      CF_PROXY_UPSTREAM_URL = "http://127.0.0.1:4446";
+      CF_PROXY_DB_PATH = "/var/lib/contextforge-proxy/oauth.db";
+      CF_PROXY_GENERAL_TOKEN_FILE = "/home/conao/.config/contextforge/general-token";
+      CF_PROXY_FULL_TOKEN_FILE = "/home/conao/.config/contextforge/full-token";
+      CF_PROXY_GENERAL_SERVER_ID = "538486d28d054fc08c9cd23374f8e8db";
+      CF_PROXY_FULL_SERVER_ID = "360a1ac9a777476bbdd33af4835446fe";
+    };
+    serviceConfig = {
+      Type = "simple";
+      User = "conao";
+      Group = "users";
+      EnvironmentFile = config.sops.templates."contextforge-proxy-env".path;
+      ExecStart = "${pkgs.python3}/bin/python3 ${../../pkgs/contextforge-proxy.py}";
+      Restart = "always";
+      RestartSec = 3;
+    };
+  };
+
   systemd.services.contextforge-cloudflared = {
     description = "Cloudflare Tunnel for IBM ContextForge (mcp.conao3.com)";
     after = [
       "network-online.target"
+      "nginx.service"
       "docker-contextforge.service"
+      "contextforge-proxy.service"
     ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
@@ -98,12 +136,26 @@
     };
   };
 
-  # ContextForge SSRF validator unconditionally blocks RFC 6598 (100.64.0.0/10)
-  # even when listed in SSRF_ALLOWED_NETWORKS. Proxy eos Tailscale Serve bridges
-  # through local nginx so ContextForge connects via 127.0.0.1 while keeping
-  # SSRF protection enabled.
+  # 1) Unified front router on 127.0.0.1:4444 (Cloudflare Tunnel target for mcp.conao3.com):
+  #    routes progressive MCP (/p/*) and inbound OAuth 2.1 + DCR (/.well-known/oauth-*, /mcp-oauth/*)
+  #    to contextforge-proxy (:4445) and everything else to ContextForge (:4446).
+  # 2) Tailscale Serve proxies for ContextForge upstream gateways so ContextForge connects via
+  #    127.0.0.1 while keeping SSRF_PROTECTION_ENABLED=true (RFC 6598 100.64.0.0/10 is blocked).
   services.nginx.virtualHosts =
     let
+      proxyHeaders = ''
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+      '';
+      mkProxyLoc = port: {
+        proxyPass = "http://127.0.0.1:${toString port}";
+        extraConfig = proxyHeaders;
+      };
       mkTailscaleMcpProxy = localPort: remoteHost: remotePort: {
         listen = [
           {
@@ -124,7 +176,22 @@
       };
     in
     {
-      "drawio-eos-mcp.local" = mkTailscaleMcpProxy 3743 "conao-nixos-eos.tail6dd115.ts.net" 3733;
+      "contextforge-front.local" = {
+        listen = [
+          {
+            addr = "127.0.0.1";
+            port = 4444;
+          }
+        ];
+        locations = {
+          "^~ /.well-known/oauth-protected-resource" = mkProxyLoc 4445;
+          "^~ /.well-known/oauth-authorization-server" = mkProxyLoc 4445;
+          "^~ /.well-known/openid-configuration" = mkProxyLoc 4445;
+          "^~ /mcp-oauth/" = mkProxyLoc 4445;
+          "^~ /p/" = mkProxyLoc 4445;
+          "/" = mkProxyLoc 4446;
+        };
+      };
       "sellaite-eos-mcp.local" = mkTailscaleMcpProxy 3744 "conao-nixos-eos.tail6dd115.ts.net" 3734;
       "t3code-helios-mcp.local" = mkTailscaleMcpProxy 3745 "conao-nixos-helios.tail6dd115.ts.net" 8443;
     };

@@ -13,11 +13,7 @@ in
   # (/etc/opt/chrome/policies 等に配置され、ブラウザ再起動で反映される)
   programs.chromium = {
     enable = true;
-    extensions = [
-      # drawio-mcp-extension: drawio-mcp-server (ws://localhost:3333) と稼働中の
-      # draw.io エディタタブを仲介する
-      "okdbbjbbccdhhfaefmcmekalmmdjjide"
-    ];
+    extensions = [ ];
   };
 
   systemd.user.services = {
