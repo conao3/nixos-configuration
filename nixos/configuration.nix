@@ -35,10 +35,14 @@
     };
     settings = {
       auto-optimise-store = true;
+      connect-timeout = 5;
+      download-attempts = 2;
       experimental-features = [
         "nix-command"
         "flakes"
       ];
+      fallback = true;
+      stalled-download-timeout = 30;
       trusted-users = [
         "root"
         "@wheel"
