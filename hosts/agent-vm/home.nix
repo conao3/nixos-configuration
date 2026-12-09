@@ -264,6 +264,14 @@ in
         mode = "0600";
         path = "${homeDir}/.config/contextforge/full-token";
       };
+      [REDACTED-APP]-general-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/[REDACTED-APP]/general-token";
+      };
+      [REDACTED-APP]-full-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/[REDACTED-APP]/full-token";
+      };
     };
   };
 
