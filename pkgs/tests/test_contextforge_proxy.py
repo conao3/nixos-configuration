@@ -463,5 +463,152 @@ class ContextForgeProxyTests(unittest.TestCase):
         self.assertEqual(status, 200)
 
 
+class UpstreamClientSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.lock = threading.Lock()
+        self.active_sessions: dict[str, tuple[str, str]] = {}
+        self.session_counter = 0
+        self.requests_log: list[tuple[str, str, str, str | None]] = []
+        self.fail_next_call_status: int | None = None
+
+        parent = self
+
+        class MockUpstreamHandler(cfp.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                method = payload.get("method", "")
+                auth = self.headers.get("Authorization", "")
+                sid = self.headers.get("mcp-session-id")
+
+                with parent.lock:
+                    parent.requests_log.append((self.path, auth, method, sid))
+                    if method == "initialize":
+                        parent.session_counter += 1
+                        new_sid = f"sid-{parent.session_counter}"
+                        parent.active_sessions[new_sid] = (self.path, auth)
+                        body = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": {}}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("mcp-session-id", new_sid)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if parent.fail_next_call_status is not None:
+                        code = parent.fail_next_call_status
+                        parent.fail_next_call_status = None
+                        err = json.dumps({"error": f"forced {code}"}).encode()
+                        self.send_response(code)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(err)))
+                        self.end_headers()
+                        self.wfile.write(err)
+                        return
+
+                    if not sid or parent.active_sessions.get(sid) != (self.path, auth):
+                        err = json.dumps({"error": "Session not found"}).encode()
+                        self.send_response(404)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(err)))
+                        self.end_headers()
+                        self.wfile.write(err)
+                        return
+
+                result = (
+                    {"tools": SAMPLE_GENERAL_TOOLS}
+                    if method == "tools/list"
+                    else {"content": [{"type": "text", "text": json.dumps({"sid": sid, "params": payload["params"]})}]}
+                )
+                body = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), MockUpstreamHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.client = cfp.UpstreamClient(
+            upstream_base=f"http://127.0.0.1:{self.port}",
+            server_ids={"general": "srv-gen", "full": "srv-full"},
+            catalog_ttl=60,
+            session_ttl=300,
+        )
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_reuses_session_and_isolates_by_profile_and_token(self) -> None:
+        r1 = self.client.call_tool("general", "tok-a", "t1", {"n": 1})
+        r2 = self.client.call_tool("general", "tok-a", "t2", {"n": 2})
+        r3 = self.client.call_tool("full", "tok-a", "t3", {"n": 3})
+        r4 = self.client.call_tool("general", "tok-b", "t4", {"n": 4})
+
+        s1 = json.loads(r1["content"][0]["text"])["sid"]
+        s2 = json.loads(r2["content"][0]["text"])["sid"]
+        s3 = json.loads(r3["content"][0]["text"])["sid"]
+        s4 = json.loads(r4["content"][0]["text"])["sid"]
+        self.assertEqual(s1, s2)
+        self.assertNotEqual(s1, s3)
+        self.assertNotEqual(s1, s4)
+
+        init_calls = [r for r in self.requests_log if r[2] == "initialize"]
+        self.assertEqual(len(init_calls), 3)
+
+    def test_reinitializes_once_on_stale_session_404(self) -> None:
+        r1 = self.client.call_tool("general", "tok-a", "t1", {})
+        old_sid = json.loads(r1["content"][0]["text"])["sid"]
+
+        with self.lock:
+            self.active_sessions.clear()
+
+        r2 = self.client.call_tool("general", "tok-a", "t2", {})
+        new_sid = json.loads(r2["content"][0]["text"])["sid"]
+        self.assertNotEqual(old_sid, new_sid)
+        init_calls = [r for r in self.requests_log if r[2] == "initialize"]
+        self.assertEqual(len(init_calls), 2)
+
+    def test_does_not_reinitialize_on_429(self) -> None:
+        self.client.call_tool("general", "tok-a", "t1", {})
+        self.fail_next_call_status = 429
+        with self.assertRaises(cfp.UpstreamError) as ctx:
+            self.client.call_tool("general", "tok-a", "t2", {})
+        self.assertEqual(ctx.exception.status, 429)
+        init_calls = [r for r in self.requests_log if r[2] == "initialize"]
+        self.assertEqual(len(init_calls), 1)
+
+    def test_concurrent_first_calls_initialize_once(self) -> None:
+        results: list[str] = []
+        errors: list[Exception] = []
+        barrier = threading.Barrier(6)
+
+        def worker(i: int) -> None:
+            try:
+                barrier.wait()
+                r = self.client.call_tool("general", "tok-concurrent", f"t{i}", {"i": i})
+                results.append(json.loads(r["content"][0]["text"])["sid"])
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(results)), 1)
+        init_calls = [r for r in self.requests_log if r[2] == "initialize"]
+        self.assertEqual(len(init_calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

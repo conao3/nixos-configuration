@@ -84,6 +84,9 @@
         PAGINATION_DEFAULT_PAGE_SIZE = "500";
         OAUTH_TOKEN_REFRESH_THRESHOLD_SECONDS = "600";
         TOKEN_EXPIRY = "1440";
+        RATE_LIMIT_MEDIUM_RPM = "600";
+        RATE_LIMIT_LOCKOUT_THRESHOLD = "50";
+        RATE_LIMIT_LOCKOUT_DURATION_MINUTES = "1";
       };
       environmentFiles = [
         config.sops.templates."contextforge-env".path

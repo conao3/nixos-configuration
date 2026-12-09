@@ -378,15 +378,68 @@ class UpstreamClient:
         upstream_base: str,
         server_ids: dict[str, str],
         catalog_ttl: int = 60,
+        session_ttl: int = 300,
     ) -> None:
         self.upstream_base = upstream_base.rstrip("/")
         self.server_ids = server_ids
         self.catalog_ttl = catalog_ttl
+        self.session_ttl = session_ttl
         self._cache_lock = threading.Lock()
         self._catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+        self._session_lock = threading.Lock()
+        self._sessions: dict[tuple[str, str], tuple[float, str]] = {}
+        self._session_init_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._rpc_id = 1
 
     def _endpoint(self, profile: str) -> str:
         return f"{self.upstream_base}/servers/{self.server_ids[profile]}/mcp"
+
+    def _base_headers(self, bearer_token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {bearer_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "contextforge-progressive-proxy/1.0",
+        }
+
+    def _next_rpc_id(self) -> int:
+        with self._session_lock:
+            self._rpc_id += 1
+            return self._rpc_id
+
+    def _get_init_lock(self, key: tuple[str, str]) -> threading.Lock:
+        with self._session_lock:
+            lock = self._session_init_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_init_locks[key] = lock
+            return lock
+
+    def _get_cached_session(self, key: tuple[str, str]) -> str | None:
+        if self.session_ttl <= 0:
+            return None
+        now = time.monotonic()
+        with self._session_lock:
+            cached = self._sessions.get(key)
+            if cached and cached[0] > now:
+                return cached[1]
+            if cached is not None:
+                self._sessions.pop(key, None)
+            return None
+
+    def _touch_session(self, key: tuple[str, str], sid: str) -> None:
+        if self.session_ttl <= 0:
+            return
+        with self._session_lock:
+            cached = self._sessions.get(key)
+            if cached is None or cached[1] == sid:
+                self._sessions[key] = (time.monotonic() + self.session_ttl, sid)
+
+    def _invalidate_session(self, key: tuple[str, str], sid: str) -> None:
+        with self._session_lock:
+            cached = self._sessions.get(key)
+            if cached and cached[1] == sid:
+                self._sessions.pop(key, None)
 
     def _parse_mcp_response(self, raw: bytes, content_type: str) -> dict[str, Any]:
         text = raw.decode("utf-8", errors="replace").strip()
@@ -404,53 +457,100 @@ class UpstreamClient:
             return {}
         return json.loads(text)
 
-    def _rpc_session(self, profile: str, bearer_token: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        url = self._endpoint(profile)
-        headers = {
-            "Authorization": f"Bearer {bearer_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "User-Agent": "contextforge-progressive-proxy/1.0",
-        }
-        # Step 1: initialize
-        init_payload = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "contextforge-progressive-proxy", "version": "1.0"},
-                },
-            }
-        ).encode("utf-8")
-        try:
-            req = urllib.request.Request(url, data=init_payload, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT) as resp:
-                sid = resp.headers.get("mcp-session-id")
-                resp.read()
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")[:300]
-            raise UpstreamError(exc.code, body or exc.reason) from exc
-        except Exception as exc:
-            raise UpstreamError(502, f"upstream initialize failed: {exc}") from exc
+    def _init_session(self, key: tuple[str, str], profile: str, bearer_token: str) -> str | None:
+        init_lock = self._get_init_lock(key)
+        with init_lock:
+            cached = self._get_cached_session(key)
+            if cached is not None:
+                return cached
 
+            url = self._endpoint(profile)
+            headers = self._base_headers(bearer_token)
+            init_payload = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "contextforge-progressive-proxy", "version": "1.0"},
+                    },
+                }
+            ).encode("utf-8")
+            try:
+                req = urllib.request.Request(url, data=init_payload, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT) as resp:
+                    sid = resp.headers.get("mcp-session-id")
+                    resp.read()
+            except urllib.error.HTTPError as exc:
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")[:300]
+                finally:
+                    exc.close()
+                raise UpstreamError(exc.code, body or exc.reason) from exc
+            except Exception as exc:
+                raise UpstreamError(502, f"upstream initialize failed: {exc}") from exc
+
+            if sid and self.session_ttl > 0:
+                with self._session_lock:
+                    self._sessions[key] = (time.monotonic() + self.session_ttl, sid)
+            return sid
+
+    def _post_rpc(
+        self,
+        url: str,
+        bearer_token: str,
+        sid: str | None,
+        method: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        headers = self._base_headers(bearer_token)
         if sid:
             headers["mcp-session-id"] = sid
-
-        # Step 2: actual RPC call
         call_payload = json.dumps(
-            {"jsonrpc": "2.0", "id": 2, "method": method, "params": params}
+            {"jsonrpc": "2.0", "id": self._next_rpc_id(), "method": method, "params": params}
         ).encode("utf-8")
+        req = urllib.request.Request(url, data=call_payload, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT) as resp:
+            ct = resp.headers.get("Content-Type", "")
+            raw = resp.read()
+            return self._parse_mcp_response(raw, ct)
+
+    def _rpc_session(self, profile: str, bearer_token: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        url = self._endpoint(profile)
+        key = (profile, sha256_hex(bearer_token))
+        sid = self._get_cached_session(key)
+        reused = sid is not None
+        if sid is None:
+            sid = self._init_session(key, profile, bearer_token)
+
         try:
-            req = urllib.request.Request(url, data=call_payload, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT) as resp:
-                ct = resp.headers.get("Content-Type", "")
-                raw = resp.read()
-                return self._parse_mcp_response(raw, ct)
+            res = self._post_rpc(url, bearer_token, sid, method, params)
+            if sid:
+                self._touch_session(key, sid)
+            return res
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")[:300]
+            try:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+            finally:
+                exc.close()
+            if reused and sid and exc.code in (400, 404):
+                self._invalidate_session(key, sid)
+                new_sid = self._init_session(key, profile, bearer_token)
+                try:
+                    res = self._post_rpc(url, bearer_token, new_sid, method, params)
+                    if new_sid:
+                        self._touch_session(key, new_sid)
+                    return res
+                except urllib.error.HTTPError as retry_exc:
+                    try:
+                        retry_body = retry_exc.read().decode("utf-8", errors="replace")[:300]
+                    finally:
+                        retry_exc.close()
+                    raise UpstreamError(retry_exc.code, retry_body or retry_exc.reason) from retry_exc
+                except Exception as retry_exc:
+                    raise UpstreamError(502, f"upstream {method} failed: {retry_exc}") from retry_exc
             raise UpstreamError(exc.code, body or exc.reason) from exc
         except Exception as exc:
             raise UpstreamError(502, f"upstream {method} failed: {exc}") from exc
