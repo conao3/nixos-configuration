@@ -2,6 +2,17 @@
 # 説明は sanmemory の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
 
 [[route]]
+id = "fable-claude"
+class = "fable"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "fable"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
 id = "fable-antigravity"
 class = "fable"
 provider = "antigravity_agent001"
@@ -33,12 +44,12 @@ until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
 
 [[route]]
-id = "fable-claude"
-class = "fable"
+id = "opus-claude"
+class = "opus"
 provider = "claude_conao3"
 bb_provider = "claude-code"
 launch = "agent"
-series = "fable"
+series = "opus"
 status = "available"
 until = ""
 note = ""
@@ -75,12 +86,12 @@ until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
 
 [[route]]
-id = "opus-claude"
-class = "opus"
+id = "sonnet-claude"
+class = "sonnet"
 provider = "claude_conao3"
 bb_provider = "claude-code"
 launch = "agent"
-series = "opus"
+series = "sonnet"
 status = "available"
 until = ""
 note = ""
@@ -115,17 +126,6 @@ series = "sol"
 status = "no-balance"
 until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
-
-[[route]]
-id = "sonnet-claude"
-class = "sonnet"
-provider = "claude_conao3"
-bb_provider = "claude-code"
-launch = "agent"
-series = "sonnet"
-status = "available"
-until = ""
-note = ""
 
 [[route]]
 id = "haiku-antigravity"
