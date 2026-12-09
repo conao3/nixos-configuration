@@ -87,6 +87,7 @@
         RATE_LIMIT_MEDIUM_RPM = "600";
         RATE_LIMIT_LOCKOUT_THRESHOLD = "50";
         RATE_LIMIT_LOCKOUT_DURATION_MINUTES = "1";
+        TOOL_TIMEOUT = "120";
       };
       environmentFiles = [
         config.sops.templates."contextforge-env".path
