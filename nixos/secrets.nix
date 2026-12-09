@@ -32,6 +32,16 @@
       mode = "0600";
       path = "/home/conao/.config/contextforge/full-token";
     };
+    secrets.sanmemory-general-token = {
+      owner = "conao";
+      mode = "0600";
+      path = "/home/conao/.config/sanmemory/general-token";
+    };
+    secrets.sanmemory-full-token = {
+      owner = "conao";
+      mode = "0600";
+      path = "/home/conao/.config/sanmemory/full-token";
+    };
     secrets.shell-mcp-token = {
       owner = "conao";
       mode = "0600";

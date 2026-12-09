@@ -264,6 +264,14 @@ in
         mode = "0600";
         path = "${homeDir}/.config/contextforge/full-token";
       };
+      sanmemory-general-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/sanmemory/general-token";
+      };
+      sanmemory-full-token = {
+        mode = "0600";
+        path = "${homeDir}/.config/sanmemory/full-token";
+      };
     };
   };
 
