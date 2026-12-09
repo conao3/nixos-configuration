@@ -573,7 +573,7 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None):
             lines.append(f"  - `{fb['route']}`: `{fb_json}`")
     lines.extend([
         "- If your current thread already runs on the Primary provider and model, you may work directly or use native same-provider subagents unless you need worktree isolation or background execution.",
-        "- Switch priority (`codex`, `claude`, etc.) with `pick-model prefer <target>` or inspect candidates with `pick-model resolve`.",
+        "- Switch priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` and sync the priority table in `sanmemory` `personal/notes/model-selection.md`; do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
     ])
     return "\n".join(lines)
 
