@@ -18,7 +18,9 @@ cfp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cfp)
 
 
-SAMPLE_GENERAL_TOOLS = [
+# sanmemory tools still registered in ContextForge; the proxy must drop them
+# (clients reach sanmemory directly).
+UPSTREAM_SANMEMORY_TOOLS = [
     {
         "name": "sanmemory-general-memory-decide",
         "description": "Select relevant memory documents for a task.",
@@ -46,6 +48,14 @@ SAMPLE_GENERAL_TOOLS = [
             "required": ["path"],
         },
     },
+    {
+        "name": "sanmemory-memory-read",
+        "description": "Read a memory document by path (full scope).",
+        "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}},
+    },
+]
+
+SAMPLE_GENERAL_TOOLS = [
     {
         "name": "google-calendar-personal-list-events",
         "description": "List events from personal Google Calendar.",
@@ -85,22 +95,28 @@ SAMPLE_FULL_TOOLS = SAMPLE_GENERAL_TOOLS + [
 ]
 
 
-class FakeUpstream:
+class FakeUpstream(cfp.UpstreamClient):
+    """Real UpstreamClient with the ContextForge transport replaced, so catalog filtering is exercised."""
+
     def __init__(self) -> None:
+        super().__init__(upstream_base="http://upstream.invalid", server_ids={"general": "gen-vs", "full": "full-vs"})
         self.calls: list[tuple[str, str, str, dict]] = []
 
-    def list_tools(self, profile: str, bearer_token: str, force_refresh: bool = False):
+    def _rpc_session(self, profile: str, bearer_token: str, method: str, params: dict):
         if bearer_token == "bad-static-token":
             raise cfp.UpstreamError(401, "invalid token")
         if bearer_token == "static-general-jwt" and profile == "full":
             raise cfp.UpstreamError(403, "server scope mismatch")
-        return SAMPLE_GENERAL_TOOLS if profile == "general" else SAMPLE_FULL_TOOLS
-
-    def call_tool(self, profile: str, bearer_token: str, name: str, arguments: dict):
+        if method == "tools/list":
+            tools = SAMPLE_GENERAL_TOOLS if profile == "general" else SAMPLE_FULL_TOOLS
+            return {"result": {"tools": UPSTREAM_SANMEMORY_TOOLS + tools}}
+        name, arguments = params["name"], params["arguments"]
         self.calls.append((profile, bearer_token, name, arguments))
         return {
-            "content": [{"type": "text", "text": json.dumps({"ok": True, "tool": name, "args": arguments})}],
-            "isError": False,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps({"ok": True, "tool": name, "args": arguments})}],
+                "isError": False,
+            }
         }
 
 
@@ -297,7 +313,7 @@ class ContextForgeProxyTests(unittest.TestCase):
         tools = json.loads(raw)["result"]["tools"]
         self.assertEqual(
             [t["name"] for t in tools],
-            ["list_services", "search_tools", "describe_tool", "call_tool", "memory_decide", "memory_search", "memory_read"],
+            ["list_services", "search_tools", "describe_tool", "call_tool"],
         )
 
         status, _, _ = self.request(
@@ -374,10 +390,12 @@ class ContextForgeProxyTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         svcs = json.loads(json.loads(raw)["result"]["content"][0]["text"])
-        self.assertEqual(svcs["total_tools"], 6)
-        self.assertIn("google-calendar-personal", [s["service"] for s in svcs["services"]])
+        self.assertEqual(svcs["total_tools"], 3)
+        services = [s["service"] for s in svcs["services"]]
+        self.assertIn("google-calendar-personal", services)
+        self.assertFalse([s for s in services if s.startswith("sanmemory")])
 
-        # Direct call to pinned sanmemory tool routes to profile-scoped upstream tool
+        # sanmemory is not served by the gateway: no pinned memory_* tools
         status, _, raw = self.request(
             "POST",
             "/p/general/mcp",
@@ -390,10 +408,32 @@ class ContextForgeProxyTests(unittest.TestCase):
             hdrs,
         )
         self.assertEqual(status, 200)
-        self.assertEqual(
-            self.upstream.calls[-1],
-            ("general", "static-general-jwt", "sanmemory-general-memory-read", {"path": "public/MEMORY.md"}),
+        self.assertEqual(json.loads(raw)["error"]["code"], -32601)
+        self.assertEqual(self.upstream.calls, [])
+
+        # ...and upstream sanmemory tools are neither searchable nor callable via call_tool
+        status, _, raw = self.request(
+            "POST",
+            "/p/general/mcp",
+            json.dumps({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "search_tools", "arguments": {"query": "memory"}}}).encode(),
+            hdrs,
         )
+        matches = json.loads(json.loads(raw)["result"]["content"][0]["text"])["tools"]
+        self.assertFalse([m for m in matches if m["name"].startswith("sanmemory")])
+
+        status, _, raw = self.request(
+            "POST",
+            "/p/general/mcp",
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {"name": "call_tool", "arguments": {"name": "sanmemory-general-memory-read", "arguments": {"path": "public/MEMORY.md"}}},
+            }).encode(),
+            hdrs,
+        )
+        self.assertTrue(json.loads(raw)["result"]["isError"])
+        self.assertEqual(self.upstream.calls, [])
 
         # search_tools
         status, _, raw = self.request(
@@ -423,14 +463,14 @@ class ContextForgeProxyTests(unittest.TestCase):
                 "jsonrpc": "2.0",
                 "id": 5,
                 "method": "tools/call",
-                "params": {"name": "call_tool", "arguments": {"name": "sanmemory-general-memory-search", "arguments": {"query": "hello"}}},
+                "params": {"name": "call_tool", "arguments": {"name": "clickup-clickup-get-task", "arguments": {"task_id": "abc"}}},
             }).encode(),
             hdrs,
         )
         self.assertEqual(status, 200)
         res_payload = json.loads(json.loads(raw)["result"]["content"][0]["text"])
         self.assertTrue(res_payload["ok"])
-        self.assertEqual(self.upstream.calls[-1], ("general", "static-general-jwt", "sanmemory-general-memory-search", {"query": "hello"}))
+        self.assertEqual(self.upstream.calls[-1], ("general", "static-general-jwt", "clickup-clickup-get-task", {"task_id": "abc"}))
 
         # call_tool with unknown name -> helpful suggestions
         status, _, raw = self.request(
@@ -520,7 +560,7 @@ class UpstreamClientSessionTests(unittest.TestCase):
                         return
 
                 result = (
-                    {"tools": SAMPLE_GENERAL_TOOLS}
+                    {"tools": UPSTREAM_SANMEMORY_TOOLS + SAMPLE_GENERAL_TOOLS}
                     if method == "tools/list"
                     else {"content": [{"type": "text", "text": json.dumps({"sid": sid, "params": payload["params"]})}]}
                 )
@@ -562,6 +602,10 @@ class UpstreamClientSessionTests(unittest.TestCase):
 
         init_calls = [r for r in self.requests_log if r[2] == "initialize"]
         self.assertEqual(len(init_calls), 3)
+
+    def test_list_tools_drops_direct_only_sanmemory_tools(self) -> None:
+        names = [t["name"] for t in self.client.list_tools("general", "tok-a")]
+        self.assertEqual(names, [t["name"] for t in SAMPLE_GENERAL_TOOLS])
 
     def test_reinitializes_once_on_stale_session_404(self) -> None:
         r1 = self.client.call_tool("general", "tok-a", "t1", {})

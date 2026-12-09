@@ -3,7 +3,8 @@
 
 Checks:
 1. Public endpoints (/health, /p/health)
-2. Progressive-disclosure profiles (/p/general/mcp, /p/full/mcp): 4 meta-tools + pinned sanmemory tools
+2. Progressive-disclosure profiles (/p/general/mcp, /p/full/mcp): 4 meta-tools, no sanmemory
+   (sanmemory is reached directly at https://sanmemory.sancode.dev/mcp, not through the gateway)
 3. Live read-only smoke probes against upstream gateways (OAuth, Bearer, local/Tailscale)
 4. Expiry warnings for T3 Code linked environments (and optional OAuth token expiry if DB readable)
 
@@ -174,7 +175,6 @@ def check_oauth_db_expiry(db_path: str) -> list[dict[str, Any]]:
 
 
 PROBES: list[dict[str, Any]] = [
-    {"name": "sanmemory", "tool": "sanmemory-memory-read", "args": {"path": "public/MEMORY.md"}},
     {"name": "google-gmail-personal", "tool": "google-gmail-personal-list-labels"},
     {"name": "google-gmail-work", "tool": "google-gmail-work-list-labels"},
     {"name": "google-drive-personal", "tool": "google-drive-personal-list-recent-files", "args": {"pageSize": 1}},
@@ -219,14 +219,13 @@ def main() -> int:
         results.append({"name": "tokens", "status": "fail", "ms": 0, "detail": str(exc)})
         gen_tok = full_tok = ""
 
-    # 2. Proxy profiles (tools/list + pinned sanmemory check)
+    # 2. Proxy profiles (tools/list + meta-tools, sanmemory must not leak through)
     if gen_tok and full_tok:
         for prof, tok in [("general", gen_tok), ("full", full_tok)]:
             t0 = time.monotonic()
             try:
                 tl = mcp_rpc(f"{PUBLIC_URL}/p/{prof}/mcp", tok, "tools/list")
                 names = [t["name"] for t in tl["result"]["tools"]]
-                has_pinned = "memory_read" in names and "memory_decide" in names
                 has_meta = all(m in names for m in ("list_services", "search_tools", "describe_tool", "call_tool"))
                 svcs_resp = mcp_rpc(
                     f"{PUBLIC_URL}/p/{prof}/mcp",
@@ -235,13 +234,15 @@ def main() -> int:
                     {"name": "list_services", "arguments": {"refresh": True}},
                 )
                 svcs = json.loads(svcs_resp["result"]["content"][0]["text"])
-                ok = has_pinned and has_meta and svcs.get("total_tools", 0) > 0
+                leaked = [s["service"] for s in svcs.get("services", []) if str(s.get("service", "")).startswith("sanmemory")]
+                ok = has_meta and not leaked and svcs.get("total_tools", 0) > 0
                 results.append(
                     {
                         "name": f"proxy:{prof}",
                         "status": "ok" if ok else "fail",
                         "ms": int((time.monotonic() - t0) * 1000),
-                        "detail": f"exposed={len(names)} upstream={svcs.get('total_tools')} services={len(svcs.get('services', []))}",
+                        "detail": f"exposed={len(names)} upstream={svcs.get('total_tools')} services={len(svcs.get('services', []))}"
+                        + (f" leaked={leaked}" if leaked else ""),
                     }
                 )
             except Exception as exc:

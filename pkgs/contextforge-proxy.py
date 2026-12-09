@@ -42,17 +42,12 @@ log = logging.getLogger("contextforge-proxy")
 
 PROFILES = ("general", "full")
 
-PINNED_SANMEMORY_TOOLS: tuple[tuple[str, str, bool], ...] = (
-    ("memory_decide", "memory-decide", True),
-    ("memory_search", "memory-search", True),
-    ("memory_read", "memory-read", True),
-    ("memory_list", "memory-list", True),
-    ("memory_apply", "memory-apply", False),
-    ("memory_propose", "memory-propose", False),
-    ("memory_check", "memory-check", True),
-    ("memory_log", "memory-log", True),
-    ("memory_restore", "memory-restore", False),
-    ("memory_purge", "memory-purge", False),
+# Services that clients must reach directly, never through this gateway. Their upstream
+# tools are dropped from the catalog, so they are neither listed nor callable here.
+# sanmemory: https://sanmemory.sancode.dev/mcp (static bearer token or its own OAuth).
+DIRECT_ONLY_SERVICE_PREFIXES: tuple[str, ...] = (
+    "sanmemory-general",
+    "sanmemory",
 )
 KNOWN_SERVICE_PREFIXES = (
     "google-calendar-personal",
@@ -65,8 +60,6 @@ KNOWN_SERVICE_PREFIXES = (
     "google-drive-work",
     "google-docs-work",
     "google-sheets-work",
-    "sanmemory-general",
-    "sanmemory",
     "sanchoris",
     "t3code-helios",
     "sellaite-helios",
@@ -131,6 +124,13 @@ def infer_service(tool_name: str) -> str:
             return prefix
     parts = tool_name.split("-")
     return parts[0] if parts else "other"
+
+
+def is_direct_only_tool(tool_name: str) -> bool:
+    return any(
+        tool_name == prefix or tool_name.startswith(prefix + "-") or tool_name.startswith(prefix + "_")
+        for prefix in DIRECT_ONLY_SERVICE_PREFIXES
+    )
 
 
 def first_line(text: str, max_len: int = 160) -> str:
@@ -574,7 +574,11 @@ class UpstreamClient:
         if "error" in resp:
             err = resp["error"]
             raise UpstreamError(502, str(err.get("message", err)))
-        tools = resp.get("result", {}).get("tools", [])
+        tools = [
+            t
+            for t in resp.get("result", {}).get("tools", [])
+            if not is_direct_only_tool(str(t.get("name") or ""))
+        ]
         with self._cache_lock:
             self._catalog_cache[key] = (now + self.catalog_ttl, tools)
         return tools
@@ -674,48 +678,11 @@ def summarize_services(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def pinned_sanmemory_map(profile: str, upstream_tools: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    by_name = {t.get("name"): t for t in upstream_tools}
-    prefixes = ("sanmemory-general-", "sanmemory-") if profile == "general" else ("sanmemory-", "sanmemory-general-")
-    mapped: dict[str, dict[str, Any]] = {}
-    for alias, suffix, _ in PINNED_SANMEMORY_TOOLS:
-        for pref in prefixes:
-            cand = f"{pref}{suffix}"
-            if cand in by_name:
-                mapped[alias] = by_name[cand]
-                break
-    return mapped
-
-
-def pinned_tools_spec(profile: str, upstream_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    mapped = pinned_sanmemory_map(profile, upstream_tools)
-    out: list[dict[str, Any]] = []
-    for alias, _, is_ro in PINNED_SANMEMORY_TOOLS:
-        up = mapped.get(alias)
-        if not up:
-            continue
-        schema = up.get("inputSchema") or {"type": "object", "properties": {}}
-        if "type" not in schema:
-            schema = {"type": "object", **schema}
-        spec: dict[str, Any] = {
-            "name": alias,
-            "description": up.get("description") or f"Pinned sanmemory tool ({up.get('name')}).",
-            "inputSchema": schema,
-            "annotations": {
-                "readOnlyHint": is_ro,
-                "idempotentHint": is_ro,
-                "openWorldHint": False,
-            },
-        }
-        out.append(spec)
-    return out
-
-
 def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
     scope_hint = (
-        "sanmemory (general), personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
+        "personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
         if profile == "general"
-        else "sanmemory (full), personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
+        else "personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
     )
     return [
         {
@@ -755,7 +722,7 @@ def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
                     },
                     "service": {
                         "type": "string",
-                        "description": "Optional service prefix filter (e.g. 'sanmemory', 'google-calendar-personal', 'clickup', 't3code-helios').",
+                        "description": "Optional service prefix filter (e.g. 'google-calendar-personal', 'clickup', 't3code-helios').",
                     },
                     "limit": {
                         "type": "integer",
@@ -1015,10 +982,8 @@ class ProxyApp:
                     },
                     "instructions": (
                         f"This is the progressive-disclosure ContextForge MCP gateway (profile: {profile}). "
-                        "Core `sanmemory` tools (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, "
-                        "`memory_apply`, `memory_propose`, `memory_check`, `memory_log`, `memory_restore`, `memory_purge`) "
-                        "are pinned directly at the top level for immediate 1-hop memory access. "
-                        "For all other services (Google, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell, freee, Sanchoris), "
+                        "sanmemory is not served here; connect to https://sanmemory.sancode.dev/mcp directly. "
+                        "For the services here (Google, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell, freee, Sanchoris), "
                         "use `list_services` or `search_tools` to find tools, `describe_tool` to inspect exact inputSchema, "
                         "and `call_tool` to run any discovered tool."
                     ),
@@ -1030,11 +995,11 @@ class ProxyApp:
 
         if method == "tools/list":
             # Ensure upstream token is valid (cached after first call)
-            tools = self.upstream.list_tools(profile, upstream_token)
+            self.upstream.list_tools(profile, upstream_token)
             return 200, {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"tools": meta_tools_spec(profile) + pinned_tools_spec(profile, tools)},
+                "result": {"tools": meta_tools_spec(profile)},
             }
 
         if method == "tools/call":
@@ -1199,14 +1164,6 @@ class ProxyApp:
                 result = self.upstream.call_tool(profile, upstream_token, target, target_args)
                 return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
 
-            # Direct dispatch for pinned sanmemory tools (e.g. `memory_read`, `memory_decide`)
-            tools = self.upstream.list_tools(profile, upstream_token)
-            pinned = pinned_sanmemory_map(profile, tools)
-            if tool_name in pinned:
-                target = str(pinned[tool_name].get("name") or "")
-                result = self.upstream.call_tool(profile, upstream_token, target, args)
-                return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
-
             return 200, {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -1289,8 +1246,8 @@ def render_consent_html(
       <input type="hidden" name="code_challenge_method" value="S256">
       <input type="hidden" name="resource" value="{html.escape(resource)}">
       <label>Access Scope</label>
-      <label class="radio"><input type="radio" name="profile" value="general" {gen_sel}> <span><strong>general</strong> — sanmemory (no clients/**), personal Google, ClickUp, T3 Code, Devin, Flovia</span></label>
-      <label class="radio"><input type="radio" name="profile" value="full" {full_sel}> <span><strong>full</strong> — all gateways including work Google, freee, Sanchoris, full sanmemory</span></label>
+      <label class="radio"><input type="radio" name="profile" value="general" {gen_sel}> <span><strong>general</strong> — personal Google, ClickUp, T3 Code, Devin, Flovia</span></label>
+      <label class="radio"><input type="radio" name="profile" value="full" {full_sel}> <span><strong>full</strong> — all gateways including work Google, freee, Sanchoris</span></label>
       <label for="pw">Owner Password</label>
       <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
       <div class="actions">
