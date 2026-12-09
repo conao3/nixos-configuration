@@ -136,6 +136,22 @@ in
     Install.WantedBy = [ "graphical-session.target" ];
   };
 
-  xdg.configFile."chrome-devtools/profiles/conao3/NativeMessagingHosts/com.1password.1password.json".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/google-chrome/NativeMessagingHosts/com.1password.1password.json";
+  # chrome-devtools の Chrome は profile ごとの user-data-dir から native messaging host 設定を読む。
+  # この設定が無い profile の拡張は、アプリを解除してもロックされたままになる。
+  xdg.configFile = pkgs.lib.listToAttrs (
+    map
+      (profile: {
+        name = "chrome-devtools/profiles/${profile}/NativeMessagingHosts/com.1password.1password.json";
+        value.source = config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/google-chrome/NativeMessagingHosts/com.1password.1password.json";
+      })
+      [
+        "conao3"
+        "conao3-screen"
+        "agent001"
+        "agent002"
+        "agent003"
+        "sana"
+        "vvaf"
+      ]
+  );
 }
