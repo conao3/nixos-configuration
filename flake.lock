@@ -2186,11 +2186,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796626652,
-        "narHash": "sha256-mPoUuN0Y/U8WqlL8sNZE9dCP8W5D4aOnS3C3BqRnQr4=",
+        "lastModified": 1796863298,
+        "narHash": "sha256-/ofDf/8uVqnpJQLkZM+8uwLhuQXwL7QBJDhmAvqRHm0=",
         "owner": "conao3",
         "repo": "rust-sellaite",
-        "rev": "f7197ed00bc0ba7b9f1b031168a1679bafb86f94",
+        "rev": "643e4efecf81a47e45d93e633080b09a0113b22f",
         "type": "github"
       },
       "original": {
