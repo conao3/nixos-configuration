@@ -49,7 +49,7 @@ make test
 #+begin_example
 General Public License Version 3 (GPLv3)
 Copyright (c) Naoya Yamashita - https://conao3.com
-https://github.com/conao3/eglot-lsp-settings.el/blob/master/LICENSE
+https://github.com/conao3/{{repo-name}}.el/blob/master/LICENSE
 #+end_example
 
 ** Author

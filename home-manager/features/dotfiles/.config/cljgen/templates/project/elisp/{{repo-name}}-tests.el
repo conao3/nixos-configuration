@@ -3,7 +3,7 @@
 ;; Copyright (C) 2024  Naoya Yamashita
 
 ;; Author: Naoya Yamashita <conao3@gmail.com>
-;; URL: https://github.com/conao3/eglot-lsp-settings.el
+;; URL: https://github.com/conao3/{{repo-name}}.el
 
 ;; This program is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
