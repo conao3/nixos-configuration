@@ -100,11 +100,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796631604,
-        "narHash": "sha256-KDsXiD7KC5+FNsbF4+REKq8R8RbvvetSOYu+KO1jojQ=",
+        "lastModified": 1796905175,
+        "narHash": "sha256-5cJEFk73Rf8n1ZMLT5zDfrBAlDDrizPql1fl/cyxYk0=",
         "ref": "refs/heads/main",
-        "rev": "00fe91cab768f73783394c918ddf16d03cefa4ce",
-        "revCount": 15,
+        "rev": "e094d68ff12a664344a6e3a8676902005388957a",
+        "revCount": 17,
         "type": "git",
         "url": "ssh://git@github.com/conao3/rust-agent-friction.git"
       },
@@ -322,11 +322,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796019553,
-        "narHash": "sha256-P9EsAXf/LZX63bqgaIGvd+E6IE5+Cy2PruG2GV+b3hw=",
+        "lastModified": 1796904998,
+        "narHash": "sha256-n7A7/l+3TPpqcyux6ET10jicXf8nZq12aWITaay9l8g=",
         "owner": "conao3",
         "repo": "rust-chrome-devtools",
-        "rev": "d6317414f17145f0ba3db4ace4fd5e617c4d9403",
+        "rev": "7f4b0d5e8c3b713a23478ec5c73ae283e0106da4",
         "type": "github"
       },
       "original": {
@@ -498,11 +498,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796629618,
-        "narHash": "sha256-Cm/snMU3K6Sy44t5Ddd+qeFDqjC/eY5CqZyt5Prehug=",
+        "lastModified": 1796905007,
+        "narHash": "sha256-qV4fczPRRCabA1e38dgbTF9nLn3UYYqIzq8ykfIHI6c=",
         "owner": "conao3",
         "repo": "rust-document-packet",
-        "rev": "ee9a47aa49700072e24d54f012528203aafba6ed",
+        "rev": "d835f2bd4bfa9f32a2fe9c0f253080ff01024baf",
         "type": "github"
       },
       "original": {
@@ -1022,11 +1022,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796636602,
-        "narHash": "sha256-qZGHpkLr8JtFTiaKaQy7f9iOL8t3K/aqWxvzC7+2eCk=",
+        "lastModified": 1796905003,
+        "narHash": "sha256-9ZHwet6iMWkFItrqTHzH49YbGx4HEX6VGZ8tPp3/quk=",
         "ref": "refs/heads/main",
-        "rev": "ef6b8aa86be7f53bf544c971dca1bf6acb06b9e2",
-        "revCount": 18,
+        "rev": "002dc5584364fdf1d86649a932a3906a63e3f327",
+        "revCount": 19,
         "type": "git",
         "url": "ssh://git@github.com/conao3/rust-idea-routine.git"
       },
@@ -1881,11 +1881,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796622878,
-        "narHash": "sha256-ryuLIqqseE5dCdTH0uhn4vHxOUjgWcmEA9729iFLStw=",
+        "lastModified": 1796905001,
+        "narHash": "sha256-fF5zWOVUuk572aBGpbDxiQAoY26nG00o43H3ERB7XVs=",
         "owner": "conao3",
         "repo": "rust-outbound-manifest",
-        "rev": "8e1ff2d58944176d4e730249c7ccb1d82b57a690",
+        "rev": "3649eca97eeb78f53c271112536eee74f77c1301",
         "type": "github"
       },
       "original": {
