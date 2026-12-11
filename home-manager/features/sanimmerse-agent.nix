@@ -21,6 +21,7 @@ in
         "SANIMMERSE_TOKEN_FILE=${home}/.config/sanimmerse/token"
         "SANIMMERSE_CLOUD_URL=https://sanimmerse.sancode.dev"
         "SANIMMERSE_CLOUD_TOKEN_FILE=${home}/.config/sanimmerse/cloud-token"
+        "SANIMMERSE_EXTENSION_IDS=fekmbighgjoleinfeibiebhpmmnpbgfi"
       ]
       ++ lib.optionals anki [
         "SANIMMERSE_ANKIWEB_USER=conao3@gmail.com"
