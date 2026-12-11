@@ -16,6 +16,7 @@ let
   '';
   ciWaitHook = import ./ci-wait/hook.nix { inherit pkgs; };
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  prBodyLintHook = import ./pr-body-lint/hook.nix { inherit pkgs; };
 in
 {
   programs.agents.types.claude = {
@@ -86,6 +87,10 @@ in
               {
                 type = "command";
                 command = "clj-paren-repair-claude-hook --cljfmt";
+              }
+              {
+                type = "command";
+                command = "${prBodyLintHook}";
               }
             ];
           }
