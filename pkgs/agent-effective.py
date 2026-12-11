@@ -138,12 +138,15 @@ def add_mcp(mcp: dict[str, dict], entry: dict) -> None:
 
 
 def codex_layers(codex_home: Path, cwd: Path | None, profile: str | None) -> list[dict]:
-    """Config layers in increasing precedence: user < project (outer..inner) < profile."""
+    """Config layers in increasing precedence: user < profile < project (outer..inner)."""
     layers = []
     user_path = codex_home / "config.toml"
     user = load_toml(user_path)
     layers.append({"kind": "user", "path": user_path, "data": user})
     trust = (user or {}).get("projects", {}) if isinstance(user, dict) else {}
+    if profile:
+        p = codex_home / f"{profile}.config.toml"
+        layers.append({"kind": f"profile {profile}", "path": p, "data": load_toml(p)})
     if cwd is not None:
         # Codex reads .codex/config.toml from cwd up to the project root (.git marker).
         dirs = [cwd]
@@ -155,7 +158,7 @@ def codex_layers(codex_home: Path, cwd: Path | None, profile: str | None) -> lis
             p = d / ".codex" / "config.toml"
             if not p.is_file() or p.resolve() == user_path.resolve():
                 continue
-            level = (trust.get(str(d)) or {}).get("trust_level")
+            level = next((trust[str(parent)].get("trust_level") for parent in (d, *d.parents) if str(parent) in trust), None)
             layers.append(
                 {
                     "kind": "project",
@@ -164,9 +167,6 @@ def codex_layers(codex_home: Path, cwd: Path | None, profile: str | None) -> lis
                     "trust": level or UNSET,
                 }
             )
-    if profile:
-        p = codex_home / f"{profile}.config.toml"
-        layers.append({"kind": f"profile {profile}", "path": p, "data": load_toml(p)})
     return layers
 
 
@@ -472,7 +472,7 @@ def render(rep: dict) -> str:
         lines.append(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]}")
     if cfg.get("layers"):
         lines.append("")
-        lines.append("config layers (低 → 高、user < project < profile は推定順):")
+        lines.append("config layers (低 → 高、user < profile < trusted project):")
         for layer in cfg["layers"]:
             extra = f" trust={layer['trust']}" if "trust" in layer else ""
             state = "loaded" if layer["loaded"] else "not loaded"
