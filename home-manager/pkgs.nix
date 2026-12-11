@@ -9,6 +9,9 @@
   # https://search.nixos.org/packages?channel=24.11
   home.packages =
     let
+      agent-effective = pkgs.writeShellScriptBin "agent-effective" ''
+        exec ${pkgs.python3}/bin/python3 ${../pkgs/agent-effective.py} "$@"
+      '';
       agent-friction = inputs.agent-friction.packages.${system}.default;
       agent-tools = inputs.agent-tools.packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
@@ -96,6 +99,7 @@
       # https://search.nixos.org/packages
       commonPackages = with pkgs; [
         # keep-sorted start
+        agent-effective
         agent-friction
         agent-tools
         babashka

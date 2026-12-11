@@ -92,6 +92,32 @@ cancellation, rollback, or a read error. Use
 `timeout 30m t3-thread-monitor --interval 15 <thread-id>` to bound the wait; stopping
 the monitor does not stop the thread.
 
+### Show the effective model and effort of an agent session
+
+`agent-effective` (all hosts) prints, for one session, three layers side by side
+with the file or record that set each value:
+
+- `config`: the provider's config files (Codex `config.toml` user, trusted
+  project `.codex/config.toml` up to the git root, and `-p` profile layers;
+  Claude `settings.json`).
+- `requested`: the model and effort T3 Code sent for the thread's latest run.
+- `applied`: what the provider recorded for the turn (Codex rollout
+  `turn_context`; Claude transcript model, and effort only for the calling
+  session via `CLAUDE_EFFORT`).
+
+It also prints the cwd, Codex project trust, and each MCP server with the file
+that defines it, the ContextForge profile, and the token scope (`full` /
+`general`, matched against `~/.config/{contextforge,sanmemory}/*-token`).
+Values it cannot read are shown as `未確認`. It never prints tokens, headers,
+or environment values.
+
+```sh
+agent-effective                       # current T3 Code thread ($T3CODE_THREAD_ID)
+agent-effective thread <thread-id>    # another thread on this host
+agent-effective codex --home ~/.agents/.codex.agent001 --cwd ~/agent-hub -p fugu
+agent-effective --json thread <thread-id>
+```
+
 ## Maintenance
 
 ### Update flake inputs aligned with binary cache

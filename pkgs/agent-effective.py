@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Show the configured, requested, and applied model/effort of an agent session.
+
+Read-only. Never prints tokens, headers, environment values, or payload dumps.
+
+Layers:
+  config    the provider's config files (Codex config.toml layers, Claude settings.json)
+  requested what T3 Code asked for in the thread's latest run (statev2.sqlite)
+  applied   what the provider recorded for the turn (Codex rollout turn_context,
+            Claude transcript model). Missing evidence is shown as 未確認.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import sqlite3
+import sys
+import tomllib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+UNKNOWN = "未確認"
+UNSET = "未設定"
+HOME = Path(os.path.expanduser("~"))
+TOKEN_DIRS = ("contextforge", "sanmemory")
+
+
+def tilde(path) -> str:
+    s = str(path)
+    h = str(HOME)
+    return "~" + s[len(h):] if s == h or s.startswith(h + "/") else s
+
+
+def describe_path(path: Path) -> str:
+    real = path.resolve()
+    if real != path.absolute():
+        return f"{tilde(path)} -> {tilde(real)}"
+    return tilde(path)
+
+
+def safe_url(url: str) -> str:
+    """Drop userinfo, query, and fragment."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return UNKNOWN
+    if not parts.scheme:
+        return UNKNOWN
+    host = parts.hostname or ""
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{host}{port}{parts.path}"
+
+
+def load_toml(path: Path):
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+def load_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+# --- MCP scope ---------------------------------------------------------------
+
+
+def known_tokens(home: Path | None = None) -> dict[str, str]:
+    """Map token value -> '<service>:<scope>' from ~/.config/<service>/<scope>-token."""
+    home = home or HOME
+    out = {}
+    for service in TOKEN_DIRS:
+        for f in sorted((home / ".config" / service).glob("*-token")):
+            try:
+                value = "".join(f.read_text().split())
+            except OSError:
+                continue
+            if value:
+                out[value] = f"{service}:{f.name[: -len('-token')]}"
+    return out
+
+
+def token_scope(token: str | None, tokens: dict[str, str]) -> str:
+    if not token:
+        return UNKNOWN
+    return tokens.get(token.strip(), "一致する既知トークンなし")
+
+
+def bearer(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    m = re.match(r"\s*Bearer\s+(\S+)", value)
+    return m.group(1) if m else None
+
+
+def mcp_entry(name: str, spec: dict, source: str, tokens: dict[str, str]) -> dict:
+    url = spec.get("url") if isinstance(spec.get("url"), str) else None
+    entry = {"name": name, "source": source, "url": safe_url(url) if url else None}
+    if url:
+        m = re.search(r"/p/([^/]+)/mcp", urlsplit(url).path)
+        if m:
+            entry["profile"] = m.group(1)
+    headers = spec.get("http_headers") or spec.get("headers") or {}
+    auth = None
+    if isinstance(headers, dict):
+        auth = next((v for k, v in headers.items() if k.lower() == "authorization"), None)
+    helper = spec.get("headersHelper")
+    if auth is not None:
+        entry["auth"] = token_scope(bearer(auth), tokens)
+    elif isinstance(helper, str):
+        m = re.search(r"\.config/([\w.-]+)/([\w.-]+)-token", helper)
+        entry["auth"] = f"{m.group(1)}:{m.group(2)} (headersHelper)" if m else "headersHelper (" + UNKNOWN + ")"
+    elif isinstance(spec.get("bearer_token_env_var"), str):
+        env = spec["bearer_token_env_var"]
+        entry["auth"] = f"env {env}: " + token_scope(os.environ.get(env), tokens)
+    elif spec.get("command"):
+        entry["auth"] = "stdio"
+    else:
+        entry["auth"] = UNSET
+    return entry
+
+
+def add_mcp(mcp: dict[str, dict], entry: dict) -> None:
+    prev = mcp.get(entry["name"])
+    if prev is not None:
+        entry["shadows"] = prev.get("shadows", []) + [f"{prev['auth']} [{prev['source']}]"]
+    mcp[entry["name"]] = entry
+
+
+# --- Codex config ------------------------------------------------------------
+
+
+def codex_layers(codex_home: Path, cwd: Path | None, profile: str | None) -> list[dict]:
+    """Config layers in increasing precedence: user < project (outer..inner) < profile."""
+    layers = []
+    user_path = codex_home / "config.toml"
+    user = load_toml(user_path)
+    layers.append({"kind": "user", "path": user_path, "data": user})
+    trust = (user or {}).get("projects", {}) if isinstance(user, dict) else {}
+    if cwd is not None:
+        # Codex reads .codex/config.toml from cwd up to the project root (.git marker).
+        dirs = [cwd]
+        for d in [cwd, *cwd.parents]:
+            if (d / ".git").exists():
+                dirs = [cwd, *[p for p in cwd.parents if d == p or d in p.parents]]
+                break
+        for d in reversed(dirs):
+            p = d / ".codex" / "config.toml"
+            if not p.is_file() or p.resolve() == user_path.resolve():
+                continue
+            level = (trust.get(str(d)) or {}).get("trust_level")
+            layers.append(
+                {
+                    "kind": "project",
+                    "path": p,
+                    "data": load_toml(p) if level == "trusted" else None,
+                    "trust": level or UNSET,
+                }
+            )
+    if profile:
+        p = codex_home / f"{profile}.config.toml"
+        layers.append({"kind": f"profile {profile}", "path": p, "data": load_toml(p)})
+    return layers
+
+
+def pick(layers: list[dict], key: str) -> tuple[str, str]:
+    value, source = None, None
+    for layer in layers:
+        data = layer.get("data")
+        if isinstance(data, dict) and key in data:
+            value, source = data[key], f"{layer['kind']}: {describe_path(layer['path'])}"
+    if value is None:
+        return f"{UNSET} (Codex 既定値は{UNKNOWN})", "-"
+    return str(value), source
+
+
+def codex_config(codex_home: Path, cwd: Path | None, profile: str | None, tokens) -> dict:
+    layers = codex_layers(codex_home, cwd, profile)
+    model, model_src = pick(layers, "model")
+    effort, effort_src = pick(layers, "model_reasoning_effort")
+    provider, _ = pick(layers, "model_provider")
+    mcp: dict[str, dict] = {}
+    for layer in layers:
+        data = layer.get("data")
+        if not isinstance(data, dict):
+            continue
+        for name, spec in (data.get("mcp_servers") or {}).items():
+            if isinstance(spec, dict):
+                src = f"{layer['kind']}: {tilde(layer['path'])}"
+                add_mcp(mcp, mcp_entry(name, spec, src, tokens))
+    trust = UNKNOWN
+    user = layers[0].get("data")
+    if cwd is not None and isinstance(user, dict):
+        projects = user.get("projects") or {}
+        match = max((p for p in projects if cwd == Path(p) or Path(p) in cwd.parents), key=len, default=None)
+        trust = f"{projects[match].get('trust_level')} ({tilde(match)})" if match else UNSET
+    return {
+        "model": model,
+        "model_source": model_src,
+        "effort": effort,
+        "effort_source": effort_src,
+        "provider": provider,
+        "trust": trust,
+        "layers": [
+            {
+                "kind": layer["kind"],
+                "path": describe_path(layer["path"]),
+                "loaded": isinstance(layer.get("data"), dict),
+                **({"trust": layer["trust"]} if "trust" in layer else {}),
+            }
+            for layer in layers
+        ],
+        "mcp": list(mcp.values()),
+    }
+
+
+def codex_applied(codex_home: Path, native_id: str | None) -> dict:
+    if not native_id:
+        return {"model": UNKNOWN, "effort": UNKNOWN, "source": "ネイティブセッション ID なし"}
+    files = sorted(glob.glob(str(codex_home / "sessions" / "**" / f"rollout-*{native_id}.jsonl"), recursive=True))
+    if not files:
+        return {"model": UNKNOWN, "effort": UNKNOWN, "source": f"rollout なし ({native_id})"}
+    last = None
+    with open(files[-1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"turn_context"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("type") == "turn_context" and isinstance(d.get("payload"), dict):
+                last = (d.get("timestamp"), d["payload"])
+    if last is None:
+        return {"model": UNKNOWN, "effort": UNKNOWN, "source": f"turn_context なし: {tilde(files[-1])}"}
+    ts, p = last
+    return {
+        "model": p.get("model") or UNKNOWN,
+        "effort": p.get("effort") or UNKNOWN,
+        "cwd": p.get("cwd"),
+        "source": f"rollout turn_context {ts or ''}: {tilde(files[-1])}".strip(),
+    }
+
+
+# --- Claude config -----------------------------------------------------------
+
+
+def claude_config(claude_home: Path, cwd: Path | None, tokens) -> dict:
+    settings_path = claude_home / "settings.json"
+    settings = load_json(settings_path) or {}
+    state_path = claude_home / ".claude.json"
+    state = load_json(state_path) or {}
+    model = settings.get("model")
+    effort = settings.get("effortLevel")
+    mcp: dict[str, dict] = {}
+    for path, data in ((settings_path, settings), (state_path, state)):
+        for name, spec in (data.get("mcpServers") or {}).items():
+            if isinstance(spec, dict):
+                add_mcp(mcp, mcp_entry(name, spec, f"user: {tilde(path)}", tokens))
+    if cwd is not None:
+        proj_path = cwd / ".mcp.json"
+        proj = load_json(proj_path) or {}
+        for name, spec in (proj.get("mcpServers") or {}).items():
+            if isinstance(spec, dict):
+                add_mcp(mcp, mcp_entry(name, spec, f"project: {tilde(proj_path)}", tokens))
+        local = ((state.get("projects") or {}).get(str(cwd)) or {}).get("mcpServers") or {}
+        for name, spec in local.items():
+            if isinstance(spec, dict):
+                add_mcp(mcp, mcp_entry(name, spec, f"local: {tilde(state_path)} projects[cwd]", tokens))
+    return {
+        "model": str(model) if model else UNSET,
+        "model_source": describe_path(settings_path) if model else "-",
+        "effort": str(effort) if effort else UNSET,
+        "effort_source": describe_path(settings_path) if effort else "-",
+        "mcp": list(mcp.values()),
+    }
+
+
+def claude_applied(claude_home: Path, native_id: str | None, thread_id: str) -> dict:
+    out = {"model": UNKNOWN, "effort": UNKNOWN, "source": "ネイティブセッション ID なし"}
+    if native_id:
+        files = glob.glob(str(claude_home / "projects" / "*" / f"{native_id}.jsonl"))
+        out["source"] = f"transcript なし ({native_id})"
+        if files:
+            model = None
+            with open(files[0], encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"model"' not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = d.get("message")
+                    if isinstance(msg, dict) and isinstance(msg.get("model"), str):
+                        model = msg["model"]
+            if model:
+                out["model"] = model
+                out["source"] = f"transcript: {tilde(files[0])}"
+    same_session = (
+        os.environ.get("T3CODE_THREAD_ID") == thread_id
+        and os.environ.get("CLAUDE_EFFORT")
+        and Path(os.environ.get("CLAUDE_CONFIG_DIR", "/nonexistent")).resolve() == claude_home.resolve()
+    )
+    if same_session:
+        out["effort"] = os.environ["CLAUDE_EFFORT"]
+        out["effort_source"] = "CLAUDE_EFFORT (呼び出し元セッション)"
+    return out
+
+
+# --- T3 thread ---------------------------------------------------------------
+
+
+def open_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def selection_values(sel: dict | None) -> tuple[str, str]:
+    if not isinstance(sel, dict):
+        return UNKNOWN, UNKNOWN
+    effort = UNSET
+    for opt in sel.get("options") or []:
+        if isinstance(opt, dict) and opt.get("id") in ("reasoningEffort", "effort", "thought_level"):
+            effort = str(opt.get("value"))
+    return str(sel.get("model") or UNKNOWN), effort
+
+
+def t3_thread(t3_dir: Path, thread_id: str) -> dict:
+    conn = open_db(t3_dir / "userdata" / "statev2.sqlite")
+    run = conn.execute(
+        "select ordinal, provider_instance_id, payload_json from orchestration_v2_projection_runs "
+        "where thread_id = ? order by ordinal desc limit 1",
+        (thread_id,),
+    ).fetchone()
+    if run is None:
+        raise SystemExit(f"thread not found in T3 state: {thread_id}")
+    payload = json.loads(run["payload_json"])
+    pthread = conn.execute(
+        "select payload_json from orchestration_v2_projection_provider_threads "
+        "where thread_id = ? order by last_run_ordinal desc limit 1",
+        (thread_id,),
+    ).fetchone()
+    native_id, session_id = None, None
+    if pthread is not None:
+        pt = json.loads(pthread["payload_json"])
+        native_id = (pt.get("nativeThreadRef") or {}).get("nativeId")
+        session_id = pt.get("providerSessionId")
+    cwd, cwd_source = None, UNKNOWN
+    if session_id:
+        row = conn.execute(
+            "select payload_json from orchestration_v2_projection_provider_sessions where provider_session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is not None:
+            c = json.loads(row["payload_json"]).get("cwd")
+            if isinstance(c, str):
+                cwd, cwd_source = Path(c), "T3 provider session"
+    model, effort = selection_values(payload.get("modelSelection"))
+    return {
+        "thread_id": thread_id,
+        "instance": run["provider_instance_id"],
+        "run": run["ordinal"],
+        "requested": {"model": model, "effort": effort, "source": f"statev2.sqlite run #{run['ordinal']}"},
+        "native_id": native_id,
+        "cwd": cwd,
+        "cwd_source": cwd_source,
+    }
+
+
+def t3_instance(t3_dir: Path, instance_id: str) -> tuple[str | None, Path | None]:
+    settings = load_json(t3_dir / "userdata" / "settings.json") or {}
+    inst = (settings.get("providerInstances") or {}).get(instance_id) or {}
+    home = (inst.get("config") or {}).get("homePath")
+    return inst.get("driver"), Path(home) if isinstance(home, str) else None
+
+
+# --- report ------------------------------------------------------------------
+
+
+def report_thread(thread_id: str, t3_dir: Path) -> dict:
+    info = t3_thread(t3_dir, thread_id)
+    driver, home = t3_instance(t3_dir, info["instance"])
+    tokens = known_tokens()
+    cwd = info["cwd"]
+    rep = {
+        "thread": thread_id,
+        "instance": info["instance"],
+        "driver": driver or UNKNOWN,
+        "home": tilde(home) if home else UNKNOWN,
+        "cwd": str(cwd) if cwd else UNKNOWN,
+        "cwd_source": info["cwd_source"],
+        "requested": info["requested"],
+    }
+    if driver == "codex":
+        h = home or HOME / ".codex"
+        rep["profile"] = f"{UNSET} (T3 は -p を渡さない)"
+        rep["config"] = codex_config(h, cwd, None, tokens)
+        rep["applied"] = codex_applied(h, info["native_id"])
+    elif driver == "claudeAgent" and home:
+        rep["profile"] = "-"
+        rep["config"] = claude_config(home, cwd, tokens)
+        rep["applied"] = claude_applied(home, info["native_id"], thread_id)
+    else:
+        rep["profile"] = UNKNOWN
+        rep["config"] = {"model": UNKNOWN, "effort": UNKNOWN, "model_source": "未対応のドライバー", "effort_source": "-", "mcp": []}
+        rep["applied"] = {"model": UNKNOWN, "effort": UNKNOWN, "source": "未対応のドライバー"}
+    rep["mcp_note"] = "T3 Code が注入する t3-code MCP は設定ファイルに現れない"
+    return rep
+
+
+def report_codex(codex_home: Path, cwd: Path, profile: str | None, session: str | None) -> dict:
+    return {
+        "home": tilde(codex_home),
+        "cwd": str(cwd),
+        "cwd_source": "--cwd",
+        "profile": profile or UNSET,
+        "config": codex_config(codex_home, cwd, profile, known_tokens()),
+        "applied": codex_applied(codex_home, session) if session else {"model": UNKNOWN, "effort": UNKNOWN, "source": "--session 未指定"},
+    }
+
+
+def render(rep: dict) -> str:
+    lines = []
+    if "thread" in rep:
+        lines.append(f"thread    {rep['thread']}")
+        lines.append(f"instance  {rep['instance']} (driver {rep['driver']})")
+    lines.append(f"home      {rep['home']}")
+    lines.append(f"cwd       {rep['cwd']}  [{rep['cwd_source']}]")
+    lines.append(f"profile   {rep['profile']}")
+    cfg = rep["config"]
+    if "trust" in cfg:
+        lines.append(f"trust     {cfg['trust']}")
+    lines.append("")
+    rows = [("layer", "model", "effort", "source")]
+    if cfg["model_source"] == cfg["effort_source"]:
+        cfg_src = cfg["model_source"]
+    else:
+        cfg_src = f"model: {cfg['model_source']} / effort: {cfg['effort_source']}"
+    rows.append(("config", cfg["model"], cfg["effort"], cfg_src))
+    if "requested" in rep:
+        r = rep["requested"]
+        rows.append(("requested", r["model"], r["effort"], r["source"]))
+    a = rep["applied"]
+    src = a["source"] + (f" / effort: {a['effort_source']}" if a.get("effort_source") else "")
+    rows.append(("applied", a["model"], a["effort"], src))
+    w = [max(len(str(r[i])) for r in rows) for i in range(3)]
+    for r in rows:
+        lines.append(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]}")
+    if a.get("cwd") and a["cwd"] != rep["cwd"]:
+        lines.append(f"(applied cwd: {a['cwd']})")
+    if cfg.get("layers"):
+        lines.append("")
+        lines.append("config layers (低 → 高):")
+        for layer in cfg["layers"]:
+            extra = f" trust={layer['trust']}" if "trust" in layer else ""
+            state = "loaded" if layer["loaded"] else "not loaded"
+            lines.append(f"  {layer['kind']:<10} {state:<10}{extra}  {layer['path']}")
+    lines.append("")
+    lines.append("MCP:")
+    if not cfg["mcp"]:
+        lines.append(f"  {UNKNOWN}")
+    for m in cfg["mcp"]:
+        prof = f" profile={m['profile']}" if m.get("profile") else ""
+        lines.append(f"  {m['name']:<14} auth={m['auth']}{prof}  {m['url'] or ''}  [{m['source']}]")
+        for shadow in m.get("shadows", []):
+            lines.append(f"  {'':<14} (上書き: auth={shadow})")
+    if rep.get("mcp_note"):
+        lines.append(f"  ({rep['mcp_note']})")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="agent-effective", description=__doc__.splitlines()[0])
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument("--t3-dir", default=str(HOME / ".t3"))
+    sub = parser.add_subparsers(dest="command")
+    th = sub.add_parser("thread", help="a T3 Code thread (default: $T3CODE_THREAD_ID)")
+    th.add_argument("thread_id", nargs="?")
+    cx = sub.add_parser("codex", help="Codex CLI config for a CODEX_HOME / cwd / profile")
+    cx.add_argument("--home", default=os.environ.get("CODEX_HOME", str(HOME / ".codex")))
+    cx.add_argument("--cwd", default=os.getcwd())
+    cx.add_argument("-p", "--profile")
+    cx.add_argument("--session", help="Codex native session id to read the applied turn_context")
+    args = parser.parse_args(argv)
+
+    if args.command == "codex":
+        rep = report_codex(Path(args.home).expanduser(), Path(args.cwd).expanduser().absolute(), args.profile, args.session)
+    else:
+        thread_id = getattr(args, "thread_id", None) or os.environ.get("T3CODE_THREAD_ID")
+        if not thread_id:
+            parser.error("thread id required (or run inside a T3 Code session)")
+        rep = report_thread(thread_id, Path(args.t3_dir).expanduser())
+    print(json.dumps(rep, ensure_ascii=False, indent=2, default=str) if args.json else render(rep))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
