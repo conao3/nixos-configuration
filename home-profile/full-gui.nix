@@ -6,6 +6,7 @@
   ../home-manager/features/mpv.nix
   ../home-manager/features/onepassword.nix
   ../home-manager/features/overhear.nix
+  ../home-manager/features/sellaite-chrome-desktop.nix
   ../home-manager/features/t3code.nix
   ../home-manager/features/tigervnc.nix
   ../home-manager/features/voice-type.nix
