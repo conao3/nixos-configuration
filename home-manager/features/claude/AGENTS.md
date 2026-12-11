@@ -9,7 +9,7 @@
   - `public/`: 汎用ルール、言語とツールの手順、公開 OSS 知見 (`public/MEMORY.md` 等)。
   - `clients/<client>/`: 組織とクライアント単位の隔離領域 (`clients/sancode/products/<product>/`、`clients/sancode/corp/` 等)。
   - `personal/`: 個人タスク (`TODO*.md`、`ROUTINE*.md`)、日記、生活、アカウント、未分類。
-  - `inbox/<scope>/`: `memory_propose` で起票する提案キュー。
+  - `inbox/<scope>/`: 提案の承認時に保存先を指定しなかった文書。未処理の提案は Web Console の提案一覧で確認する。
 
 ## 毎セッション開始時
 
