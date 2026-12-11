@@ -184,6 +184,16 @@ class AgentEffectiveTest(unittest.TestCase):
         self.assertFalse(any("outside" in json.dumps(l) or l["path"].startswith("~/.codex") for l in rep["config"]["layers"]))
         self.assertEqual(rep["applied"]["effort"], "未確認")
 
+    def test_trusted_subdirectory_overrides_profile(self):
+        fx = Fixture(self.root)
+        subdir = fx.cwd / "sub"
+        (subdir / ".codex").mkdir(parents=True)
+        (subdir / ".codex/config.toml").write_text('model = "project"')
+        (fx.codex_home / "probe.config.toml").write_text('model = "profile"')
+        rep = json.loads(self.run_tool(fx, "--json", "codex", "--home", str(fx.codex_home), "--cwd", str(subdir), "-p", "probe"))
+        self.assertEqual(rep["config"]["model"], "project")
+        self.assertIn("project:", rep["config"]["model_source"])
+
     def test_untrusted_project_layer_not_loaded(self):
         fx = Fixture(self.root)
         cfg = (fx.codex_home / "config.toml").read_text().replace('trust_level = "trusted"', 'trust_level = "untrusted"')

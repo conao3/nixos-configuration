@@ -99,8 +99,8 @@ with the file or record that set each value:
 
 - `config`: the provider's config files (Codex `config.toml` user, trusted
   project `.codex/config.toml` up to the git root, and `-p` profile layers;
-  Claude `settings.json`). The Codex precedence user < project < profile is
-  assumed, not read from Codex.
+  Claude `settings.json`). Codex 0.177.1 loads user settings, the selected profile, then trusted
+  project settings from the repository root toward the working directory.
 - `requested`: the model and effort T3 Code sent for the thread's latest run.
 - `applied`: what the provider recorded for the turn (Codex rollout
   `turn_context`; Claude transcript model, and effort only for the calling
