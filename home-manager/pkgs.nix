@@ -9,6 +9,9 @@
   # https://search.nixos.org/packages?channel=24.11
   home.packages =
     let
+      agent-effective = pkgs.writeShellScriptBin "agent-effective" ''
+        exec ${pkgs.python3}/bin/python3 ${../pkgs/agent-effective.py} "$@"
+      '';
       [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
       [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
@@ -96,6 +99,7 @@
       # https://search.nixos.org/packages
       commonPackages = with pkgs; [
         # keep-sorted start
+        agent-effective
         [REDACTED-REPO]
         [REDACTED-REPO]
         babashka
