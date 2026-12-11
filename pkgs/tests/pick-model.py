@@ -491,7 +491,8 @@ class PickModelTest(unittest.TestCase):
         self.assertIn('"model": "gpt-6.2-sol"', rendered)
         self.assertIn('"providerInstanceId": "claude_conao3"', rendered)
         self.assertIn('"model": "claude-opus-5-5"', rendered)
-        self.assertIn("personal/notes/model-selection.md", rendered)
+        self.assertIn("model-routes.toml", rendered)
+        self.assertNotIn("personal/notes/model-selection.md", rendered)
         self.assertIn("t3_thread_configure", rendered)
 
 
