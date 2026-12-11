@@ -1881,11 +1881,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796905001,
-        "narHash": "sha256-fF5zWOVUuk572aBGpbDxiQAoY26nG00o43H3ERB7XVs=",
+        "lastModified": 1797010452,
+        "narHash": "sha256-pIn+tAOW3KECYxYa0xVFQvDWR/mZQGlQ8hoWBmaUgog=",
         "owner": "conao3",
         "repo": "rust-outbound-manifest",
-        "rev": "3649eca97eeb78f53c271112536eee74f77c1301",
+        "rev": "906065ecb9f934d91c7e4ec3fc0356ad5c982041",
         "type": "github"
       },
       "original": {
