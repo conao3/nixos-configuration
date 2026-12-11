@@ -86,85 +86,94 @@ let
     import tomllib
     from pathlib import Path
 
-    uid = os.getuid()
-    socket_path = f"/run/user/{uid}/sellaite-chrome/wayland-0"
-    cfg_dir = Path.home() / ".config" / "chrome-devtools"
-    cfg_path = cfg_dir / "config.toml"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
 
-    if not cfg_path.exists():
-        content = f'[[profiles]]\nname = "conao3"\nwayland_display = "{socket_path}"\n'
-    else:
-        raw = cfg_path.read_text(encoding="utf-8")
-        data = tomllib.loads(raw)
-        profiles = data.get("profiles", [])
-        if any(p.get("name") == "conao3" and p.get("wayland_display") == socket_path for p in profiles):
-            raise SystemExit(0)
+    def main() -> None:
+        uid = os.getuid()
+        socket_path = f"/run/user/{uid}/sellaite-chrome/wayland-0"
+        cfg_dir = Path.home() / ".config" / "chrome-devtools"
+        cfg_path = cfg_dir / "config.toml"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
 
-        lines = raw.splitlines(keepends=True)
-        out = []
-        in_profile = False
-        is_target = False
-        found_target = False
-        wrote_key = False
-        header_re = re.compile(r"^\s*\[")
-        profile_re = re.compile(r"^\s*\[\[profiles\]\]\s*(?:#.*)?$")
-        name_re = re.compile(r'^\s*name\s*=\s*"conao3"\s*(?:#.*)?$')
-        wd_re = re.compile(r"^\s*wayland_display\s*=")
+        if not cfg_path.exists():
+            content = f'[[profiles]]\nname = "conao3"\nwayland_display = "{socket_path}"\n'
+        else:
+            raw = cfg_path.read_text(encoding="utf-8")
+            data = tomllib.loads(raw)
+            profiles = data.get("profiles", [])
+            if any(p.get("name") == "conao3" and p.get("wayland_display") == socket_path for p in profiles):
+                return
 
-        def flush_missing_key():
-            nonlocal wrote_key
-            if is_target and not wrote_key:
-                trailing_blank = []
-                while out and out[-1].strip() == "":
-                    trailing_blank.append(out.pop())
+            lines = raw.splitlines(keepends=True)
+            out = []
+            in_profile = False
+            is_target = False
+            found_target = False
+            wrote_key = False
+            header_re = re.compile(r"^\s*\[")
+            profile_re = re.compile(r"^\s*\[\[profiles\]\]\s*(?:#.*)?$")
+            name_re = re.compile(r'^\s*name\s*=\s*"conao3"\s*(?:#.*)?$')
+            wd_re = re.compile(r"^\s*wayland_display\s*=")
+
+            def flush_missing_key() -> None:
+                nonlocal wrote_key
+                if is_target and not wrote_key:
+                    trailing_blank = []
+                    while out and out[-1].strip() == "":
+                        trailing_blank.append(out.pop())
+                    if out and not out[-1].endswith("\n"):
+                        out[-1] += "\n"
+                    out.append(f'wayland_display = "{socket_path}"\n')
+                    out.extend(reversed(trailing_blank))
+                    wrote_key = True
+
+            for line in lines:
+                if profile_re.match(line):
+                    flush_missing_key()
+                    in_profile = True
+                    is_target = False
+                    wrote_key = False
+                    out.append(line)
+                    continue
+                if header_re.match(line):
+                    flush_missing_key()
+                    in_profile = False
+                    is_target = False
+                    out.append(line)
+                    continue
+                if in_profile and name_re.match(line):
+                    is_target = True
+                    found_target = True
+                    out.append(line)
+                    continue
+                if is_target and wd_re.match(line):
+                    out.append(f'wayland_display = "{socket_path}"\n')
+                    wrote_key = True
+                    continue
+                out.append(line)
+
+            flush_missing_key()
+            if not found_target:
                 if out and not out[-1].endswith("\n"):
                     out[-1] += "\n"
-                out.append(f'wayland_display = "{socket_path}"\n')
-                out.extend(reversed(trailing_blank))
-                wrote_key = True
+                if out and out[-1].strip():
+                    out.append("\n")
+                out.append(f'[[profiles]]\nname = "conao3"\nwayland_display = "{socket_path}"\n')
 
-        for line in lines:
-            if profile_re.match(line):
-                flush_missing_key()
-                in_profile = True
-                is_target = False
-                wrote_key = False
-                out.append(line)
-                continue
-            if header_re.match(line):
-                flush_missing_key()
-                in_profile = False
-                is_target = False
-                out.append(line)
-                continue
-            if in_profile and name_re.match(line):
-                is_target = True
-                found_target = True
-                out.append(line)
-                continue
-            if is_target and wd_re.match(line):
-                out.append(f'wayland_display = "{socket_path}"\n')
-                wrote_key = True
-                continue
-            out.append(line)
+            content = "".join(out)
 
-        flush_missing_key()
-        if not found_target:
-            if out and not out[-1].endswith("\n"):
-                out[-1] += "\n"
-            if out and out[-1].strip():
-                out.append("\n")
-            out.append(f'[[profiles]]\nname = "conao3"\nwayland_display = "{socket_path}"\n')
+        parsed = tomllib.loads(content)
+        assert any(
+            p.get("name") == "conao3" and p.get("wayland_display") == socket_path
+            for p in parsed.get("profiles", [])
+        )
 
-        content = "".join(out)
+        tmp_path = cfg_path.with_suffix(".toml.tmp")
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, cfg_path)
 
-    parsed = tomllib.loads(content)
-    assert any(p.get("name") == "conao3" and p.get("wayland_display") == socket_path for p in parsed.get("profiles", []))
 
-    tmp_path = cfg_path.with_suffix(".toml.tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    os.replace(tmp_path, cfg_path)
+    if __name__ == "__main__":
+        main()
   '';
 in
 {
