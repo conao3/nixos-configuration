@@ -9,6 +9,7 @@ let
   agy = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
   t3AntigravityKey = builtins.hashString "sha256" "antigravity_agent001";
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  prBodyLintHook = import ./pr-body-lint/hook.nix { inherit pkgs; };
   noAskQuestionHook = pkgs.writeShellScript "agy-no-ask-question-hook" ''
     printf '%s\n' '{"decision":"deny","reason":"Do not use ask_question. Present options, recommendation, and reasoning in plain text."}'
   '';
@@ -32,6 +33,18 @@ let
           {
             type = "command";
             command = "${noAskQuestionHook}";
+            timeout = 10;
+          }
+        ];
+      }
+    ];
+    pr-body-lint.PreToolUse = [
+      {
+        matcher = "^(write_file|edit_file)$";
+        hooks = [
+          {
+            type = "command";
+            command = "${prBodyLintHook} agy";
             timeout = 10;
           }
         ];
