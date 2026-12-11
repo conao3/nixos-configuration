@@ -99,13 +99,15 @@ with the file or record that set each value:
 
 - `config`: the provider's config files (Codex `config.toml` user, trusted
   project `.codex/config.toml` up to the git root, and `-p` profile layers;
-  Claude `settings.json`).
+  Claude `settings.json`). The Codex precedence user < project < profile is
+  assumed, not read from Codex.
 - `requested`: the model and effort T3 Code sent for the thread's latest run.
 - `applied`: what the provider recorded for the turn (Codex rollout
   `turn_context`; Claude transcript model, and effort only for the calling
   session via `CLAUDE_EFFORT`).
 
-It also prints the cwd, Codex project trust, and each MCP server with the file
+It also prints the cwd (from the provider's turn record, else the thread's
+worktree, else a non-shared provider session), Codex project trust, and each MCP server with the file
 that defines it, the ContextForge profile, and the token scope (`full` /
 `general`, matched against `~/.config/{contextforge,sanmemory}/*-token`).
 Values it cannot read are shown as `未確認`. It never prints tokens, headers,
@@ -114,7 +116,8 @@ or environment values.
 ```sh
 agent-effective                       # current T3 Code thread ($T3CODE_THREAD_ID)
 agent-effective thread <thread-id>    # another thread on this host
-agent-effective codex --home ~/.agents/.codex.agent001 --cwd ~/agent-hub -p fugu
+agent-effective codex --home ~/.agents/.codex.agent001 --cwd ~/agent-hub -p fugu \
+  --session <codex-session-id>        # --session fills the applied row
 agent-effective --json thread <thread-id>
 ```
 

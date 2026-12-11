@@ -28,12 +28,14 @@ NATIVE = "01aa-native"
 
 
 class Fixture:
-    def __init__(self, root: pathlib.Path, driver: str = "codex", rollout: bool = True):
+    def __init__(self, root: pathlib.Path, driver: str = "codex", rollout: bool = True, worktree=None, shared: bool = False):
         self.root = root
+        self.session_id = "provider-session:x:shared" if shared else "ps1"
         self.home = root / "home"
         self.t3 = self.home / ".t3"
         self.cwd = self.home / "agent-hub"
         (self.cwd / ".git").mkdir(parents=True)
+        self.session_cwd = self.home / "elsewhere" if shared else self.cwd
         for service, scope, value in (
             ("sanmemory", "full", SECRET),
             ("sanmemory", "general", GENERAL),
@@ -71,7 +73,7 @@ class Fixture:
         (self.claude_home / "projects" / "-agent-hub").mkdir(parents=True)
         (self.claude_home / "settings.json").write_text(json.dumps({"model": "opus"}))
         (self.claude_home / "projects" / "-agent-hub" / f"{NATIVE}.jsonl").write_text(
-            json.dumps({"type": "assistant", "message": {"model": "claude-x"}}) + "\n"
+            json.dumps({"type": "assistant", "cwd": str(self.cwd), "message": {"model": "claude-x"}}) + "\n"
         )
 
         userdata = self.t3 / "userdata"
@@ -94,6 +96,7 @@ class Fixture:
         option = "reasoningEffort" if driver == "codex" else "effort"
         conn = sqlite3.connect(userdata / "statev2.sqlite")
         conn.executescript(
+            "create table orchestration_v2_projection_threads (thread_id text, payload_json text);"
             "create table orchestration_v2_projection_runs (thread_id text, ordinal int, provider_instance_id text, payload_json text);"
             "create table orchestration_v2_projection_provider_threads (thread_id text, last_run_ordinal int, payload_json text);"
             "create table orchestration_v2_projection_provider_sessions (provider_session_id text, payload_json text);"
@@ -105,11 +108,15 @@ class Fixture:
             )
         conn.execute(
             "insert into orchestration_v2_projection_provider_threads values (?, ?, ?)",
-            (THREAD, 2, json.dumps({"providerSessionId": "ps1", "nativeThreadRef": {"nativeId": NATIVE}})),
+            (THREAD, 2, json.dumps({"providerSessionId": self.session_id, "nativeThreadRef": {"nativeId": NATIVE}})),
         )
         conn.execute(
             "insert into orchestration_v2_projection_provider_sessions values (?, ?)",
-            ("ps1", json.dumps({"cwd": str(self.cwd)})),
+            (self.session_id, json.dumps({"cwd": str(self.session_cwd)})),
+        )
+        conn.execute(
+            "insert into orchestration_v2_projection_threads values (?, ?)",
+            (THREAD, json.dumps({"worktreePath": worktree})),
         )
         conn.commit()
         conn.close()
@@ -184,6 +191,28 @@ class AgentEffectiveTest(unittest.TestCase):
         rep = json.loads(self.run_tool(fx, "--json", "codex", "--home", str(fx.codex_home), "--cwd", str(fx.cwd)))
         mcp = {m["name"]: m for m in rep["config"]["mcp"]}
         self.assertEqual(mcp["sanmemory"]["auth"], "sanmemory:general")
+
+    def test_cwd_prefers_applied_over_shared_session(self):
+        fx = Fixture(self.root, shared=True)
+        rep = json.loads(self.run_tool(fx, "--json", "thread", THREAD))
+        self.assertEqual(rep["cwd"], str(fx.cwd))
+        self.assertEqual(rep["cwd_source"], "applied (provider record)")
+
+    def test_shared_session_cwd_not_used_without_applied(self):
+        fx = Fixture(self.root, rollout=False, shared=True)
+        rep = json.loads(self.run_tool(fx, "--json", "thread", THREAD))
+        self.assertEqual(rep["cwd"], "未確認")
+        self.assertEqual(rep["config"]["trust"], "未確認")
+
+    def test_worktree_path_used_without_applied(self):
+        wt = self.root / "wt"
+        fx = Fixture(self.root, rollout=False, worktree=str(wt), shared=True)
+        rep = json.loads(self.run_tool(fx, "--json", "thread", THREAD))
+        self.assertEqual((rep["cwd"], rep["cwd_source"]), (str(wt), "T3 thread worktreePath"))
+
+    def test_unknown_effort_option_is_unknown(self):
+        self.assertTrue(ae.selection_values({"model": "m", "options": [{"id": "speed", "value": "x"}]})[1].startswith("未確認"))
+        self.assertEqual(ae.selection_values({"model": "m", "options": []})[1], "未設定")
 
     def test_no_secret_in_output(self):
         for driver in ("codex", "claudeAgent"):

@@ -292,12 +292,14 @@ def claude_applied(claude_home: Path, native_id: str | None, thread_id: str) -> 
             model = None
             with open(files[0], encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    if '"model"' not in line:
+                    if '"model"' not in line and '"cwd"' not in line:
                         continue
                     try:
                         d = json.loads(line)
                     except ValueError:
                         continue
+                    if isinstance(d.get("cwd"), str):
+                        out["cwd"] = d["cwd"]
                     msg = d.get("message")
                     if isinstance(msg, dict) and isinstance(msg.get("model"), str):
                         model = msg["model"]
@@ -327,9 +329,10 @@ def open_db(path: Path) -> sqlite3.Connection:
 def selection_values(sel: dict | None) -> tuple[str, str]:
     if not isinstance(sel, dict):
         return UNKNOWN, UNKNOWN
-    effort = UNSET
-    for opt in sel.get("options") or []:
-        if isinstance(opt, dict) and opt.get("id") in ("reasoningEffort", "effort", "thought_level"):
+    options = [o for o in sel.get("options") or [] if isinstance(o, dict)]
+    effort = f"{UNKNOWN} (options: {','.join(str(o.get('id')) for o in options)})" if options else UNSET
+    for opt in options:
+        if opt.get("id") in ("reasoningEffort", "effort", "thought_level"):
             effort = str(opt.get("value"))
     return str(sel.get("model") or UNKNOWN), effort
 
@@ -355,7 +358,13 @@ def t3_thread(t3_dir: Path, thread_id: str) -> dict:
         native_id = (pt.get("nativeThreadRef") or {}).get("nativeId")
         session_id = pt.get("providerSessionId")
     cwd, cwd_source = None, UNKNOWN
-    if session_id:
+    trow = conn.execute(
+        "select payload_json from orchestration_v2_projection_threads where thread_id = ?", (thread_id,)
+    ).fetchone()
+    worktree = json.loads(trow["payload_json"]).get("worktreePath") if trow is not None else None
+    if isinstance(worktree, str):
+        cwd, cwd_source = Path(worktree), "T3 thread worktreePath"
+    elif session_id and not session_id.endswith(":shared"):
         row = conn.execute(
             "select payload_json from orchestration_v2_projection_provider_sessions where provider_session_id = ?",
             (session_id,),
@@ -400,15 +409,21 @@ def report_thread(thread_id: str, t3_dir: Path) -> dict:
         "cwd_source": info["cwd_source"],
         "requested": info["requested"],
     }
+    def use_applied_cwd(applied: dict) -> Path | None:
+        if isinstance(applied.get("cwd"), str):
+            rep["cwd"], rep["cwd_source"] = applied["cwd"], "applied (provider record)"
+            return Path(applied["cwd"])
+        return cwd
+
     if driver == "codex":
         h = home or HOME / ".codex"
         rep["profile"] = f"{UNSET} (T3 は -p を渡さない)"
-        rep["config"] = codex_config(h, cwd, None, tokens)
         rep["applied"] = codex_applied(h, info["native_id"])
+        rep["config"] = codex_config(h, use_applied_cwd(rep["applied"]), None, tokens)
     elif driver == "claudeAgent" and home:
         rep["profile"] = "-"
-        rep["config"] = claude_config(home, cwd, tokens)
         rep["applied"] = claude_applied(home, info["native_id"], thread_id)
+        rep["config"] = claude_config(home, use_applied_cwd(rep["applied"]), tokens)
     else:
         rep["profile"] = UNKNOWN
         rep["config"] = {"model": UNKNOWN, "effort": UNKNOWN, "model_source": "未対応のドライバー", "effort_source": "-", "mcp": []}
@@ -455,11 +470,9 @@ def render(rep: dict) -> str:
     w = [max(len(str(r[i])) for r in rows) for i in range(3)]
     for r in rows:
         lines.append(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]}")
-    if a.get("cwd") and a["cwd"] != rep["cwd"]:
-        lines.append(f"(applied cwd: {a['cwd']})")
     if cfg.get("layers"):
         lines.append("")
-        lines.append("config layers (低 → 高):")
+        lines.append("config layers (低 → 高、user < project < profile は推定順):")
         for layer in cfg["layers"]:
             extra = f" trust={layer['trust']}" if "trust" in layer else ""
             state = "loaded" if layer["loaded"] else "not loaded"
