@@ -9,10 +9,10 @@ if stdenvNoCC.hostPlatform.system != "x86_64-linux" then
 else
   stdenvNoCC.mkDerivation {
     pname = "codex-release";
-    version = "0.167.2";
+    version = "0.177.1";
     src = fetchurl {
-      url = "https://github.com/openai/codex/releases/download/rust-v0.167.2/codex-package-x86_64-unknown-linux-musl.tar.gz";
-      sha256 = "3d77be1748d35a4bb0e7f8752cde3b11890c63338e8c599f01eafa4a59e17b3d";
+      url = "https://github.com/openai/codex/releases/download/rust-v0.177.1/codex-package-x86_64-unknown-linux-musl.tar.gz";
+      sha256 = "adddda54e486a41e38b700771d4bb0da1a1d51cc77a2b57dbd0ebfb08f06abf3";
     };
     sourceRoot = ".";
     dontConfigure = true;
@@ -26,7 +26,7 @@ else
     '';
     doInstallCheck = true;
     installCheckPhase = ''
-      "$out/bin/codex" --version | grep -F '0.167.2'
+      "$out/bin/codex" --version | grep -F '0.177.1'
     '';
     meta = {
       description = "Codex CLI from the official prebuilt release";
