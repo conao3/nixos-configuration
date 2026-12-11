@@ -1982,7 +1982,8 @@
         "sellaite": "sellaite",
         "sops-nix": "sops-nix",
         "t3code-gpui": "t3code-gpui",
-        "treefmt-nix": "treefmt-nix_8"
+        "treefmt-nix": "treefmt-nix_8",
+        "xwire": "xwire"
       }
     },
     "rust-fetch-usage-limit": {
@@ -2524,6 +2525,32 @@
         "owner": "numtide",
         "repo": "treefmt-nix",
         "type": "github"
+      }
+    },
+    "xwire": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796946890,
+        "narHash": "sha256-aKhY6G9fc5ztyiPMC4Omye101RDJpYCS/5gpMgLbg5o=",
+        "ref": "refs/heads/master",
+        "rev": "35342924242b3628d4f20137572c815394eb5ada",
+        "revCount": 31,
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/rust-xwire.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/rust-xwire.git"
       }
     }
   },
