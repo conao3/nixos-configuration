@@ -2,6 +2,17 @@
 # 説明は sanmemory の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。
 
 [[route]]
+id = "fable-codex"
+class = "fable"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "astra"
+status = "limited"
+until = "2026-12-10T08:03:00Z"
+note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
+
+[[route]]
 id = "fable-claude"
 class = "fable"
 provider = "claude_conao3"
@@ -23,17 +34,6 @@ until = ""
 note = ""
 
 [[route]]
-id = "fable-codex"
-class = "fable"
-provider = "codex_agent001"
-bb_provider = "codex"
-launch = "delegate"
-series = "astra"
-status = "limited"
-until = "2026-12-10T08:03:00Z"
-note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
-
-[[route]]
 id = "fable-opencode-models"
 class = "fable"
 provider = "opencode_agent001"
@@ -42,6 +42,17 @@ series = "astra"
 status = "no-balance"
 until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "opus-codex"
+class = "opus"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "limited"
+until = "2026-12-10T08:03:00Z"
+note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
 
 [[route]]
 id = "opus-claude"
@@ -65,17 +76,6 @@ until = ""
 note = ""
 
 [[route]]
-id = "opus-codex"
-class = "opus"
-provider = "codex_agent001"
-bb_provider = "codex"
-launch = "delegate"
-series = "sol"
-status = "limited"
-until = "2026-12-10T08:03:00Z"
-note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
-
-[[route]]
 id = "opus-opencode-models"
 class = "opus"
 provider = "opencode_agent001"
@@ -84,6 +84,17 @@ series = "sol"
 status = "no-balance"
 until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "sonnet-codex"
+class = "sonnet"
+provider = "codex_agent001"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "limited"
+until = "2026-12-10T08:03:00Z"
+note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
 
 [[route]]
 id = "sonnet-claude"
@@ -105,17 +116,6 @@ model = "gemini-4-hydrogen"
 status = "available"
 until = ""
 note = ""
-
-[[route]]
-id = "sonnet-codex"
-class = "sonnet"
-provider = "codex_agent001"
-bb_provider = "codex"
-launch = "delegate"
-series = "sol"
-status = "limited"
-until = "2026-12-10T08:03:00Z"
-note = "codex_agent001 利用上限 (Dec 10, 2026 5:03 PM JST)"
 
 [[route]]
 id = "sonnet-opencode-models"
