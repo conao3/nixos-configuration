@@ -22,6 +22,8 @@ else
 	-pkill -f '^xfce4-appfinder( |$$)'
 	# sxhkd (voice-type の F9 などのホットキー) は設定ファイルを USR1 で再読み込みする。動いていなければ何もしない
 	-pkill -USR1 -x sxhkd
+	# T3 Code のパッチは稼働中のデスクトップアプリとサーバーを再起動するまで効かない。古いビルドが動いていれば警告する
+	-bash scripts/check-stale-t3code.sh
 	@cat $(HOME)/.claude/settings-warnings.log 2>/dev/null || true
 endif
 
