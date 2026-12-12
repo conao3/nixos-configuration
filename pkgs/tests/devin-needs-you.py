@@ -14,7 +14,7 @@ SPEC.loader.exec_module(MOD)
 class DevinNeedsYouWatchTest(unittest.TestCase):
     def test_bot_history_reads_all_cwire_pages(self):
         def run(cmd, **kwargs):
-            self.assertEqual(cmd, ["cwire", "devin", "list-messages", "--bot-id", "bot-1", "--all"])
+            self.assertEqual(cmd, ["cwire", "devinbot", "list-messages", "--bot-id", "bot-1", "--all"])
             self.assertTrue(kwargs["check"])
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
                 "SessionId": "s", "Messages": [{"EventId": "e", "CreatedAt": 123, "Source": "devin", "Message": "ok"}]
@@ -22,6 +22,17 @@ class DevinNeedsYouWatchTest(unittest.TestCase):
 
         self.assertEqual(MOD.bot_history("bot-1", run),
                          ("s", [{"event_id": "e", "created_at": 123, "source": "devin", "message": "ok"}]))
+
+    def test_prompts_include_devinbot_commands(self):
+        watch = {"id": "task-1", "bot": "bot-1", "after": "e1"}
+        messages = [{"message": "[task-1 done]"}, {"message": "x" * 4000}]
+        watch_prompt = MOD.watch_prompt(watch, "done", messages)
+        self.assertIn("`cwire devinbot list-messages --bot-id bot-1 --after e1`", watch_prompt)
+        self.assertIn("`cwire devinbot list-messages --bot-id bot-1 --all`", watch_prompt)
+        self.assertIn(
+            f"`cwire devinbot list-messages --bot-id {MOD.BOT} --limit 20`",
+            MOD.prompt([("INBOX-46", "Approve PR", "PR is ready")]),
+        )
 
     def test_inbox_link_matches_inbox_and_inbx_prefixes(self):
         text = "Approve [PR 183](inbox:INBOX-46) and [PR 184](inbox:INBX-47) and [PR 185](inbox:INBX-48)"
