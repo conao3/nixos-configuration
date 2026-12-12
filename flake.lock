@@ -155,11 +155,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797106104,
-        "narHash": "sha256-ZzaAGYBPATF1EczQslEtRGbjjFzFM9RHJwsHIrmy3lc=",
+        "lastModified": 1797106981,
+        "narHash": "sha256-0mgBkIKBEM9mzGMCxKePC3MlZDuEJqTxfcUVLukBCsI=",
         "ref": "refs/heads/master",
-        "rev": "71e6054549eac3890906330b33f25144da2db123",
-        "revCount": 6,
+        "rev": "77f1b05abd3bb69f0d61d387be835fb53b666c25",
+        "revCount": 7,
         "type": "git",
         "url": "ssh://git@github.com/conao3/agent-tools.git"
       },
@@ -562,6 +562,32 @@
         "owner": "ipetkov",
         "repo": "crane",
         "type": "github"
+      }
+    },
+    "cwire": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797107215,
+        "narHash": "sha256-MOqYy0LP1pl8noFz0wGZNrppmO+RXQiR3vmxF0uEXL4=",
+        "ref": "refs/heads/master",
+        "rev": "6521d563ad31cc26346bbfac10dac2f2a7b9e94b",
+        "revCount": 2,
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/clojure-cwire.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/conao3/clojure-cwire.git"
       }
     },
     "devo": {
@@ -1494,32 +1520,6 @@
         "type": "github"
       }
     },
-    "musewire": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796622826,
-        "narHash": "sha256-AHTqFcXDxDK9dk5zBqSa2o5UHhby4s5upSn3b+grKaA=",
-        "ref": "refs/heads/master",
-        "rev": "806e754304669c99148cc7d4591c6fa6fcd0c5e1",
-        "revCount": 8,
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-musewire.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-musewire.git"
-      }
-    },
     "nix-agents": {
       "inputs": {
         "flake-parts": [
@@ -2287,6 +2287,7 @@
         "cljember": "cljember",
         "codex-desktop-linux": "codex-desktop-linux",
         "cosense-cli": "cosense-cli",
+        "cwire": "cwire",
         "devo": "devo",
         "document-packet": "document-packet",
         "emacs-overlay": "emacs-overlay",
@@ -2297,7 +2298,6 @@
         "idea-routine": "idea-routine",
         "keg": "keg",
         "llm-agents": "llm-agents",
-        "musewire": "musewire",
         "nix-agents": "nix-agents",
         "nix-claude-code": "nix-claude-code",
         "nix-darwin": "nix-darwin",
@@ -2314,8 +2314,7 @@
         "sellaite": "sellaite",
         "sops-nix": "sops-nix",
         "t3code-gpui": "t3code-gpui",
-        "treefmt-nix": "treefmt-nix_9",
-        "xwire": "xwire"
+        "treefmt-nix": "treefmt-nix_9"
       }
     },
     "rust-fetch-usage-limit": {
@@ -2930,32 +2929,6 @@
         "owner": "numtide",
         "repo": "treefmt-nix",
         "type": "github"
-      }
-    },
-    "xwire": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796946890,
-        "narHash": "sha256-aKhY6G9fc5ztyiPMC4Omye101RDJpYCS/5gpMgLbg5o=",
-        "ref": "refs/heads/master",
-        "rev": "35342924242b3628d4f20137572c815394eb5ada",
-        "revCount": 31,
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-xwire.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-xwire.git"
       }
     }
   },

@@ -126,14 +126,8 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
-    musewire = {
-      url = "git+ssh://git@github.com/conao3/rust-musewire.git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    xwire = {
-      url = "git+ssh://git@github.com/conao3/rust-xwire.git";
+    cwire = {
+      url = "git+ssh://git@github.com/conao3/clojure-cwire.git";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";

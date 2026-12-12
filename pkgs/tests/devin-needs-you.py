@@ -12,6 +12,17 @@ SPEC.loader.exec_module(MOD)
 
 
 class DevinNeedsYouWatchTest(unittest.TestCase):
+    def test_bot_history_reads_all_cwire_pages(self):
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd, ["cwire", "devin", "list-messages", "--bot-id", "bot-1", "--all"])
+            self.assertTrue(kwargs["check"])
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+                "SessionId": "s", "Messages": [{"EventId": "e", "CreatedAt": 123, "Source": "devin", "Message": "ok"}]
+            }))
+
+        self.assertEqual(MOD.bot_history("bot-1", run),
+                         ("s", [{"event_id": "e", "created_at": 123, "source": "devin", "message": "ok"}]))
+
     def test_inbox_link_matches_inbox_and_inbx_prefixes(self):
         text = "Approve [PR 183](inbox:INBOX-46) and [PR 184](inbox:INBX-47) and [PR 185](inbox:INBX-48)"
         found = [(m.group(2), m.group(1)) for m in MOD.LINK.finditer(text)]

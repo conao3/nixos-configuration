@@ -1,11 +1,9 @@
-import json, os, pathlib, re, subprocess, sys, tomllib, urllib.request
+import json, os, pathlib, re, subprocess, sys
 
-API = "https://api.devin.ai"
 BOT = "bot-41bc53d63ea8488486671ac5650ad6ea"
 BOT_URL_PREFIX = "https://app.devin.ai/org/naoya-yamashita/bots/"
 BOT_URL = BOT_URL_PREFIX + BOT.removeprefix("bot-")
 PROJECT = str(pathlib.Path.home() / "agent-hub")
-CREDENTIALS = pathlib.Path.home() / ".local/share/devin/credentials.toml"
 STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) / "devin-needs-you"
 STATE = STATE_DIR / "seen.json"
 WATCHES = STATE_DIR / "watches.json"
@@ -13,20 +11,14 @@ LINK = re.compile(r"\[([^\]]{1,200})\]\(inbox:([A-Z][A-Z0-9_-]*-\d+)\)")
 WATCH_STATUS_WORDS = r"done|blocked|completed|failed|完了|止まった"
 
 
-def call(token, path):
-    request = urllib.request.Request(API + path, headers={"Authorization": f"Bearer {token}", "User-Agent": "devin-needs-you/1"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
-
-
-def messages(token, org, session_id):
-    items, cursor = [], None
-    while True:
-        page = call(token, f"/v3/organizations/{org}/sessions/{session_id}/messages?first=200" + (f"&after={cursor}" if cursor else ""))
-        items += page["items"]
-        cursor = page.get("end_cursor")
-        if not page.get("has_next_page") or not cursor:
-            return items
+def bot_history(bot, runner=subprocess.run):
+    result = runner(["cwire", "devin", "list-messages", "--bot-id", bot, "--all"],
+                    check=True, capture_output=True, text=True)
+    data = json.loads(result.stdout)
+    items = [{"event_id": m["EventId"], "created_at": m.get("CreatedAt"),
+              "source": m["Source"], "message": m.get("Message") or ""}
+             for m in data["Messages"]]
+    return data["SessionId"], items
 
 
 def atomic_write_json(path, data):
@@ -86,7 +78,7 @@ def watch_prompt(watch, status, matched_messages):
             continue
         piece = f"- ({msg.get('event_id', '')})\n{body}"
         if total + len(piece) > 4000 and chunks:
-            chunks.append("... (truncated; run `devin-bot list-messages` to inspect full output)")
+            chunks.append("... (truncated; run `cwire devin list-messages` to inspect full output)")
             break
         chunks.append(piece)
         total += len(piece)
@@ -100,7 +92,7 @@ def watch_prompt(watch, status, matched_messages):
 
 Bot の会話: {bot_url(bot)}
 
-1. `devin-bot list-messages --bot {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
+1. `cwire devin list-messages --bot-id {bot}{after_flag}` で報告前後の発言と添付内容を確認する。
 2. 対象リポジトリの PR、CI、commit、本番反映を一次確認し、必要な検証や監査を実施してユーザーへ報告する。
 """
 
@@ -141,17 +133,14 @@ def prompt(cards):
 Bot の会話: {BOT_URL}
 
 1. `sanmemory` MCP で `personal/playbook/devin-bot-delegate.md` と `personal/unclassified/projects/20261119-poke-devin-bots/bot-structure.md`「承認カード (Needs you)」を読む。
-2. `devin-bot list-messages --bot {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
+2. `cwire devin list-messages --bot-id {BOT} --limit 20` でカード前後の会話を読み、何を求めているかを確かめる。
 3. master のルールでカードが要らない操作なら、master にそう伝えて片付けさせる。エージェントが代わりにできる操作 (GitHub や Devin の設定など、ユーザーが許可済みの範囲) は実施し、master に伝えてカードを閉じさせる。
 4. ユーザーの判断や操作が要るもの (外部への公開・送信、お金がかかるもの、許可の無い権限の付与) だけを、選択肢と推奨を添えてユーザーに確認する。
 """
 
 
 def main():
-    token = tomllib.loads(CREDENTIALS.read_text())["windsurf_api_key"]
-    org = call(token, "/v3/self")["org_id"]
-    session_id = call(token, f"/v3/organizations/{org}/sessions/{BOT}")["session_id"]
-    default_items = messages(token, org, session_id)
+    session_id, default_items = bot_history(BOT)
     found = {}
     for message in default_items:
         if message.get("source") != "devin":
@@ -176,8 +165,7 @@ def main():
 
         def fetch_bot(bot):
             if bot not in cache:
-                sid = call(token, f"/v3/organizations/{org}/sessions/{bot}")["session_id"]
-                cache[bot] = (sid, messages(token, org, sid))
+                cache[bot] = bot_history(bot)
             return cache[bot]
 
         remaining, delivered = process_watches(watches, fetch_bot)
