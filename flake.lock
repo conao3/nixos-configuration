@@ -436,6 +436,22 @@
         "type": "github"
       }
     },
+    "cljgen": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797108754,
+        "narHash": "sha256-Hnsj5UHK2lXocqjTwmbFKu6Y33n5/X0NX4mrWP1RVqw=",
+        "owner": "conao3",
+        "repo": "clojure-cljgen",
+        "rev": "43ca674670e6a51275c39f6b598edf7a37556186",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conao3",
+        "repo": "clojure-cljgen",
+        "type": "github"
+      }
+    },
     "codex-desktop-linux": {
       "inputs": {
         "flake-utils": "flake-utils_4",
@@ -2285,6 +2301,7 @@
         "chrome-devtools": "chrome-devtools",
         "claude-desktop": "claude-desktop",
         "cljember": "cljember",
+        "cljgen": "cljgen",
         "codex-desktop-linux": "codex-desktop-linux",
         "cosense-cli": "cosense-cli",
         "cwire": "cwire",

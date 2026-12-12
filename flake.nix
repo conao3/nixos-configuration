@@ -84,6 +84,10 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    cljgen = {
+      url = "github:conao3/clojure-cljgen";
+      flake = false;
+    };
     document-packet = {
       url = "github:conao3/rust-document-packet";
       inputs.nixpkgs.follows = "nixpkgs";

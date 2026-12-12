@@ -1,8 +1,12 @@
-{ ... }:
+{ inputs, ... }:
 {
   home.file = {
     ".config" = {
       source = ./.config;
+      recursive = true;
+    };
+    ".config/cljgen/templates/project/clojure" = {
+      source = inputs.cljgen + "/sample/templates/project/clojure";
       recursive = true;
     };
     ".config/nrepl/nrepl.edn".source = ./nrepl.edn;
