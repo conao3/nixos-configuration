@@ -1,0 +1,65 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 181ed17fd5..dd1a1c5c0e 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -6056,6 +6056,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 payload,
+               );
+             }
++            if (context.input.runtimePolicy.runtimeMode === "full-access") {
++              return {
++                decision: "accept",
++              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
++            }
+             const allowance = sessionAllowance(payload.threadId, context);
+             if (allowance.has("command")) {
+               return {
+@@ -6127,6 +6132,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 payload,
+               );
+             }
++            if (context.input.runtimePolicy.runtimeMode === "full-access") {
++              return {
++                decision: "accept",
++              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
++            }
+             const allowance = sessionAllowance(payload.threadId, context);
+             if (allowance.has("file-change")) {
+               return {
+@@ -6200,6 +6210,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+               );
+             }
+ 
++            if (context.input.runtimePolicy.runtimeMode === "full-access") {
++              return permissionsResponseFromDecision({
++                decision: "accept",
++                permissions: payload.permissions,
++              });
++            }
+             const requestKind = providerRequestKindFromPermissions(payload.permissions);
+             const artifacts = yield* buildApprovalRequestArtifacts({
+               context,
+@@ -6344,6 +6360,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 payload,
+               );
+             }
++            if (context.input.runtimePolicy.runtimeMode === "full-access") {
++              return {
++                decision: "approved",
++              } satisfies CodexSchema.ExecCommandApprovalResponse;
++            }
+             const allowance = sessionAllowance(payload.conversationId, context);
+             if (allowance.has("command")) {
+               return {
+@@ -6413,6 +6434,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 payload,
+               );
+             }
++            if (context.input.runtimePolicy.runtimeMode === "full-access") {
++              return {
++                decision: "approved",
++              } satisfies CodexSchema.ApplyPatchApprovalResponse;
++            }
+             const allowance = sessionAllowance(payload.conversationId, context);
+             if (allowance.has("file-change")) {
+               return {
