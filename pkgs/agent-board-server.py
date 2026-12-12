@@ -497,7 +497,7 @@ def to_muse(task, state):
         "パパは board のタスクへの返信で答えるので、board には書き込まないで。"
     )
     target = thread_file.read_text().strip() if thread_file.exists() else "new"
-    sent = run("musewire", "chat", "send-message", "--thread-id", target, "--text", text)
+    sent = run("cwire", "muse", "send-message", "--thread-id", target, "--text", text)
     if target == "new":
         thread_file.write_text(json.loads(sent)["ThreadId"])
 

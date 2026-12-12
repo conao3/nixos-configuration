@@ -34,6 +34,7 @@
       comma = pkgs.callPackage ../pkgs/comma.nix {
         inherit (inputs.nix-index-database.packages.${system}) comma-with-db;
       };
+      cwire = inputs.cwire.packages.${system}.default;
       devin-cli = pkgs.callPackage ../pkgs/yolo-flag.nix { } {
         package = pkgs.callPackage ../pkgs/devin-cli.nix { };
         flags = [
@@ -55,7 +56,6 @@
       '';
       lightpanda = pkgs.callPackage ../pkgs/lightpanda.nix { };
       mo = pkgs.callPackage ../pkgs/mo.nix { };
-      musewire = inputs.musewire.packages.${system}.default;
       outbound-manifest = inputs.outbound-manifest.packages.${system}.default;
       portless = pkgs.callPackage ../pkgs/portless.nix { };
       rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix { };
@@ -63,7 +63,6 @@
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       texassolver = pkgs.callPackage ../pkgs/texassolver.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
-      xwire = inputs.xwire.packages.${system}.default;
       devo = pkgs.rustPlatform.buildRustPackage {
         pname = "devo";
         version = "0.1.0";
@@ -116,6 +115,7 @@
         comma
         coreutils
         cosense-cli
+        cwire
         dev
         dev-stop
         devenv
@@ -141,7 +141,6 @@
         libgccjit
         mo
         modal
-        musewire
         neil
         ngrok
         nkf
@@ -166,7 +165,6 @@
         unixtools.watch
         unzip
         wrangler
-        xwire
         zip
         zlib
         # keep-sorted end
