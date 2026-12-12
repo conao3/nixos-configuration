@@ -4,8 +4,52 @@
 }:
 let
   portlessPackage = pkgs.callPackage ../pkgs/portless.nix { };
+
+  # arrove の開発環境 (k3s) の traefik の web NodePort。Service を作り直して番号が変わったら合わせる:
+  # kubectl -n traefik get svc traefik -o jsonpath='{.spec.ports[?(@.name=="web")].nodePort}'
+  arroveTraefikWebPort = 30868;
+
+  localhostListen = [
+    {
+      addr = "127.0.0.1";
+      port = 80;
+    }
+    {
+      addr = "[::1]";
+      port = 80;
+    }
+  ];
 in
 {
+  # 80 番は portless ではなく nginx が受ける。arrove はリポジトリの手順どおり http のまま traefik へ渡し
+  # (https にすると React Router の CSRF 検査や OIDC の http の redirect_uri と合わない)、
+  # それ以外のホストは portless の https へリダイレクトする。
+  services.nginx = {
+    enable = true;
+    virtualHosts."localhost-https-redirect" = {
+      default = true;
+      serverName = "_";
+      listen = localhostListen;
+      locations."/".return = "302 https://$host$request_uri";
+    };
+    virtualHosts."arrove.localhost" = {
+      serverAliases = [ "*.arrove.localhost" ];
+      listen = localhostListen;
+      locations."/" = {
+        proxyPass = "http://127.0.0.1:${toString arroveTraefikWebPort}";
+        proxyWebsockets = true;
+        extraConfig = ''
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_buffering off;
+          proxy_read_timeout 1h;
+          client_max_body_size 0;
+        '';
+      };
+    };
+  };
+
   sops.secrets.portless-ca-key = {
     owner = "root";
     group = "root";
@@ -36,6 +80,12 @@ in
       ExecStart = "${portlessPackage}/bin/portless proxy start --foreground --port 443 --https --skip-trust";
       Restart = "always";
       RestartSec = 3;
+      # portless は https で 443 番に立てると 80 番にもリダイレクトを立てる。80 番は nginx に任せるため bind を拒否する
+      # (portless は 80 番の bind に失敗してもリダイレクトだけを諦めて動き続ける)。
+      SocketBindDeny = [
+        "ipv4:tcp:80"
+        "ipv6:tcp:80"
+      ];
     };
   };
 }
