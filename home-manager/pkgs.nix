@@ -30,6 +30,7 @@
       };
       chrome-devtools = inputs.chrome-devtools.packages.${system}.default;
       cli-proxy-api-management-center = pkgs.callPackage ../pkgs/cli-proxy-api-management-center.nix { };
+      cljember = inputs.cljember.packages.${system}.default;
       comma = pkgs.callPackage ../pkgs/comma.nix {
         inherit (inputs.nix-index-database.packages.${system}) comma-with-db;
       };
@@ -110,6 +111,7 @@
         chrome-devtools
         cli-proxy-api-management-center
         clj-kondo
+        cljember
         clojure-mcp-light
         comma
         coreutils
