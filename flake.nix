@@ -78,6 +78,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    cljember = {
+      url = "github:conao3/rust-cljember";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     document-packet = {
       url = "github:conao3/rust-document-packet";
       inputs.nixpkgs.follows = "nixpkgs";

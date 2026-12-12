@@ -27,6 +27,7 @@
 - **外部送信と破壊的操作の承認:** メール、チャット、SNS、フォーム、PR 作成やコメント、設定変更、削除、決済はユーザー確認済みの対象と文面でのみ実行する。本業在籍と並行する所属と活動は公開の場に出さない。
 - **ログイン済みブラウザ操作:** 個人ログイン済みサイトの閲覧・操作には T3 Code の `preview_*` を使わず、`PATH` 上の `chrome-devtools` CLI (`--profile conao3`) を使う (手順は `personal/notes/chrome-devtools.md`)。
 - **コミットと push:** `~/ghq/github.com/conao3/` と `~/ghq/github.com/sancode-org/` 配下に限り、`user.email = conao3@gmail.com` で検証済みの論理単位ごとに能動 commit (英語メッセージ、直前に `git diff --cached` 目視) と push を行う。他者リポジトリは明示指示後のみ commit と push を行う。
+- **Clojure:** 全プロジェクトで探索は `cljember code slice --symbols ns/fn --output text`、`deps.edn` の JVM 評価・反復テストは `cljember repl eval-code --code '…'` と `cljember test run-changed --output text` を使う。必要に応じ `nix develop` を使う。単体スクリプトは `cljember agent hook-post-edit` で構文を確認する。テスト 0 件は個別に確認し、最終検証と性能測定は既存の手順を維持する。
 - **効率的な読み書きと文脈隔離:** 既知シンボルや複数箇所は `git grep -n` / `rg -n` と 1 回の `sed -n` でまとめて読み (初期探索・6 ファイル程度・画像/PDF は並列 `read_file`)、反復的な編集 (1 ファイル 3 箇所以上または 3 ファイル以上) は `assert s.count(old) == 1` 付きの単一 `python3` スクリプトで一括置換する。20 ファイル以上の実装は論理単位でサブエージェントへ委任する (`public/notes/efficient-code-editing.md`)。
 - **応答と記述:** ユーザー本人の日本語発言への返答には冒頭に自然な B1 英語訳と変更点 2〜3 個を添える (子タスクでは省略可)。文書と報告には経緯や変更ストーリーを書かず現在有効な仕様と事実だけを記す。判断を仰ぐときは質問ツールを使わず地の文で選択肢、採択案、理由を示す。参照先 URL はクリック可能なリンクで書き、インラインコードで囲まない。
 
