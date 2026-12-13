@@ -9,9 +9,36 @@
 let
   sellaite = inputs.sellaite.packages.${system}.default;
   publicOrigin = "https://conao-nixos-${host}.tail6dd115.ts.net:8731";
+  cleanupRetiredSellaiteChromeSocket = pkgs.writeScript "cleanup-retired-sellaite-chrome-socket" ''
+    #!${pkgs.python3}/bin/python3
+    import os
+    import re
+    from pathlib import Path
+
+    cfg_path = Path.home() / ".config" / "chrome-devtools" / "config.toml"
+    if not cfg_path.exists():
+        raise SystemExit(0)
+
+    retired = f"/run/user/{os.getuid()}/sellaite-chrome/wayland-0"
+    line_re = re.compile(rf'^\s*wayland_display\s*=\s*"{re.escape(retired)}"\s*(?:#.*)?\r?\n?$')
+    lines = cfg_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if not line_re.match(line)]
+    if len(kept) == len(lines):
+        raise SystemExit(0)
+
+    tmp_path = cfg_path.with_suffix(".toml.tmp")
+    tmp_path.write_text("".join(kept), encoding="utf-8")
+    os.replace(tmp_path, cfg_path)
+  '';
 in
 {
   home.packages = [ sellaite ];
+
+  home.activation.cleanupRetiredSellaiteChromeSocket = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${cleanupRetiredSellaiteChromeSocket}
+    ''
+  );
 
   # sellaite (conao3/rust-sellaite) のダッシュボード。127.0.0.1:8730 で待ち、tailnet へは `tailscale serve --bg --https=8731 http://127.0.0.1:8730` を
   # 各ホストで一度実行して出す (tailscaled が設定を保持する)。`Tailscale-User-Login` が --allowed-logins に無い要求は 403 になる

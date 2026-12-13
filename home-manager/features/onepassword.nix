@@ -146,7 +146,6 @@ in
       })
       [
         "conao3"
-        "conao3-screen"
         "agent001"
         "agent002"
         "agent003"
