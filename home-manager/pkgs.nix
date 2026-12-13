@@ -50,7 +50,6 @@
         extraPolicies.Certificates.Install = [ "${../secrets/portless-ca.crt}" ];
       };
       ghq-sync = pkgs.callPackage ../pkgs/ghq-sync.nix { };
-      idea-routine = inputs.idea-routine.packages.${system}.default;
       latest-model = pkgs.writeShellScriptBin "latest-model" ''
         exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/latest-model.py" "$@"
       '';
@@ -134,7 +133,6 @@
         git-wt
         gogcli
         groff
-        idea-routine
         imagemagick
         inetutils
         latest-model

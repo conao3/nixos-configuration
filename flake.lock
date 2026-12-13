@@ -155,11 +155,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797114789,
-        "narHash": "sha256-j4pxqehPL/s/HLueq8lNiLXahgpgph6NnMDK4V6lWt0=",
+        "lastModified": 1797124804,
+        "narHash": "sha256-PdTai4HGGo3BEsuqDMETJGKp/AB21dcQYFqk9e+wQhk=",
         "ref": "refs/heads/master",
-        "rev": "8ea39a2930758a73367b578882fab097ecbf838a",
-        "revCount": 10,
+        "rev": "b676fc1a264f4bb9543a30843b1fe1206f8d6f86",
+        "revCount": 11,
         "type": "git",
         "url": "ssh://git@github.com/conao3/agent-tools.git"
       },
@@ -1233,32 +1233,6 @@
         "type": "github"
       }
     },
-    "idea-routine": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796905003,
-        "narHash": "sha256-9ZHwet6iMWkFItrqTHzH49YbGx4HEX6VGZ8tPp3/quk=",
-        "ref": "refs/heads/main",
-        "rev": "002dc5584364fdf1d86649a932a3906a63e3f327",
-        "revCount": 19,
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-idea-routine.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-idea-routine.git"
-      }
-    },
     "jail-nix": {
       "locked": {
         "lastModified": 1776230864,
@@ -2312,7 +2286,6 @@
         "gh-lookout": "gh-lookout",
         "gitm": "gitm",
         "home-manager": "home-manager",
-        "idea-routine": "idea-routine",
         "keg": "keg",
         "llm-agents": "llm-agents",
         "nix-agents": "nix-agents",
