@@ -130,12 +130,6 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
-    t3code-gpui = {
-      url = "git+ssh://git@github.com/conao3/rust-t3code-gpui.git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
     [REDACTED-APP] = {
       url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
       inputs.nixpkgs.follows = "nixpkgs";
