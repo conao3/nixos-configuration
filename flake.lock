@@ -2303,7 +2303,6 @@
         "sanmemory": "sanmemory",
         "sellaite": "sellaite",
         "sops-nix": "sops-nix",
-        "t3code-gpui": "t3code-gpui",
         "treefmt-nix": "treefmt-nix_9"
       }
     },
@@ -2729,32 +2728,6 @@
         "owner": "nix-systems",
         "repo": "default",
         "type": "github"
-      }
-    },
-    "t3code-gpui": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796624982,
-        "narHash": "sha256-RaCWK2HyGCa2cork7xag7LrgVlx22gpkJioQle2N/vA=",
-        "ref": "refs/heads/master",
-        "rev": "19d276d9a07ed42e7eebbe56bcf2161a52549902",
-        "revCount": 276,
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-t3code-gpui.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "ssh://git@github.com/conao3/rust-t3code-gpui.git"
       }
     },
     "treefmt-nix": {

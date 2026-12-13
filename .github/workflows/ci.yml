@@ -38,7 +38,7 @@ jobs:
           printf '{ }\n' > /tmp/nix-flakes-ci/nix-flakes-registry.nix
           mkdir -p /tmp/nix-flakes-ci/nixos
           printf '{ }\n' > /tmp/nix-flakes-ci/nixos/substituters.nix
-          for name in agent-friction agent-tools cwire t3code-gpui sanmemory; do
+          for name in agent-friction agent-tools cwire sanmemory; do
             mkdir -p "/tmp/nix-flakes-ci/$name"
             cat > "/tmp/nix-flakes-ci/$name/flake.nix" <<'STUB'
           {
@@ -59,7 +59,6 @@ jobs:
             --override-input agent-friction path:/tmp/nix-flakes-ci/agent-friction
             --override-input agent-tools path:/tmp/nix-flakes-ci/agent-tools
             --override-input cwire path:/tmp/nix-flakes-ci/cwire
-            --override-input t3code-gpui path:/tmp/nix-flakes-ci/t3code-gpui
             --override-input sanmemory path:/tmp/nix-flakes-ci/sanmemory
           )
           nix fmt "${overrides[@]}" -- --fail-on-change .
