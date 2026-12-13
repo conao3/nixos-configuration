@@ -439,11 +439,11 @@
     "cljgen": {
       "flake": false,
       "locked": {
-        "lastModified": 1797108754,
-        "narHash": "sha256-Hnsj5UHK2lXocqjTwmbFKu6Y33n5/X0NX4mrWP1RVqw=",
+        "lastModified": 1797132579,
+        "narHash": "sha256-FYeQVy3bOV9gjmyXt5CcB8KCfcpXzCLpJHkKJm4Kquw=",
         "owner": "conao3",
         "repo": "clojure-cljgen",
-        "rev": "43ca674670e6a51275c39f6b598edf7a37556186",
+        "rev": "d8d925851822f1e59746f288420e353c3faf39b7",
         "type": "github"
       },
       "original": {

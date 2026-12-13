@@ -9,6 +9,10 @@
       source = inputs.cljgen + "/sample/templates/project/clojure";
       recursive = true;
     };
+    ".config/cljgen/templates/project/elisp" = {
+      source = inputs.cljgen + "/sample/templates/project/elisp";
+      recursive = true;
+    };
     ".config/nrepl/nrepl.edn".source = ./nrepl.edn;
     ".config/fcitx5/config".text = ''
       [Hotkey]
