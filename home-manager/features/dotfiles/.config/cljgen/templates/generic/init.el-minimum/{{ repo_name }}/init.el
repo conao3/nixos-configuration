@@ -7,7 +7,7 @@
 
 ;;; Commentary:
 
-;; emacs --init-directory=~/.debug.emacs.d/{{repo-name}}
+;; emacs --init-directory=~/.debug.emacs.d/{{ repo_name }}
 
 ;;; Code:
 
