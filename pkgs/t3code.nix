@@ -75,6 +75,7 @@ let
             ./t3code-toggle-system-prompt.patch
             ./t3code-mcp-tool-policy.patch
             ./t3code-antigravity-hooks.patch
+            ./t3code-search-sort-order.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
