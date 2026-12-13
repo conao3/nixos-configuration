@@ -88,6 +88,9 @@
         RATE_LIMIT_LOCKOUT_THRESHOLD = "50";
         RATE_LIMIT_LOCKOUT_DURATION_MINUTES = "1";
         TOOL_TIMEOUT = "120";
+        # A failed health check only marks a gateway offline (its tools then refuse calls) and a
+        # passing one marks it back online; it cannot be turned off (0 checks without pause).
+        HEALTH_CHECK_INTERVAL = "86400";
       };
       environmentFiles = [
         config.sops.templates."contextforge-env".path
