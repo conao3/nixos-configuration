@@ -1,0 +1,1219 @@
+diff --git a/apps/server/src/orchestration-v2/ThreadSearch.test.ts b/apps/server/src/orchestration-v2/ThreadSearch.test.ts
+index 3992245330..8cf2dcbc22 100644
+--- a/apps/server/src/orchestration-v2/ThreadSearch.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadSearch.test.ts
+@@ -623,6 +623,51 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
+     }),
+   );
+ 
++  it.effect("sorted by recent, sends the newest matches first with each thread's newest hit", () =>
++    Effect.gen(function* () {
++      const projections = yield* ProjectionStore.ProjectionStoreV2;
++      const search = yield* ThreadSearch.ThreadSearch;
++      const project = ProjectId.make("project:recent-sort");
++      yield* createProject(project);
++      const about = ThreadId.make("thread:recent-about");
++      const mention = ThreadId.make("thread:recent-mention");
++      yield* Effect.forEach(
++        [
++          thread(about, project),
++          ...Array.from({ length: 12 }, (_, index) =>
++            message(about, `recent-about-${index}`, "assistant", `plover step ${index}`, {
++              minute: 2,
++            }),
++          ),
++          message(about, "recent-about-late", "assistant", "ploverish aside", { minute: 4 }),
++          thread(mention, project),
++          message(mention, "recent-mention", "user", "also check plover", { minute: 5 }),
++        ],
++        projections.apply,
++        { discard: true },
++      );
++      const relevance = yield* search.search({ query: "plover" });
++      assert.deepEqual(
++        relevance.matches.map((match) => match.threadId),
++        [about, mention],
++      );
++      const recent = yield* search.search({ query: "plover", sortOrder: "recent" });
++      assert.deepEqual(
++        recent.matches.map((match) => [match.threadId, match.messageId, match.hits]),
++        [
++          [mention, MessageId.make("recent-mention"), 1],
++          [about, MessageId.make("recent-about-late"), 12],
++        ],
++      );
++      // The limit keeps the newest thread, not the best one.
++      const newest = yield* search.search({ query: "plover", sortOrder: "recent", limit: 1 });
++      assert.deepEqual(
++        newest.matches.map((match) => match.threadId),
++        [mention],
++      );
++    }),
++  );
++
+   it.effect("counts a thread's hits at its best match only", () =>
+     Effect.gen(function* () {
+       const projections = yield* ProjectionStore.ProjectionStoreV2;
+@@ -1192,6 +1237,50 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
+     }),
+   );
+ 
++  it.effect("keeps the newest title matches when sorted by recent", () =>
++    Effect.gen(function* () {
++      const projections = yield* ProjectionStore.ProjectionStoreV2;
++      const search = yield* ThreadSearch.ThreadSearch;
++      const project = ProjectId.make("project:heron");
++      yield* createProject(project);
++      const exact = Array.from({ length: 15 }, (_, index) =>
++        ThreadId.make(`thread:heron-exact-${index}`),
++      );
++      const newer = Array.from({ length: 3 }, (_, index) =>
++        ThreadId.make(`thread:heron-newer-${index}`),
++      );
++      yield* Effect.forEach(
++        [
++          ...exact.flatMap((id, index) => [
++            thread(id, project, { title: "Heron", settledAt: at(10) }),
++            message(id, `${id}-user`, "user", "note", { minute: 1 + index }),
++          ]),
++          ...newer.flatMap((id, index) => [
++            thread(id, project, { title: "Feathers of a heronry", settledAt: at(10) }),
++            message(id, `${id}-user`, "user", "note", { minute: 20 + index }),
++          ]),
++        ],
++        projections.apply,
++        { discard: true },
++      );
++      const before = DateTime.formatIso(at(30));
++      const best = yield* search.searchOlderSettled({
++        query: "heron",
++        before,
++        messageThreadIds: [],
++      });
++      assert.lengthOf(best, 15);
++      assert.sameMembers([...best], exact);
++      const recent = yield* search.searchOlderSettled({
++        query: "heron",
++        before,
++        messageThreadIds: [],
++        sortOrder: "recent",
++      });
++      assert.deepEqual(recent, [...newer.toReversed(), ...exact.toReversed().slice(0, 12)]);
++    }),
++  );
++
+   it.effect("matches the branch and linked pull requests, like the palette", () =>
+     Effect.gen(function* () {
+       const projections = yield* ProjectionStore.ProjectionStoreV2;
+diff --git a/apps/server/src/orchestration-v2/ThreadSearch.ts b/apps/server/src/orchestration-v2/ThreadSearch.ts
+index 3ad48b26f1..d2f2d83e93 100644
+--- a/apps/server/src/orchestration-v2/ThreadSearch.ts
++++ b/apps/server/src/orchestration-v2/ThreadSearch.ts
+@@ -13,6 +13,7 @@ import {
+   type OrchestrationV2ThreadShellSnapshot,
+   ProjectId,
+   ThreadId,
++  type ThreadSearchSortOrder,
+ } from "@t3tools/contracts";
+ import * as DateTime from "effect/DateTime";
+ import * as Context from "effect/Context";
+@@ -327,6 +328,24 @@ const TitleCandidateRow = Schema.Struct({
+   latestUserMessageAt: Schema.NullOr(IsoDateTime),
+ });
+ 
++/** A client message search; `sortOrder` comes only from the client request, not agent tools. */
++export type MessageSearchInput = OrchestrationSearchThreadsInput & {
++  readonly sortOrder?: ThreadSearchSortOrder | undefined;
++};
++
++/** Newest first; equal times keep the given (relevance) order. */
++function newestFirst<A>(items: ReadonlyArray<A>, timeOf: (item: A) => number): A[] {
++  return items
++    .map((item, index) => ({ item, index, time: timeOf(item) }))
++    .sort((left, right) => right.time - left.time || left.index - right.index)
++    .map(({ item }) => item);
++}
++
++const timeOrOldest = (iso: string | null | undefined) => {
++  const time = iso == null ? Number.NaN : Date.parse(iso);
++  return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
++};
++
+ export interface ThreadSearchHit {
+   readonly threadId: ThreadId;
+   readonly projectId: ProjectId;
+@@ -341,7 +360,7 @@ export class ThreadSearch extends Context.Service<
+   {
+     /** Message text matches, for clients that rank their own thread list. */
+     readonly search: (
+-      input: OrchestrationSearchThreadsInput,
++      input: MessageSearchInput,
+     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
+     /**
+      * Title, branch, pull request, and project matches ranked as the command
+@@ -362,6 +381,8 @@ export class ThreadSearch extends Context.Service<
+       /** The caller's name for this environment, which its palette also matches. */
+       readonly environmentLabel?: string | undefined;
+       readonly messageThreadIds: ReadonlyArray<ThreadId>;
++      /** "recent" keeps the newest title matches instead of the best ones. */
++      readonly sortOrder?: ThreadSearchSortOrder | undefined;
+     }) => Effect.Effect<ReadonlyArray<ThreadId>, ThreadSearchError>;
+   }
+ >()("t3/orchestration-v2/ThreadSearch") {}
+@@ -500,7 +521,7 @@ export const make = Effect.gen(function* () {
+   // A project scope applies before ranking, so other projects' stronger hits
+   // cannot use up the limit.
+   const searchMessages = Effect.fn("ThreadSearch.search")(function* (
+-    input: OrchestrationSearchThreadsInput & {
++    input: MessageSearchInput & {
+       readonly projectId: ProjectId | null;
+       /** Threads the caller already lists, which must not use up the limit. */
+       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
+@@ -519,12 +540,17 @@ export const make = Effect.gen(function* () {
+       readonly quality: number;
+       readonly offset: number;
+     };
++    const recent = input.sortOrder === "recent";
+     const newer = (left: Hit, right: Hit) =>
+       (right.row.messageCreatedAt ?? "").localeCompare(left.row.messageCreatedAt ?? "");
+-    const compareHits = (left: Hit, right: Hit) =>
+-      right.quality - left.quality ||
+-      Number(left.row.source !== "user") - Number(right.row.source !== "user") ||
+-      newer(left, right);
++    const userFirst = (left: Hit, right: Hit) =>
++      Number(left.row.source !== "user") - Number(right.row.source !== "user");
++    // Sorted by recency, a thread shows its newest matching message.
++    const compareHits = recent
++      ? (left: Hit, right: Hit) =>
++          newer(left, right) || right.quality - left.quality || userFirst(left, right)
++      : (left: Hit, right: Hit) =>
++          right.quality - left.quality || userFirst(left, right) || newer(left, right);
+     const rows = yield* read(
+       Effect.gen(function* () {
+         const index = yield* sql`
+@@ -544,6 +570,7 @@ export const make = Effect.gen(function* () {
+     // Matching messages per thread at its best quality: a thread that keeps
+     // using the word ranks above a passing mention, and weaker hits ("Trust"
+     // for "rust") never add to a whole word's count.
++    const topQuality = new Map<ThreadId, number>();
+     const hitCounts = new Map<ThreadId, number>();
+     const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
+     const matchMessage = messageMatcher(input.query);
+@@ -553,9 +580,11 @@ export const make = Effect.gen(function* () {
+       if (match === null) continue;
+       const hit = { row, text, ...match };
+       const current = best.get(row.threadId);
+-      if (current === undefined || hit.quality > current.quality) {
++      const top = topQuality.get(row.threadId);
++      if (top === undefined || hit.quality > top) {
++        topQuality.set(row.threadId, hit.quality);
+         hitCounts.set(row.threadId, 1);
+-      } else if (hit.quality === current.quality) {
++      } else if (hit.quality === top) {
+         hitCounts.set(row.threadId, hitCount(row.threadId) + 1);
+       }
+       if (current === undefined || compareHits(hit, current) < 0) best.set(row.threadId, hit);
+@@ -586,8 +615,12 @@ export const make = Effect.gen(function* () {
+       now,
+       { picks: input.picks ?? true },
+     );
++    // Recency decides before the limit cuts, so the newest matches are the ones sent.
++    const ordered = recent
++      ? newestFirst(ranked, (hit) => timeOrOldest(hit.row.messageCreatedAt))
++      : ranked;
+     return {
+-      matches: ranked.slice(0, input.limit ?? 50).map(({ row, text, quality, offset }) => ({
++      matches: ordered.slice(0, input.limit ?? 50).map(({ row, text, quality, offset }) => ({
+         hits: hitCount(row.threadId),
+         threadId: row.threadId,
+         messageId: row.messageId,
+@@ -667,7 +700,7 @@ export const make = Effect.gen(function* () {
+ 
+   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(
+     "ThreadSearch.searchOlderSettled",
+-  )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds }) {
++  )(function* ({ query, before, projectIds, environmentLabel, messageThreadIds, sortOrder }) {
+     const normalizedQuery = foldSearchQuery(query);
+     const now = DateTime.toEpochMillis(yield* DateTime.now);
+     const candidates = yield* read(
+@@ -689,8 +722,15 @@ export const make = Effect.gen(function* () {
+       opens: Option.getOrNull(decodeThreadOpens(row.opens)),
+     });
+     // Picks on, as in the command palette: a thread picked for this query must make the cut.
+-    const titleIds = rankSearchItems(candidates, (row, options) =>
++    const rankedTitles = rankSearchItems(candidates, (row, options) =>
+       scoreThreadSearch(normalizedQuery, subjectOf(row), now, { ...options, picks: true }),
++    );
++    const titleIds = (
++      sortOrder === "recent"
++        ? newestFirst(rankedTitles, ({ item }) =>
++            timeOrOldest(item.latestUserMessageAt ?? item.createdAt),
++          )
++        : rankedTitles
+     )
+       .slice(0, OLDER_SETTLED_TITLE_ROWS)
+       .map(({ item }) => item.id);
+@@ -728,7 +768,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
+ )(function* <E1, E2, E3, E4, E5>(input: {
+   readonly request: OrchestrationV2SearchThreadsInput;
+   readonly search: (
+-    input: OrchestrationSearchThreadsInput,
++    input: MessageSearchInput,
+   ) => Effect.Effect<OrchestrationSearchThreadsResult, E1>;
+   readonly searchOlderSettled: (
+     input: Parameters<ThreadSearch["Service"]["searchOlderSettled"]>[0],
+@@ -751,6 +791,7 @@ export const searchThreadsWithOlderSettledRows = Effect.fn(
+     projectIds,
+     environmentLabel,
+     messageThreadIds: messages.matches.map((match) => match.threadId),
++    sortOrder: request.sortOrder,
+   });
+   const older = yield* loadOlderSettledThreadsPage({
+     sql: input.sql,
+diff --git a/apps/web/src/components/CommandPalette.logic.test.ts b/apps/web/src/components/CommandPalette.logic.test.ts
+index 8ba78e2639..2a92fe10d6 100644
+--- a/apps/web/src/components/CommandPalette.logic.test.ts
++++ b/apps/web/src/components/CommandPalette.logic.test.ts
+@@ -406,7 +406,11 @@ describe("buildThreadActionItems", () => {
+   it("runs the command for its whole name over a thread with that title, and lists the open thread last", () => {
+     const threads = [
+       makeThread({ id: ThreadId.make("thread-new"), title: "New thread" }),
+-      makeThread({ id: ThreadId.make("thread-open"), title: "New thread layout" }),
++      makeThread({
++        id: ThreadId.make("thread-open"),
++        title: "New thread layout",
++        updatedAt: "2027-01-01T00:00:00.000Z",
++      }),
+       makeThread({ id: ThreadId.make("thread-other"), title: "New thread button" }),
+     ];
+     const threadSearchItems = buildThreadActionItems({
+@@ -440,6 +444,16 @@ describe("buildThreadActionItems", () => {
+     });
+     expect(groups.map((group) => group.label)).toEqual(["Actions", "Threads"]);
+     expect(groups[1]?.items.at(-1)?.title).toBe("New thread layout");
++    // Newest or not, the open thread stays last when sorted by recent.
++    const recent = filterCommandPaletteGroups({
++      activeGroups: [],
++      query: "new thread",
++      isInSubmenu: false,
++      projectSearchItems: [],
++      threadSearchItems,
++      threadSortOrder: "recent",
++    });
++    expect(recent[0]?.items.at(-1)?.title).toBe("New thread layout");
+   });
+ 
+   it("lists a project above threads that only hold its name when the name is typed", () => {
+@@ -745,6 +759,20 @@ describe("buildThreadActionItems", () => {
+       "thread:environment-local:branch-word-start",
+       "thread:environment-local:mid-word",
+     ]);
++    // Sorted by recent, the same matches list newest first.
++    const recent = filterCommandPaletteGroups({
++      activeGroups: [],
++      query: "auth",
++      isInSubmenu: false,
++      projectSearchItems: [],
++      threadSearchItems: items,
++      threadSortOrder: "recent",
++    });
++    expect(recent[0]?.items.map((item) => item.value)).toEqual([
++      "thread:environment-local:mid-word",
++      "thread:environment-local:word-start",
++      "thread:environment-local:branch-word-start",
++    ]);
+   });
+ 
+   it("breaks ties between equal matches by latest user message", () => {
+diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
+index 8fc6f18fa4..f621dd1bdf 100644
+--- a/apps/web/src/components/CommandPalette.logic.ts
++++ b/apps/web/src/components/CommandPalette.logic.ts
+@@ -10,7 +10,10 @@ import {
+   type SearchRange,
+   type ThreadSearchSubject,
+ } from "@t3tools/shared/paletteSearch";
+-import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search";
++import {
++  sortThreadSearchByRecent,
++  threadSearchSubject,
++} from "@t3tools/client-runtime/state/thread-search";
+ import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
+ import {
+   addProjectRemoteSourceLabel,
+@@ -28,6 +31,7 @@ import {
+   type KeybindingCommand,
+   type SourceControlDiscoveryResult,
+   type SourceControlRepositoryInfo,
++  type ThreadSearchSortOrder,
+   THREAD_JUMP_KEYBINDING_COMMANDS,
+ } from "@t3tools/contracts";
+ import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
+@@ -588,6 +592,8 @@ export function filterCommandPaletteGroups(
+     /** Threads whose messages match, best first; threads already listed are skipped. */
+     threadMessageItems?: ReadonlyArray<CommandPaletteActionItem>;
+     now?: number;
++    /** "recent" lists matching threads newest first; other groups keep their ranking. */
++    threadSortOrder?: ThreadSearchSortOrder;
+   },
+   resolve: MessageResolver = m,
+ ): CommandPaletteGroup[] {
+@@ -672,8 +678,13 @@ export function filterCommandPaletteGroups(
+         : group.value === "nested-search" || (searchesEverything && threadsMatch)
+           ? PALETTE_SECONDARY_LIMIT
+           : ranked.length;
++    // Sorted by recent, the newest matches make the cut, not the best ones.
++    const ordered =
++      group.value === "threads-search" && input.threadSortOrder === "recent"
++        ? sortThreadSearchByRecent(ranked, ({ item }) => item.threadSearch?.activityAt ?? null)
++        : ranked;
+     // Hints are built only for the rows shown.
+-    const items = ranked
++    const items = ordered
+       .toSorted(
+         (left, right) =>
+           Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false),
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index cc839c6d92..5c010f125e 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -60,11 +60,13 @@ import {
+ } from "@t3tools/contracts";
+ import { useLocation, useNavigate } from "@tanstack/react-router";
+ import {
++  ArrowDownWideNarrowIcon,
+   ArrowLeftIcon,
+   BugIcon,
+   ChartNoAxesColumnIcon,
+   CheckIcon,
+   ChevronRightIcon,
++  ClockIcon,
+   CornerLeftUpIcon,
+   FileSearchIcon,
+   FolderGit2Icon,
+@@ -103,6 +105,7 @@ import { useAtomValue } from "@effect/atom-react";
+ import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
+ import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
+ import { useHandleNewThread } from "../hooks/useHandleNewThread";
++import { useUiStateStore } from "../uiStateStore";
+ import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
+ import { copyThreadReference } from "../lib/copyThreadReference";
+ import {
+@@ -961,10 +964,12 @@ function OpenCommandPaletteDialog(props: {
+   const {
+     threadItems: allThreadItems,
+     threadMessageItems,
++    threadSearchSortOrder,
+     now: searchNow,
+     isSearchPending: isThreadSearchPending,
+     isSearchFailed: isThreadSearchFailed,
+   } = useCommandPaletteThreadItems({ activeThread: activeThread ?? null, threadSearchQuery });
++  const setThreadSearchSortOrder = useUiStateStore((store) => store.setThreadSearchSortOrder);
+   // Recent means used recently: written in or opened, whichever is later. The
+   // open thread would always lead that list, so it is left out.
+   const activeThreadValue = activeThread
+@@ -1945,6 +1950,7 @@ function OpenCommandPaletteDialog(props: {
+           : allThreadItems,
+       threadMessageItems: isLinkedThreadSearch ? [] : threadMessageItems,
+       now: searchNow,
++      ...(isLinkedThreadSearch ? {} : { threadSortOrder: threadSearchSortOrder }),
+     },
+     messages,
+   );
+@@ -3064,12 +3070,28 @@ function OpenCommandPaletteDialog(props: {
+     >
+       {gt("Open in {app}", { app: fileManagerName })}
+     </CommandFooterAction>
+-  ) : isThreadSearchPending && !isLinkedThreadSearch && !isBrowsing ? (
+-    // In the footer, so the list keeps its height while message results may
+-    // still arrive below it.
+-    <span className="text-muted-foreground text-xs">
+-      <T>Searching messages…</T>
+-    </span>
++  ) : threadSearchQuery.trim().length > 0 && !isLinkedThreadSearch && !isBrowsing ? (
++    <div className="flex items-center gap-2">
++      {isThreadSearchPending ? (
++        // In the footer, so the list keeps its height while message results may
++        // still arrive below it.
++        <span className="text-muted-foreground text-xs">
++          <T>Searching messages…</T>
++        </span>
++      ) : null}
++      <CommandFooterAction
++        aria-label={gt("Sort search results by recent")}
++        aria-pressed={threadSearchSortOrder === "recent"}
++        // Keeps focus, and with it typing and arrow navigation, in the palette input.
++        onMouseDown={(event) => event.preventDefault()}
++        onClick={() =>
++          setThreadSearchSortOrder(threadSearchSortOrder === "recent" ? "relevance" : "recent")
++        }
++      >
++        {threadSearchSortOrder === "recent" ? <ClockIcon /> : <ArrowDownWideNarrowIcon />}
++        {threadSearchSortOrder === "recent" ? gt("Recent") : gt("Relevance")}
++      </CommandFooterAction>
++    </div>
+   ) : null;
+ 
+   return (
+diff --git a/apps/web/src/components/CommandPaletteThreadItems.tsx b/apps/web/src/components/CommandPaletteThreadItems.tsx
+index 48b9acfd27..00fa29dbbc 100644
+--- a/apps/web/src/components/CommandPaletteThreadItems.tsx
++++ b/apps/web/src/components/CommandPaletteThreadItems.tsx
+@@ -3,6 +3,8 @@ import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindSto
+ import {
+   claimThreadOpen,
+   nextShownOrder,
++  sortThreadSearchByRecent,
++  threadSearchRecentTime,
+   type EnvironmentThreadSearchMatch,
+   type ShownOrder,
+ } from "@t3tools/client-runtime/state/thread-search";
+@@ -12,7 +14,7 @@ import {
+   pickedQuery,
+   rankMessageMatches,
+ } from "@t3tools/shared/paletteSearch";
+-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
++import type { EnvironmentId, ThreadId, ThreadSearchSortOrder } from "@t3tools/contracts";
+ import { useAtomValue } from "@effect/atom-react";
+ import { useNavigate } from "@tanstack/react-router";
+ import { MessageSquareIcon } from "lucide-react";
+@@ -35,6 +37,7 @@ import { primaryServerProvidersAtom } from "../state/server";
+ import { threadEnvironment } from "../state/threads";
+ import { useAtomCommand } from "../state/use-atom-command";
+ import { buildThreadRouteParams } from "../threadRoutes";
++import { useUiStateStore } from "../uiStateStore";
+ import { formatRelativeTimeLabel } from "../timestampFormat";
+ import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
+ import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
+@@ -67,7 +70,7 @@ function useProviderEntryByEnvironmentAndInstanceId() {
+   );
+ }
+ 
+-function useConnectedThreadSearch(query: string) {
++function useConnectedThreadSearch(query: string, sortOrder: ThreadSearchSortOrder) {
+   const { environments } = useEnvironments();
+   const { projectEnvironmentLocationById } = useEnvironmentLookups();
+   const environmentIds: ReadonlyArray<EnvironmentId> = environments
+@@ -83,11 +86,10 @@ function useConnectedThreadSearch(query: string) {
+           }),
+         )
+       : undefined;
+-  return useThreadSearch(
+-    environmentIds,
+-    query,
+-    environmentLabels === undefined ? {} : { environmentLabels },
+-  );
++  return useThreadSearch(environmentIds, query, {
++    ...(environmentLabels === undefined ? {} : { environmentLabels }),
++    ...(sortOrder === "recent" ? { sortOrder: "recent" as const } : {}),
++  });
+ }
+ 
+ /**
+@@ -106,7 +108,8 @@ export function useCommandPaletteThreadItems(input: {
+   const delegatedUnderParent = useDelegatedUnderParent();
+   const { projectEnvironmentLocationById } = useEnvironmentLookups();
+   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
+-  const messageSearch = useConnectedThreadSearch(threadSearchQuery);
++  const sortOrder = useUiStateStore((store) => store.threadSearchSortOrder);
++  const messageSearch = useConnectedThreadSearch(threadSearchQuery, sortOrder);
+   const { projectByKey } = useProjectLookups();
+   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
+@@ -203,12 +206,23 @@ export function useCommandPaletteThreadItems(input: {
+   const itemByValue = new Map(threadItems.map((item) => [item.value, item]));
+   const itemForMatch = (match: EnvironmentThreadSearchMatch) =>
+     itemByValue.get(`thread:${match.environmentId}:${match.threadId}`);
+-  const rankedMessageItems = rankMessageMatches(
++  const rankedMatches = rankMessageMatches(
+     messageSearch.matches,
+     (match) => itemForMatch(match)?.threadSearch,
+     foldSearchQuery(threadSearchQuery),
+     now,
+     { withoutTitleMatches: true },
++  );
++  const rankedMessageItems = (
++    sortOrder === "recent"
++      ? sortThreadSearchByRecent(
++          rankedMatches,
++          (match) =>
++            threadSearchRecentTime(match.messageCreatedAt) ??
++            itemForMatch(match)?.threadSearch?.activityAt ??
++            null,
++        )
++      : rankedMatches
+   ).flatMap((match) => {
+     const item = itemForMatch(match);
+     if (!item) return [];
+@@ -245,6 +259,8 @@ export function useCommandPaletteThreadItems(input: {
+     messageSearch.query,
+     rankedMessageItems.map((item) => item.value),
+     PALETTE_MESSAGE_LIMIT,
++    // Lays rows out afresh once the new order's results arrive, not over the old order's.
++    messageSearch.sortOrder,
+   );
+   if (order !== shownOrder) setShownOrder(order);
+   const messageItemByValue = new Map(rankedMessageItems.map((item) => [item.value, item]));
+@@ -255,6 +271,7 @@ export function useCommandPaletteThreadItems(input: {
+   return {
+     threadItems,
+     threadMessageItems,
++    threadSearchSortOrder: sortOrder,
+     now,
+     isSearchPending: messageSearch.isPending,
+     isSearchFailed: messageSearch.failed,
+diff --git a/apps/web/src/components/Sidebar.logic.test.ts b/apps/web/src/components/Sidebar.logic.test.ts
+index c00bc5b5a7..985aa63b69 100644
+--- a/apps/web/src/components/Sidebar.logic.test.ts
++++ b/apps/web/src/components/Sidebar.logic.test.ts
+@@ -21,6 +21,7 @@ import {
+   resolveWindowTitleThreadStatus,
+   resolveWorkingStartedAt,
+   searchSidebarThreads,
++  sortSidebarSearchResultsByRecent,
+   shouldRecedeSidebarThread,
+   sortInboxThreadsByReturn,
+   resolveSidebarDropTarget,
+@@ -410,6 +411,29 @@ describe("searchSidebarThreads", () => {
+       },
+     );
+   });
++
++  it("merges title and message matches newest first when sorted by recent", () => {
++    const { titleMatches, contentMatches } = searchSidebarThreads(
++      threads,
++      "work",
++      contentKeys("thread-2"),
++      now,
++    );
++    const messageCreatedAt = new Map([
++      [[...contentKeys("thread-2")][0]!, "2026-10-21T00:00:00.000Z"],
++      // A newer matching message lifts a thread whose activity is old.
++      [[...contentKeys("thread-3")][0]!, "2026-10-25T00:00:00.000Z"],
++    ]);
++    expect(
++      sortSidebarSearchResultsByRecent(titleMatches, contentMatches, messageCreatedAt),
++    ).toEqual([
++      threads[2],
++      // Same time: the title match stays above the message match.
++      threads[3],
++      threads[1],
++      threads[0],
++    ]);
++  });
+ });
+ 
+ describe("resolveWorkingStartedAt", () => {
+diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
+index bce405036a..708e31b03f 100644
+--- a/apps/web/src/components/Sidebar.logic.ts
++++ b/apps/web/src/components/Sidebar.logic.ts
+@@ -13,7 +13,9 @@ import {
+ } from "@t3tools/client-runtime/state/runtime";
+ import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
+ import {
++  sortThreadSearchByRecent,
+   threadSearchMatchKey,
++  threadSearchRecentTime,
+   threadSearchSubject,
+   type ThreadSearchShell,
+ } from "@t3tools/client-runtime/state/thread-search";
+@@ -1204,6 +1206,30 @@ export function searchSidebarThreads<
+   return { titleMatches, contentMatches };
+ }
+ 
++/**
++ * Title and message matches as one list, newest first: by the thread's last activity, or its
++ * matching message when that is newer. Equal times keep title matches first, then rank order.
++ */
++export function sortSidebarSearchResultsByRecent<
++  T extends ThreadSearchShell & {
++    readonly environmentId: EnvironmentId;
++    readonly id: ThreadId;
++  },
++>(
++  titleMatches: readonly T[],
++  contentMatches: readonly T[],
++  messageCreatedAtByKey: ReadonlyMap<string, string | null | undefined>,
++): T[] {
++  return sortThreadSearchByRecent([...titleMatches, ...contentMatches], (thread) =>
++    threadSearchRecentTime(
++      getThreadSortTimestamp(thread, "updated_at"),
++      messageCreatedAtByKey.get(
++        threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
++      ),
++    ),
++  );
++}
++
+ export function pullRequestMatchesSearchQuery(
+   pullRequest: Parameters<typeof threadPullRequestSearchTerms>[0],
+   query: string,
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 1ccd73fc42..599cf308ee 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -206,6 +206,7 @@ import {
+   resolveSidebarThreadSection,
+   resolveSidebarReorderableThreadKeys,
+   searchSidebarThreads,
++  sortSidebarSearchResultsByRecent,
+   shouldCreateNewThreadInCurrentProject,
+   resolveScopedNewThreadProjectRef,
+   shouldNavigateAfterThreadPark,
+@@ -1121,6 +1122,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+   const hostScopeIds = useUiStateStore((store) => store.sidebarHostScopeIds);
+   const setHostScopeIds = useUiStateStore((store) => store.setSidebarHostScopeIds);
++  const threadSearchSortOrder = useUiStateStore((store) => store.threadSearchSortOrder);
++  const setThreadSearchSortOrder = useUiStateStore((store) => store.setThreadSearchSortOrder);
+   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
+     reduceSidebarProjectScopeMenuState,
+     { open: false, query: "" },
+@@ -1306,13 +1309,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
+   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
+   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
+-  const threadSearch = useThreadSearch(
+-    connectedEnvironmentIds,
+-    threadSearchQuery,
+-    scopedProjectGroups.length === 0
++  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
++    ...(scopedProjectGroups.length === 0
+       ? {}
+-      : { projectIds: scopedProjectRefs.map((projectRef) => projectRef.projectId) },
+-  );
++      : { projectIds: scopedProjectRefs.map((projectRef) => projectRef.projectId) }),
++    ...(threadSearchSortOrder === "recent" ? { sortOrder: "recent" as const } : {}),
++  });
+   const routeDraftIdForRows = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
+   const draftTerminalLabels = useDraftTerminalLabels();
+   const visibleDraftSessionCount = useComposerDraftStore((store) => {
+@@ -1521,11 +1523,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     threadSearch.query,
+     [...serverMatchByKey.keys()],
+     Number.POSITIVE_INFINITY,
++    threadSearch.sortOrder,
+   );
+   if (messageOrder !== shownMessageOrder) setShownMessageOrder(messageOrder);
+   const { titleMatches: threadTitleResults, contentMatches: threadContentResults } =
+     searchSidebarThreads(searchableThreads, threadSearchQuery, new Set(messageOrder.keys));
+-  const threadSearchResults = [...threadTitleResults, ...threadContentResults];
++  const threadSearchResults =
++    threadSearchSortOrder === "recent"
++      ? sortSidebarSearchResultsByRecent(
++          threadTitleResults,
++          threadContentResults,
++          new Map(
++            [...serverMatchByKey].map(([key, match]) => [key, match.messageCreatedAt] as const),
++          ),
++        )
++      : [...threadTitleResults, ...threadContentResults];
+   // Only rows listed for their messages show one, and open find on it.
+   const threadSearchMatchByKey = new Map(
+     threadContentResults.flatMap((thread) => {
+@@ -3459,6 +3471,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               searchResultCount={threadSearchResults.length}
+               activeSearchResultIndex={activeSearchResultIndex}
+               onClearSearch={clearThreadSearch}
++              searchSortOrder={threadSearchSortOrder}
++              onSearchSortOrderChange={setThreadSearchSortOrder}
+             />
+           </SidebarGroup>
+         }
+diff --git a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+index 85836a5ecf..473530482c 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+@@ -1,5 +1,13 @@
+ import { useGT } from "gt-react";
+-import { FolderPlusIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
++import type { ThreadSearchSortOrder } from "@t3tools/contracts";
++import {
++  ArrowDownWideNarrowIcon,
++  ClockIcon,
++  FolderPlusIcon,
++  SearchIcon,
++  SquarePenIcon,
++  XIcon,
++} from "lucide-react";
+ import {
+   type ComponentProps,
+   type KeyboardEvent as ReactKeyboardEvent,
+@@ -30,6 +38,8 @@ export interface SidebarThreadHeaderProps {
+   searchResultCount: number;
+   activeSearchResultIndex: number;
+   onClearSearch: () => void;
++  searchSortOrder: ThreadSearchSortOrder;
++  onSearchSortOrderChange: (sortOrder: ThreadSearchSortOrder) => void;
+ }
+ 
+ export function SidebarThreadHeader({
+@@ -49,6 +59,8 @@ export function SidebarThreadHeader({
+   searchResultCount,
+   activeSearchResultIndex,
+   onClearSearch,
++  searchSortOrder,
++  onSearchSortOrderChange,
+ }: SidebarThreadHeaderProps) {
+   const gt = useGT();
+   const resultsVisible = isSearching && searchResultCount > 0;
+@@ -82,6 +94,38 @@ export function SidebarThreadHeader({
+           }
+           className="min-w-0 flex-1"
+         />
++        {isSearching ? (
++          <Tooltip>
++            <TooltipTrigger
++              render={
++                <Button
++                  type="button"
++                  size="icon-micro"
++                  variant="ghost-muted"
++                  className="shrink-0"
++                  aria-label={gt("Sort search results by recent")}
++                  aria-pressed={searchSortOrder === "recent"}
++                  // Keeps focus, and with it arrow and Enter navigation, in the search field.
++                  onMouseDown={(event) => event.preventDefault()}
++                  onClick={() =>
++                    onSearchSortOrderChange(searchSortOrder === "recent" ? "relevance" : "recent")
++                  }
++                />
++              }
++            >
++              {searchSortOrder === "recent" ? (
++                <ClockIcon className="size-3" />
++              ) : (
++                <ArrowDownWideNarrowIcon className="size-3" />
++              )}
++            </TooltipTrigger>
++            <TooltipPopup side="top">
++              {searchSortOrder === "recent"
++                ? gt("Sorted by recent. Click to sort by relevance")
++                : gt("Sorted by relevance. Click to sort by recent")}
++            </TooltipPopup>
++          </Tooltip>
++        ) : null}
+         {isSearching ? (
+           <Button
+             type="button"
+diff --git a/apps/web/src/state/queries.ts b/apps/web/src/state/queries.ts
+index 62f37a1fe7..b3a3c2f34f 100644
+--- a/apps/web/src/state/queries.ts
++++ b/apps/web/src/state/queries.ts
+@@ -18,6 +18,7 @@ import {
+   ProjectSearchContentsError,
+   PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH,
+   THREAD_SEARCH_QUERY_MAX_LENGTH,
++  type ThreadSearchSortOrder,
+ } from "@t3tools/contracts";
+ import { messageSearchTokens } from "@t3tools/shared/paletteSearch";
+ import { type VcsRefTarget } from "@t3tools/client-runtime/state/vcs";
+@@ -117,6 +118,8 @@ export function useThreadSearch(
+ ): {
+   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
+   readonly query: string;
++  /** The order `matches` were searched in, which lags a change until the new search answers. */
++  readonly sortOrder: ThreadSearchSortOrder;
+   readonly isPending: boolean;
+   /** No environment could run the search for the current query, so an empty result is not "no matches". */
+   readonly failed: boolean;
+@@ -144,7 +147,11 @@ export function useThreadSearch(
+   const ready =
+     settledQuery !== null &&
+     (!result.isLoading || result.matches.length > 0 || result.rows.length > 0)
+-      ? { query: settledQuery, matches: result.matches }
++      ? {
++          query: settledQuery,
++          matches: result.matches,
++          ...(scope.sortOrder === undefined ? {} : { sortOrder: scope.sortOrder }),
++        }
+       : null;
+   // Kept from earlier renders: React's pattern for information from previous renders.
+   const [previous, setPrevious] = useState<SettledThreadSearch | null>(null);
+@@ -173,6 +180,7 @@ export function useThreadSearch(
+   return {
+     matches: visible.matches,
+     query: visible.query,
++    sortOrder: visible.sortOrder ?? "relevance",
+     isPending,
+     failed,
+   };
+diff --git a/apps/web/src/uiStateStore.test.ts b/apps/web/src/uiStateStore.test.ts
+index 4a5c2294a0..948f7b19a3 100644
+--- a/apps/web/src/uiStateStore.test.ts
++++ b/apps/web/src/uiStateStore.test.ts
+@@ -12,6 +12,7 @@ import {
+   reorderProjects,
+   resolveProjectExpanded,
+   setProjectExpanded,
++  setThreadSearchSortOrder,
+   type UiState,
+ } from "./uiStateStore";
+ 
+@@ -25,6 +26,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
+     threadChangedFilesExpandedById: {},
+     defaultAdvertisedEndpointKey: null,
+     pullRequestMergeMethod: "merge",
++    threadSearchSortOrder: "relevance",
+     ...overrides,
+   };
+ }
+@@ -127,7 +129,9 @@ describe("parsePersistedState", () => {
+       },
+       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+       sidebarProjectScopeKeys: [],
++      sidebarHostScopeIds: [],
+       pullRequestMergeMethod: "merge",
++      threadSearchSortOrder: "relevance",
+       threadChangedFilesExpandedById: {
+         "environment:thread-1": {
+           "turn-1": false,
+@@ -137,6 +141,16 @@ describe("parsePersistedState", () => {
+     });
+   });
+ 
++  it("restores the thread search sort order and falls back to relevance", () => {
++    expect(parsePersistedState({ threadSearchSortOrder: "recent" }).threadSearchSortOrder).toBe(
++      "recent",
++    );
++    expect(parsePersistedState({ threadSearchSortOrder: "oldest" }).threadSearchSortOrder).toBe(
++      "relevance",
++    );
++    expect(parsePersistedState({}).threadSearchSortOrder).toBe("relevance");
++  });
++
+   it("keeps a persisted fast-forward merge method", () => {
+     expect(
+       parsePersistedState({ pullRequestMergeMethod: "fast-forward" }).pullRequestMergeMethod,
+@@ -238,6 +252,7 @@ describe("uiStateStore persistence", () => {
+       },
+       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+       sidebarProjectScopeKeys: [],
++      sidebarHostScopeIds: [],
+       sidebarProjectScopeKey: null,
+       threadChangedFilesExpansionVersion: 2,
+       threadChangedFilesExpandedById: {
+@@ -247,12 +262,25 @@ describe("uiStateStore persistence", () => {
+         },
+       },
+       pullRequestMergeMethod: "merge",
++      threadSearchSortOrder: "relevance",
+     });
+     expect(parsePersistedState(persisted)).toEqual({
+       ...state,
+     });
+   });
+ 
++  it("restores the thread search sort order across reloads", () => {
++    const state = makeUiState();
++    expect(setThreadSearchSortOrder(state, "relevance")).toBe(state);
++    persistState(setThreadSearchSortOrder(state, "recent"));
++
++    const persisted = JSON.parse(
++      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
++    ) as PersistedUiState;
++
++    expect(parsePersistedState(persisted).threadSearchSortOrder).toBe("recent");
++  });
++
+   it("restores the sidebar project scope across reloads", () => {
+     const keys = ["github.com/pingdotgg/t3code", "github.com/pingdotgg/uploadthing"];
+     persistState(makeUiState({ sidebarProjectScopeKeys: keys }));
+diff --git a/apps/web/src/uiStateStore.ts b/apps/web/src/uiStateStore.ts
+index fb09f177a7..6726d3080b 100644
+--- a/apps/web/src/uiStateStore.ts
++++ b/apps/web/src/uiStateStore.ts
+@@ -1,5 +1,5 @@
+ import { Debouncer } from "@tanstack/react-pacer";
+-import { PullRequestMergeMethod } from "@t3tools/contracts";
++import { PullRequestMergeMethod, ThreadSearchSortOrder } from "@t3tools/contracts";
+ import * as Schema from "effect/Schema";
+ import { create } from "zustand";
+ import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+@@ -33,8 +33,11 @@ export interface PersistedUiState {
+   threadChangedFilesExpansionVersion?: number;
+   threadChangedFilesExpandedById?: Record<string, Record<string, boolean>>;
+   pullRequestMergeMethod?: string;
++  threadSearchSortOrder?: string;
+ }
+ 
++export type { ThreadSearchSortOrder };
++
+ export interface UiProjectState {
+   projectExpandedById: Record<string, boolean>;
+   projectOrder: string[];
+@@ -55,8 +58,13 @@ export interface UiPullRequestState {
+   pullRequestMergeMethod: PullRequestMergeMethod;
+ }
+ 
++/** Shared by the sidebar search and the command palette. */
++export interface UiThreadSearchState {
++  threadSearchSortOrder: ThreadSearchSortOrder;
++}
++
+ export interface UiState
+-  extends UiProjectState, UiThreadState, UiEndpointState, UiPullRequestState {}
++  extends UiProjectState, UiThreadState, UiEndpointState, UiPullRequestState, UiThreadSearchState {}
+ 
+ const initialState: UiState = {
+   projectExpandedById: {},
+@@ -67,6 +75,7 @@ const initialState: UiState = {
+   threadChangedFilesExpandedById: {},
+   defaultAdvertisedEndpointKey: null,
+   pullRequestMergeMethod: "merge",
++  threadSearchSortOrder: "relevance",
+ };
+ 
+ const LEGACY_PROJECT_CWD_PREFERENCE_PREFIX = "legacy-project-cwd:";
+@@ -104,6 +113,7 @@ function sanitizeOptionalKey(value: unknown): string | null {
+ }
+ 
+ const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
++const isThreadSearchSortOrder = Schema.is(ThreadSearchSortOrder);
+ 
+ function sanitizeTimestampRecord(value: unknown): Record<string, string> {
+   if (!value || typeof value !== "object") {
+@@ -160,6 +170,9 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
+     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
+       ? parsed.pullRequestMergeMethod
+       : initialState.pullRequestMergeMethod,
++    threadSearchSortOrder: isThreadSearchSortOrder(parsed.threadSearchSortOrder)
++      ? parsed.threadSearchSortOrder
++      : initialState.threadSearchSortOrder,
+   };
+ }
+ 
+@@ -235,6 +248,7 @@ export function persistState(state: UiState): void {
+         threadChangedFilesExpansionVersion: THREAD_CHANGED_FILES_EXPANSION_VERSION,
+         threadChangedFilesExpandedById: state.threadChangedFilesExpandedById,
+         pullRequestMergeMethod: state.pullRequestMergeMethod,
++        threadSearchSortOrder: state.threadSearchSortOrder,
+       } satisfies PersistedUiState),
+     );
+     if (!legacyKeysCleanedUp) {
+@@ -358,6 +372,10 @@ function setSidebarHostScopeIds(state: UiState, hostIds: readonly string[]): UiS
+   };
+ }
+ 
++export function setThreadSearchSortOrder(state: UiState, order: ThreadSearchSortOrder): UiState {
++  return state.threadSearchSortOrder === order ? state : { ...state, threadSearchSortOrder: order };
++}
++
+ function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
+   return state.pullRequestMergeMethod === method
+     ? state
+@@ -449,6 +467,7 @@ interface UiStateStore extends UiState {
+   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
+   setSidebarHostScopeIds: (hostIds: readonly string[]) => void;
+   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
++  setThreadSearchSortOrder: (order: ThreadSearchSortOrder) => void;
+   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
+   reorderProjects: (
+     currentProjectOrder: readonly string[],
+@@ -471,6 +490,7 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
+     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
+   setSidebarHostScopeIds: (hostIds) => set((state) => setSidebarHostScopeIds(state, hostIds)),
+   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
++  setThreadSearchSortOrder: (order) => set((state) => setThreadSearchSortOrder(state, order)),
+   setProjectExpanded: (projectIds, expanded) =>
+     set((state) => setProjectExpanded(state, projectIds, expanded)),
+   reorderProjects: (currentProjectOrder, draggedProjectIds, targetProjectIds) =>
+diff --git a/packages/client-runtime/src/state/threadSearch.test.ts b/packages/client-runtime/src/state/threadSearch.test.ts
+index ea0a4b748e..98810708b6 100644
+--- a/packages/client-runtime/src/state/threadSearch.test.ts
++++ b/packages/client-runtime/src/state/threadSearch.test.ts
+@@ -15,7 +15,9 @@ import {
+   nextShownOrder,
+   createThreadSearchResultsAtomFamily,
+   makeThreadSearchKey,
++  sortThreadSearchByRecent,
+   threadSearchMatchKey,
++  threadSearchRecentTime,
+   threadSearchSubject,
+   visibleThreadSearch,
+ } from "./threadSearch.ts";
+@@ -155,6 +157,18 @@ it("asks environments that omit older settled threads for their rows, with the c
+   inputs.length = 0;
+   registry.get(search.results(makeThreadSearchKey([envB], "needle")));
+   expect(inputs).toEqual([[envB, { query: "needle" }]]);
++  // Sorted by recent is its own search, and the order goes to every environment.
++  inputs.length = 0;
++  const recentKey = makeThreadSearchKey([envA, envB], "needle", { sortOrder: "recent" });
++  expect(recentKey).not.toBe(makeThreadSearchKey([envA, envB], "needle"));
++  registry.get(search.results(recentKey));
++  expect(inputs).toEqual([
++    [
++      envA,
++      { query: "needle", sortOrder: "recent", olderSettledBefore: "2026-10-01T00:00:00.000Z" },
++    ],
++    [envB, { query: "needle", sortOrder: "recent" }],
++  ]);
+ 
+   registry.dispose();
+ });
+@@ -246,6 +260,28 @@ it("keeps shown message rows in place and leaves room for a slower environment",
+   expect(third.keys.slice(0, 13)).toEqual(second.keys.slice(0, 13));
+   // A new query starts from its own ranking.
+   expect(nextShownOrder(second, "rusty", ["b0"], 10).keys).toEqual(["b0"]);
++  // So does a new sort order, and switching back.
++  const recent = nextShownOrder(second, "rust", ["b3", ...fast], 10, "recent");
++  expect(recent.keys.slice(0, recent.shown)).toEqual(["b3", ...fast.slice(0, 9)]);
++  expect(nextShownOrder(recent, "rust", ["b3", ...fast], 10, "recent")).toBe(recent);
++  expect(nextShownOrder(recent, "rust", fast, 10).keys).toEqual(fast);
++});
++
++it("sorts results newest first, keeping relevance order on ties and unknown times", () => {
++  const items = [
++    { key: "best", time: 10 },
++    { key: "unknown", time: null },
++    { key: "newest", time: 30 },
++    { key: "tied", time: 10 },
++  ];
++  expect(sortThreadSearchByRecent(items, (item) => item.time).map((item) => item.key)).toEqual([
++    "newest",
++    "best",
++    "tied",
++    "unknown",
++  ]);
++  expect(threadSearchRecentTime(5, "1970-01-01T00:00:00.010Z", null, "invalid")).toBe(10);
++  expect(threadSearchRecentTime(undefined, Number.NaN)).toBeNull();
+ });
+ 
+ it("sends one open per thread every ten minutes by this client's clock", () => {
+diff --git a/packages/client-runtime/src/state/threadSearch.ts b/packages/client-runtime/src/state/threadSearch.ts
+index 82edcf32df..ea5b6e2210 100644
+--- a/packages/client-runtime/src/state/threadSearch.ts
++++ b/packages/client-runtime/src/state/threadSearch.ts
+@@ -2,6 +2,7 @@ import {
+   EnvironmentId,
+   OrchestrationSearchThreadsInput,
+   ProjectId,
++  ThreadSearchSortOrder,
+   type OrchestrationThreadSearchMatch,
+   type OrchestrationV2SearchThreadsInput,
+   type OrchestrationV2SearchThreadsResult,
+@@ -73,6 +74,8 @@ export const ThreadSearchScope = Schema.Struct({
+   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+   environmentLabels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+   titlesOnly: Schema.optionalKey(Schema.Boolean),
++  /** Set only for "recent", so relevance searches keep their keys and requests. */
++  sortOrder: Schema.optionalKey(ThreadSearchSortOrder),
+ });
+ export type ThreadSearchScope = typeof ThreadSearchScope.Type;
+ 
+@@ -148,6 +151,8 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
+         const result = get(
+           options.getSearchAtom(environmentId, {
+             query,
++            // Servers without sort orders drop the key and answer by relevance.
++            ...(scope.sortOrder === "recent" ? { sortOrder: "recent" as const } : {}),
+             ...(before === null
+               ? {}
+               : {
+@@ -282,6 +287,7 @@ function buildThreadSearchSubject(
+ /** Message result keys in the order a search box last showed them for `query`. */
+ export interface ShownOrder {
+   readonly query: string;
++  readonly sortOrder?: ThreadSearchSortOrder;
+   readonly keys: ReadonlyArray<string>;
+   /** How many of `keys` are on screen; only those hold their places. */
+   readonly shown: number;
+@@ -300,9 +306,16 @@ export function nextShownOrder(
+   query: string,
+   ranked: ReadonlyArray<string>,
+   limit: number,
++  sortOrder: ThreadSearchSortOrder = "relevance",
+ ): ShownOrder {
+-  if (previous?.query !== query) {
+-    return { query, keys: ranked, shown: Math.min(limit, ranked.length) };
++  // A new sort order lays the rows out afresh instead of holding the old order's places.
++  if (previous?.query !== query || (previous.sortOrder ?? "relevance") !== sortOrder) {
++    return {
++      query,
++      ...(sortOrder === "relevance" ? {} : { sortOrder }),
++      keys: ranked,
++      shown: Math.min(limit, ranked.length),
++    };
+   }
+   const listed = new Set(ranked);
+   const kept = previous.keys.slice(0, previous.shown).filter((key) => listed.has(key));
+@@ -320,12 +333,41 @@ export function nextShownOrder(
+     shown === previous.shown &&
+     keys.length === previous.keys.length &&
+     keys.every((key, index) => key === previous.keys[index]);
+-  return unchanged ? previous : { query, keys, shown };
++  return unchanged ? previous : { ...previous, keys, shown };
++}
++
++/** When a thread search result was last active, for sorting by recent; null when unknown. */
++export function threadSearchRecentTime(
++  ...times: ReadonlyArray<number | string | null | undefined>
++): number | null {
++  let latest: number | null = null;
++  for (const time of times) {
++    const value = typeof time === "string" ? Date.parse(time) : time;
++    if (value != null && Number.isFinite(value) && (latest === null || value > latest)) {
++      latest = value;
++    }
++  }
++  return latest;
++}
++
++/** Newest first; equal or unknown times keep the given (relevance) order. */
++export function sortThreadSearchByRecent<T>(
++  items: ReadonlyArray<T>,
++  timeOf: (item: T) => number | null,
++): T[] {
++  return items
++    .map((item, index) => ({ item, index, time: timeOf(item) ?? Number.NEGATIVE_INFINITY }))
++    .sort((left, right) =>
++      left.time === right.time ? left.index - right.index : right.time - left.time,
++    )
++    .map(({ item }) => item);
+ }
+ 
+ export interface SettledThreadSearch {
+   readonly query: string;
+   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
++  /** The order the matches were searched in, absent for relevance. */
++  readonly sortOrder?: ThreadSearchSortOrder;
+ }
+ 
+ /**
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index ad397021be..dcb373b1fc 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -49,6 +49,7 @@ import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
+ import {
+   OrchestrationSearchThreadsInput,
+   OrchestrationSearchThreadsResult,
++  ThreadSearchSortOrder,
+ } from "./threadSearch.ts";
+ import {
+   OrchestrationGetFullThreadDiffInput,
+@@ -4213,6 +4214,8 @@ export const OrchestrationV2SearchThreadsInput = Schema.Struct({
+   environmentLabel: Schema.optionalKey(Schema.String),
+   /** Skips message search, for pickers that match titles only. */
+   titlesOnly: Schema.optionalKey(Schema.Boolean),
++  /** Omitted means relevance; servers without it ignore the key and rank by relevance. */
++  sortOrder: Schema.optionalKey(ThreadSearchSortOrder),
+ });
+ export type OrchestrationV2SearchThreadsInput = typeof OrchestrationV2SearchThreadsInput.Type;
+ 
+diff --git a/packages/contracts/src/threadSearch.ts b/packages/contracts/src/threadSearch.ts
+index 42c87ebb61..49cc531397 100644
+--- a/packages/contracts/src/threadSearch.ts
++++ b/packages/contracts/src/threadSearch.ts
+@@ -12,6 +12,10 @@ import {
+ export const OrchestrationThreadSearchSource = Schema.Literals(["user", "assistant"]);
+ export type OrchestrationThreadSearchSource = typeof OrchestrationThreadSearchSource.Type;
+ 
++/** How thread search results are ordered: best match first, or newest activity first. */
++export const ThreadSearchSortOrder = Schema.Literals(["relevance", "recent"]);
++export type ThreadSearchSortOrder = typeof ThreadSearchSortOrder.Type;
++
+ /** Longer queries are cut to this before they are sent. */
+ export const THREAD_SEARCH_QUERY_MAX_LENGTH = 200;
+ 
