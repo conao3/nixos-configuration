@@ -375,11 +375,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797220534,
-        "narHash": "sha256-F01nreCizLk68IKuWw3H6LTC93TDL1M+agosWB8Dtks=",
+        "lastModified": 1797226719,
+        "narHash": "sha256-ftZqLv9kHhYibaVz8WEubLX/YkkXitRozusRbTa4By8=",
         "owner": "conao3",
         "repo": "rust-chrome-devtools",
-        "rev": "b3f2e092c16d2108ac0d0d97594c59ff0f97a691",
+        "rev": "73b32e7426fcf92775a08400fc352f5e96e38053",
         "type": "github"
       },
       "original": {
