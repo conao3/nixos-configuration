@@ -44,7 +44,7 @@ in
           flags = [
             "--dangerously-skip-permissions"
             "--disallowedTools"
-            "AskUserQuestion"
+            "AskUserQuestion,EnterPlanMode,ExitPlanMode"
           ];
         };
         envVar = "CLAUDE_CONFIG_DIR";
