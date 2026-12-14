@@ -609,11 +609,11 @@
     "devo": {
       "flake": false,
       "locked": {
-        "lastModified": 1797230349,
-        "narHash": "sha256-xVwPrCjaPudVCfHhAA9TMeH6qlsHDhCKPrA2djOI3uw=",
+        "lastModified": 1797265588,
+        "narHash": "sha256-k9A5OFdHJCfBElDeaDuCHX6aJkS1fajK3nN9uKoV684=",
         "owner": "conao3",
         "repo": "rust-devo",
-        "rev": "f8b78c94bd586a0403f5bb99ef6718585e7ee92e",
+        "rev": "c53d3045e3da7d634bd9e7feb1d757aef51fd75d",
         "type": "github"
       },
       "original": {
