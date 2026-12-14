@@ -228,7 +228,7 @@
             ++ overlaySets.common
             ++ overlaySets.linux;
             config.permittedInsecurePackages = [
-              "googleearth-pro-7.3.7.1155"
+              "googleearth-pro-7.3.7.1327"
               "electron-39.8.10"
               "electron-40.10.5"
               "pnpm-10.29.2"
