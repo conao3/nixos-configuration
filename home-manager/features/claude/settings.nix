@@ -38,7 +38,7 @@ in
       prefersReducedMotion = true;
       permissions = {
         defaultMode = "bypassPermissions";
-        deny = [
+        deny = agentsLib.force [
           "AskUserQuestion"
           "EnterPlanMode"
           "ExitPlanMode"
