@@ -90,6 +90,7 @@ in
               goals = true;
               default_mode_request_user_input = false;
             };
+            tools.experimental_request_user_input.enabled = false;
             model_providers.sakana = agentsLib.force fuguProvider;
             tui.status_line = [
               "thread-title"

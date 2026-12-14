@@ -38,7 +38,11 @@ in
       prefersReducedMotion = true;
       permissions = {
         defaultMode = "bypassPermissions";
-        deny = [ "AskUserQuestion" ];
+        deny = [
+          "AskUserQuestion"
+          "EnterPlanMode"
+          "ExitPlanMode"
+        ];
       };
       defaultMode = agentsLib.delete;
       skipDangerousModePermissionPrompt = true;

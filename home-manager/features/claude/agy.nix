@@ -13,6 +13,9 @@ let
   noAskQuestionHook = pkgs.writeShellScript "agy-no-ask-question-hook" ''
     printf '%s\n' '{"decision":"deny","reason":"Do not use ask_question. Present options, recommendation, and reasoning in plain text."}'
   '';
+  noSwarmHook = pkgs.writeShellScript "agy-no-swarm-hook" ''
+    printf '%s\n' '{"decision":"deny","reason":"Do not use swarm. Use delegate_task or invoke_subagent when delegation is needed."}'
+  '';
   hooks = builtins.toJSON {
     agent-model.PreToolUse = [
       {
@@ -33,6 +36,18 @@ let
           {
             type = "command";
             command = "${noAskQuestionHook}";
+            timeout = 10;
+          }
+        ];
+      }
+    ];
+    no-swarm.PreToolUse = [
+      {
+        matcher = "^swarm$";
+        hooks = [
+          {
+            type = "command";
+            command = "${noSwarmHook}";
             timeout = 10;
           }
         ];

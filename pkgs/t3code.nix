@@ -51,6 +51,7 @@ let
     "t3_queue"
     "t3_thread_transfer"
     "t3_submit_output"
+    "create_threads"
     "t3_project_read"
     "t3_project_create"
     "t3_project_update"
@@ -89,6 +90,7 @@ let
             ./t3code-release-sessions-on-instance-reload.patch
             ./t3code-toggle-system-prompt.patch
             ./t3code-mcp-tool-policy.patch
+            ./t3code-no-choice-tools.patch
             ./t3code-antigravity-hooks.patch
             ./t3code-search-sort-order.patch
           ];

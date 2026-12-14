@@ -1,0 +1,66 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 8804a1b..4449a15 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -1593,6 +1593,8 @@ export class CodexAppServerClientFactory extends Context.Service<
+ /** MCP startup grace in milliseconds; the 1 s default excludes cold npx/uvx servers from the first model request. */
+ export const CODEX_THREAD_CONFIG = {
+   "tools.update_plan.enabled": true,
++  "tools.experimental_request_user_input.enabled": false,
++  "features.default_mode_request_user_input": false,
+   mcp_optional_startup_grace_ms: 10_000,
+   // Tool calls stop waiting on the detailed reasoning summary. Codex applies it only to its
+   // built-in OpenAI provider and sends each summary section whole, not as token deltas.
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index a738747..fb57edd 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -2871,7 +2871,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                 writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
+               },
+               terminal: clientTerminals !== undefined,
+-              elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
++              ...(flavor.onUrlElicitation ? { elicitation: { url: {} } } : {}),
+               ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
+             },
+             clientInfo: { name: "t3-code", version: "0.0.0" },
+diff --git a/packages/provider-opencode/src/server/adapter.ts b/packages/provider-opencode/src/server/adapter.ts
+index 18d9ae8..d20b8d4 100644
+--- a/packages/provider-opencode/src/server/adapter.ts
++++ b/packages/provider-opencode/src/server/adapter.ts
+@@ -627,7 +627,6 @@ export function openCodePermissionRequestKind(
+ }
+ 
+ const OPENCODE_ALWAYS_ALLOWED_PERMISSIONS = [
+-  "question",
+   "read",
+   "glob",
+   "grep",
+@@ -670,6 +669,7 @@ export function openCodePermissionRules(
+     return [
+       { permission: "*", pattern: "*", action: "allow" },
+       { permission: "external_directory", pattern: "*", action: "allow" },
++      { permission: "question", pattern: "*", action: "deny" },
+     ];
+   }
+ 
+@@ -750,6 +750,7 @@ export function openCodePermissionRules(
+     });
+   }
+ 
++  rules.push({ permission: "question", pattern: "*", action: "deny" });
+   return rules;
+ }
+ 
+diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
+index 3769555..bd53ae8 100644
+--- a/packages/provider-opencode/src/server/v2/adapter.ts
++++ b/packages/provider-opencode/src/server/v2/adapter.ts
+@@ -477,6 +477,7 @@ const sessionRules = (
+   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
+   ...paths,
+   ...(disableT3SystemPrompt ? denyT3McpRules : mcpRules(mcpServerName)),
++  rule("question", "deny"),
+ ];
+ 
+ const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
