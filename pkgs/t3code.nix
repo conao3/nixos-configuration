@@ -36,6 +36,7 @@ let
     "link_issue"
     "unlink_issue"
     "list_thread_issues"
+    "request_secret"
     "t3_project_read"
     "t3_project_create"
     "t3_project_update"

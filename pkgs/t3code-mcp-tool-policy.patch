@@ -232,10 +232,10 @@ index 0000000..4b9a3b0
 +export const deviceToolNames = ["device_list", "device_open", "device_screenshot", "device_close"];
 +export const deviceToolInstructionsAvailable = deviceToolNames.every(isMcpToolEnabled);
 diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
-index b219367..afc2b75 100644
+index b219367..0edf33e 100644
 --- a/packages/provider-core/src/server/orchestrationInstructions.ts
 +++ b/packages/provider-core/src/server/orchestrationInstructions.ts
-@@ -4,13 +4,18 @@ import * as NodeOS from "node:os";
+@@ -4,13 +4,29 @@ import * as NodeOS from "node:os";
  import * as NodePath from "node:path";
  import type { ProviderInteractionMode } from "@t3tools/contracts";
  
@@ -245,6 +245,17 @@ index b219367..afc2b75 100644
 +  deviceToolNames,
 +  isMcpToolEnabled,
 +} from "./mcpToolPolicy.ts";
++
++const secretAndScheduleGuidance = [
++  isMcpToolEnabled("request_secret")
++    ? "A login, token, PIN, pairing code or sudo password only the user can give: call `request_secret`, not a chat ask or a handoff. Not for access you have. Sudo: if `sudo -n <cmd>` needs a password, use `delivery: \"file\"` and run `sudo -S -p '' <cmd> < \"$file\"`; the password takes stdin, so give other input as a file argument."
++    : "",
++  isMcpToolEnabled("schedule_task")
++    ? "Asked only to schedule: `schedule_task` without running its prompt."
++    : "",
++]
++  .filter(Boolean)
++  .join(" ");
 +
  // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
  export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -257,9 +268,13 @@ index b219367..afc2b75 100644
  - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
  - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
  - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
-@@ -22,9 +27,9 @@ Ordinary coding tasks need no T3 tools.
- - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
- - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
+@@ -19,12 +35,11 @@ Ordinary coding tasks need no T3 tools.
+ - Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
+ - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools.
+ - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
+-- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
+-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
++- In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.${secretAndScheduleGuidance ? `\n- ${secretAndScheduleGuidance}` : ""}
  - T3 tools may load late. Try the name once before you call it absent.`,
 -  `### Visuals and preview
 +  ...(browserToolInstructionsAvailable ? [`### Visuals and preview
@@ -269,7 +284,7 @@ index b219367..afc2b75 100644
  ];
  
  export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
-@@ -142,8 +147,6 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+@@ -142,8 +157,6 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
  When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
  `;
  
@@ -278,7 +293,7 @@ index b219367..afc2b75 100644
  const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
  
  When a task needs an iOS Simulator or Android Emulator, on this machine or on an SSH device host such as a remote Mac, use the device tools so the user can watch it in the Device panel.${loadTools}
-@@ -151,14 +154,14 @@ When a task needs an iOS Simulator or Android Emulator, on this machine or on an
+@@ -151,14 +164,14 @@ When a task needs an iOS Simulator or Android Emulator, on this machine or on an
  2. Call \`device_open\` with both. It returns an \`agent-device\` command bound to that device; if you lose it, call \`device_open\` again. Run that command for every app launch or relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists the options.
  3. Call \`device_screenshot\` to look at the screen.
  
@@ -295,7 +310,7 @@ index b219367..afc2b75 100644
  );
  
  // ACP only: some ACP agents accept the injected MCP server but never expose
-@@ -177,6 +180,7 @@ export interface T3AcpInstructionState {
+@@ -177,6 +190,7 @@ export interface T3AcpInstructionState {
    readonly interactionMode: ProviderInteractionMode;
    readonly hasT3Mcp: boolean;
    readonly hasDeviceTools: boolean;
@@ -303,7 +318,7 @@ index b219367..afc2b75 100644
    readonly dynamicOrchestration?: string | undefined;
  }
  
-@@ -192,6 +196,7 @@ export function t3AcpPromptWithInstructions(input: {
+@@ -192,6 +206,7 @@ export function t3AcpPromptWithInstructions(input: {
      input.previousState?.interactionMode === input.state.interactionMode &&
      input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
      input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
@@ -311,7 +326,7 @@ index b219367..afc2b75 100644
      input.previousState.dynamicOrchestration === input.state.dynamicOrchestration
    ) {
      return input.prompt;
-@@ -202,10 +207,16 @@ export function t3AcpPromptWithInstructions(input: {
+@@ -202,10 +217,16 @@ export function t3AcpPromptWithInstructions(input: {
        : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
      ...(input.state.hasT3Mcp
        ? [
@@ -331,7 +346,7 @@ index b219367..afc2b75 100644
          ]
        : []),
    ];
-@@ -214,7 +225,7 @@ export function t3AcpPromptWithInstructions(input: {
+@@ -214,7 +235,7 @@ export function t3AcpPromptWithInstructions(input: {
  
  const orchestrationInstructions = (hasDeviceTools: boolean) => {
    const base = getT3CodeOrchestrationInstructions();
@@ -340,7 +355,7 @@ index b219367..afc2b75 100644
  };
  
  function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
-@@ -236,7 +247,7 @@ export function t3OrchestrationPrompt(input: {
+@@ -236,7 +257,7 @@ export function t3OrchestrationPrompt(input: {
    const instructions = [
      !input.orchestrationDelivered
        ? orchestrationInstructions(input.hasDeviceTools)
