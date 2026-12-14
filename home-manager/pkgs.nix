@@ -67,6 +67,8 @@
         version = "0.1.0";
         src = inputs.devo;
         cargoLock.lockFile = inputs.devo + "/Cargo.lock";
+        # The e2e tests need a tmux server and /usr/bin/env, which the build sandbox lacks.
+        cargoTestFlags = [ "--bins" ];
       };
       gogcli = pkgs.symlinkJoin {
         name = "gogcli";
