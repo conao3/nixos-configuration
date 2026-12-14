@@ -3,6 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    # babashka comes from the stable channel: its native-image build fails against the glibc static libraries of nixos-unstable.
+    nixpkgs-stable.url = "github:nixos/nixpkgs/nixos-26.11";
     flake-parts.url = "github:hercules-ci/flake-parts"; # has no nixpkgs dependency
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -224,6 +226,9 @@
             overlays = [
               inputs.emacs-overlay.overlays.default
               inputs.nix-msb.overlays.default
+              (final: prev: {
+                inherit (inputs.nixpkgs-stable.legacyPackages.${prev.stdenv.hostPlatform.system}) babashka;
+              })
             ]
             ++ overlaySets.common
             ++ overlaySets.linux;

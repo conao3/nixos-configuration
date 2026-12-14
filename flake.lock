@@ -1863,6 +1863,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-stable_2": {
+      "locked": {
+        "lastModified": 1797089183,
+        "narHash": "sha256-8pBgmprtVWV3hA7J31K7NwHl9W8G9B27mjrBEAHa/yM=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "ff8c1669a92f2e940794464130164ea73ed8c9a6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "ref": "nixos-26.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "nixpkgs_10": {
       "locked": {
         "lastModified": 1796840808,
@@ -2295,6 +2311,7 @@
         "nix-index-database": "nix-index-database",
         "nix-msb": "nix-msb",
         "nixpkgs": "nixpkgs_10",
+        "nixpkgs-stable": "nixpkgs-stable_2",
         "outbound-manifest": "outbound-manifest",
         "overhear": "overhear",
         "pype": "pype",
