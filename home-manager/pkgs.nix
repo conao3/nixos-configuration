@@ -85,6 +85,9 @@
       pick-model = pkgs.writeShellScriptBin "pick-model" ''
         exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py" "$@"
       '';
+      t3-prompt-filter = pkgs.writeShellScriptBin "t3-prompt-filter" ''
+        exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/t3-prompt-filter/t3-prompt-filter.py" "$@"
+      '';
       inherit
         (pkgs.callPackage ../pkgs/dev.nix {
           inherit devo;
@@ -159,6 +162,7 @@
         sqldef
         sqlite
         ssm-session-manager-plugin
+        t3-prompt-filter
         tig
         tokei
         tree

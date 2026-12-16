@@ -12,6 +12,12 @@ let
       exec ${pkgs.python3}/bin/python3 "$script" prompt
     fi
   '';
+  promptFilterCmd = pkgs.writeShellScript "t3-prompt-filter-plugin" ''
+    script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/t3-prompt-filter/t3-prompt-filter.py"
+    if [ -f "$script" ]; then
+      exec ${pkgs.python3}/bin/python3 "$script" "$@"
+    fi
+  '';
   defaultMcpDisabledTools = builtins.concatStringsSep "," [
     "preview_*"
     "t3_preview_*"
@@ -93,12 +99,17 @@ let
             ./t3code-no-choice-tools.patch
             ./t3code-antigravity-hooks.patch
             ./t3code-search-sort-order.patch
+            ./t3code-prompt-filter.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
               --replace-fail \
                 'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";' \
                 'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "${orchestrationPromptCmd}";'
+            substituteInPlace apps/server/src/promptFilter/PromptFilterService.ts \
+              --replace-fail \
+                'const DEFAULT_PROMPT_FILTER_COMMAND = "";' \
+                'const DEFAULT_PROMPT_FILTER_COMMAND = "${promptFilterCmd}";'
             substituteInPlace packages/provider-core/src/server/mcpToolPolicy.ts \
               --replace-fail \
                 'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
