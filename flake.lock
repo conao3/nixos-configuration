@@ -155,11 +155,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797444950,
-        "narHash": "sha256-Hc3ZxI/IZpxnypkaBD+pVsYi8aLaTmgqbW6NU3u1wRs=",
+        "lastModified": 1797445638,
+        "narHash": "sha256-BiJIyG5wQsO7m1JJweheKoEdqhN20IBJ3pma6OAJn0c=",
         "ref": "refs/heads/master",
-        "rev": "cd26b7cca45b010246f019a476f7062b385007f2",
-        "revCount": 18,
+        "rev": "5582187a891b620b28dee20195d2bff614a81143",
+        "revCount": 19,
         "type": "git",
         "url": "ssh://git@github.com/conao3/agent-tools.git"
       },
