@@ -71,9 +71,9 @@ class = "opus"
 provider = "antigravity_agent001"
 launch = "delegate"
 model = "gemini-4-neon"
-status = "limited"
-until = "2026-12-13T03:00:00Z"
-note = "Individual quota reached"
+status = "available"
+until = ""
+note = ""
 
 [[route]]
 id = "opus-opencode-models"
