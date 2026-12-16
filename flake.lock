@@ -2354,11 +2354,11 @@
         "treefmt-nix": "treefmt-nix_6"
       },
       "locked": {
-        "lastModified": 1797413922,
-        "narHash": "sha256-gegAmUxHnNg/9Cz23Rc4FBi7tjM+RXDqDKmqbjrz8yk=",
+        "lastModified": 1797415850,
+        "narHash": "sha256-xjVE+DEzhuvXsSrj/zkHjgv97UrLxCvJ+AOmFaLZUxY=",
         "owner": "conao3",
         "repo": "rust-llm-quota",
-        "rev": "5928f9e83ee27069a44bbf4ad8bef9e0d243cea4",
+        "rev": "75369058aff15e3f2682315debb83efa669989ae",
         "type": "github"
       },
       "original": {
