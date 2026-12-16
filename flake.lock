@@ -2522,11 +2522,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797236915,
-        "narHash": "sha256-F4MA7HIuUVIPYjZBtIPS1vjt45z/2+ot/3OlN7tXG+Q=",
+        "lastModified": 1797446190,
+        "narHash": "sha256-eZglj4Bh6YoA4Vq5fzurvpdWQnc+O2KJjL6lMdEfnbI=",
         "ref": "refs/heads/master",
-        "rev": "7ca179202f7adba24a329de835fa8ebfb835c146",
-        "revCount": 145,
+        "rev": "2f474354e3cb2b08154cc5c096c31749203e8b0d",
+        "revCount": 163,
         "type": "git",
         "url": "ssh://git@github.com/sancode-org/sanmemory.git"
       },
