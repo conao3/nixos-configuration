@@ -155,9 +155,9 @@ provider = "codex_agent001"
 bb_provider = "codex"
 launch = "delegate"
 series = "luna"
-status = "no-balance"
+status = "available"
 until = ""
-note = "codex_agent001 残高なし"
+note = ""
 
 [[route]]
 id = "haiku-claude"
