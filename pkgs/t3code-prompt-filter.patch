@@ -1,0 +1,1206 @@
+diff --git a/apps/server/src/promptFilter/PromptFilterService.test.ts b/apps/server/src/promptFilter/PromptFilterService.test.ts
+new file mode 100644
+index 00000000..83e0d85b
+--- /dev/null
++++ b/apps/server/src/promptFilter/PromptFilterService.test.ts
+@@ -0,0 +1,96 @@
++// @effect-diagnostics nodeBuiltinImport:off - The fixture writes and replaces a real executable.
++import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import * as Effect from "effect/Effect";
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++
++import { apply, manifest } from "./PromptFilterService.ts";
++
++const unavailable = { available: false, options: [] };
++let root: string | undefined;
++
++afterEach(async () => {
++  vi.unstubAllEnvs();
++  if (root) await rm(root, { recursive: true, force: true });
++  root = undefined;
++});
++
++async function plugin(source: string) {
++  root = await mkdtemp(join(tmpdir(), "t3-prompt-filter-"));
++  const command = join(root, "filter.cjs");
++  await writeFile(command, `#!${process.execPath}\n${source}`, { mode: 0o700 });
++  vi.stubEnv("T3_PROMPT_FILTER_COMMAND", ` ${command} `);
++  return command;
++}
++
++it("preserves blank text and reports an explicitly disabled plugin", async () => {
++  vi.stubEnv("T3_PROMPT_FILTER_COMMAND", " ");
++  expect(await Effect.runPromise(manifest)).toEqual(unavailable);
++  expect(await Effect.runPromise(apply({ optionId: "format", text: " \n" }))).toEqual({
++    text: " \n",
++    changed: false,
++  });
++  await expect(
++    Effect.runPromise(apply({ optionId: "format", text: "Draft" })),
++  ).rejects.toMatchObject({
++    detail: "No prompt filter plugin configured.",
++  });
++});
++
++describe.skipIf(process.platform === "win32")("prompt filter executable", () => {
++  it("caches a valid manifest and invalidates the cache when the executable changes", async () => {
++    const command = await plugin(`
++      require("node:fs").appendFileSync(__filename + ".calls", "manifest\\n");
++      console.log(JSON.stringify({ options: [{ id: "format", label: "Format" }] }));
++    `);
++
++    const first = { available: true, options: [{ id: "format", label: "Format" }] };
++    expect(await Effect.runPromise(manifest)).toEqual(first);
++    expect(await Effect.runPromise(manifest)).toEqual(first);
++    expect(await readFile(`${command}.calls`, "utf8")).toBe("manifest\n");
++
++    await writeFile(command, `#!${process.execPath}\nconsole.log('{"options":null}');\n`);
++    expect(await Effect.runPromise(manifest)).toEqual(unavailable);
++  });
++
++  it("passes context to apply and reports stderr and invalid responses", async () => {
++    await plugin(`
++      const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
++      if (request.optionId === "fail") {
++        console.error("Plugin refused the draft.");
++        process.exitCode = 1;
++      } else if (request.optionId === "invalid") {
++        console.log("not JSON");
++      } else {
++        console.log(JSON.stringify({
++          text: [process.argv[2], request.text, request.context.targetModel, request.context.threadTitle,
++            request.context.recentMessages[0].text].join(":"),
++          changed: true,
++        }));
++      }
++    `);
++    const request = {
++      optionId: "format",
++      text: "Draft",
++      context: {
++        targetModel: "example-model",
++        threadTitle: "Example",
++        recentMessages: [{ role: "assistant" as const, text: "Reply" }],
++      },
++    };
++    expect(await Effect.runPromise(apply(request))).toEqual({
++      text: "apply:Draft:example-model:Example:Reply",
++      changed: true,
++    });
++    await expect(Effect.runPromise(apply({ ...request, optionId: "fail" }))).rejects.toMatchObject({
++      detail: "Plugin refused the draft.",
++    });
++    await expect(
++      Effect.runPromise(apply({ ...request, optionId: "invalid" })),
++    ).rejects.toMatchObject({
++      detail: expect.stringContaining("Invalid prompt filter apply response"),
++    });
++  });
++});
+diff --git a/apps/server/src/promptFilter/PromptFilterService.ts b/apps/server/src/promptFilter/PromptFilterService.ts
+new file mode 100644
+index 00000000..8991b8c4
+--- /dev/null
++++ b/apps/server/src/promptFilter/PromptFilterService.ts
+@@ -0,0 +1,172 @@
++// @effect-diagnostics nodeBuiltinImport:off - Plugin discovery uses the local executable bit and the protocol uses Node child-process streams.
++import { spawn } from "node:child_process";
++import * as fs from "node:fs";
++import { homedir } from "node:os";
++import { join } from "node:path";
++
++import {
++  PromptFilterApplyRequest,
++  PromptFilterApplyResult,
++  type PromptFilterManifest,
++  PromptFilterOption,
++} from "@t3tools/contracts";
++import * as Clock from "effect/Clock";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++
++const DEFAULT_PROMPT_FILTER_COMMAND = "";
++const MANIFEST_TTL_MS = 15_000;
++const unavailable: PromptFilterManifest = { available: false, options: [] };
++
++export class PromptFilterError extends Schema.TaggedError<
++  PromptFilterError,
++  { readonly brand: unique symbol }
++>()("PromptFilterError", { detail: Schema.String }) {}
++
++const PluginManifest = Schema.Struct({
++  name: Schema.optionalKey(Schema.String),
++  options: Schema.Array(PromptFilterOption),
++});
++
++const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(PluginManifest));
++const decodeApplyResult = Schema.decodeUnknownEffect(
++  Schema.fromJsonString(PromptFilterApplyResult),
++);
++const encodeApplyRequest = Schema.encodeEffect(Schema.fromJsonString(PromptFilterApplyRequest));
++
++function resolveCommand() {
++  const configured = process.env.T3_PROMPT_FILTER_COMMAND;
++  if (configured !== undefined) return configured.trim();
++
++  const local = join(homedir(), ".t3", "userdata", "plugins", "prompt-filter");
++  try {
++    fs.accessSync(local, fs.constants.X_OK);
++    if (fs.statSync(local).isFile()) return local;
++  } catch {
++    return DEFAULT_PROMPT_FILTER_COMMAND.trim();
++  }
++  return DEFAULT_PROMPT_FILTER_COMMAND.trim();
++}
++
++function manifestCacheKey(command: string) {
++  try {
++    const { mtimeMs, size } = fs.statSync(command);
++    return JSON.stringify([command, mtimeMs, size]);
++  } catch {
++    return command;
++  }
++}
++
++function runPlugin<A>(
++  command: string,
++  operation: "manifest" | "apply",
++  timeoutMs: number,
++  decode: (stdout: string) => Effect.Effect<A, Schema.SchemaError>,
++  input?: string,
++) {
++  return Effect.callback<{ stdout: string; stderr: string }, PromptFilterError>((resume) => {
++    let child;
++    try {
++      child = spawn(command, [operation], { stdio: ["pipe", "pipe", "pipe"] });
++    } catch (cause) {
++      resume(Effect.fail(new PromptFilterError({ detail: String(cause) })));
++      return;
++    }
++
++    let stdout = "";
++    let stderr = "";
++    let inputError: Error | undefined;
++    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
++      stdout += chunk;
++    });
++    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
++      stderr += chunk;
++    });
++    child.stdin.on("error", (error) => {
++      inputError = error;
++    });
++    child.once("error", (error) => {
++      resume(Effect.fail(new PromptFilterError({ detail: error.message })));
++    });
++    child.once("close", (code, signal) => {
++      if (code === 0 && inputError === undefined) {
++        resume(Effect.succeed({ stdout, stderr }));
++      } else {
++        const detail =
++          stderr.trim() ||
++          inputError?.message ||
++          `Prompt filter ${operation} exited with ${signal ?? `status ${code}`}.`;
++        resume(Effect.fail(new PromptFilterError({ detail })));
++      }
++    });
++    child.stdin.end(input);
++    return Effect.sync(() => {
++      child.kill("SIGKILL");
++    });
++  }).pipe(
++    Effect.timeoutOrElse({
++      duration: timeoutMs,
++      orElse: () =>
++        Effect.fail(
++          new PromptFilterError({
++            detail: `Prompt filter ${operation} timed out.`,
++          }),
++        ),
++    }),
++    Effect.flatMap(({ stdout, stderr }) =>
++      decode(stdout).pipe(
++        Effect.mapError(
++          (cause) =>
++            new PromptFilterError({
++              detail:
++                stderr.trim() || `Invalid prompt filter ${operation} response: ${String(cause)}`,
++            }),
++        ),
++      ),
++    ),
++  );
++}
++
++let cachedManifest: { key: string; expiresAt: number; value: PromptFilterManifest } | undefined;
++
++export const manifest = Effect.gen(function* () {
++  const command = resolveCommand();
++  if (!command) return unavailable;
++
++  const key = manifestCacheKey(command);
++  const now = yield* Clock.currentTimeMillis;
++  if (cachedManifest?.key === key && cachedManifest.expiresAt > now) {
++    return cachedManifest.value;
++  }
++
++  return yield* runPlugin(command, "manifest", 5_000, decodeManifest).pipe(
++    Effect.flatMap(({ name, options }) =>
++      Clock.currentTimeMillis.pipe(
++        Effect.map((completedAt): PromptFilterManifest => {
++          const value = { available: options.length > 0, ...(name ? { name } : {}), options };
++          cachedManifest = { key, expiresAt: completedAt + MANIFEST_TTL_MS, value };
++          return value;
++        }),
++      ),
++    ),
++    Effect.catch((error) =>
++      Effect.logWarning("Prompt filter manifest failed", { detail: error.detail }).pipe(
++        Effect.as(unavailable),
++      ),
++    ),
++  );
++});
++
++export const apply = Effect.fnUntraced(function* (request: PromptFilterApplyRequest) {
++  if (request.text.trim().length === 0) return { text: request.text, changed: false };
++
++  const command = resolveCommand();
++  if (!command) {
++    return yield* new PromptFilterError({ detail: "No prompt filter plugin configured." });
++  }
++
++  const input = yield* encodeApplyRequest(request).pipe(
++    Effect.mapError((cause) => new PromptFilterError({ detail: String(cause) })),
++  );
++  return yield* runPlugin(command, "apply", 60_000, decodeApplyResult, input);
++});
+diff --git a/apps/server/src/promptFilter/http.ts b/apps/server/src/promptFilter/http.ts
+new file mode 100644
+index 00000000..6d3295ea
+--- /dev/null
++++ b/apps/server/src/promptFilter/http.ts
+@@ -0,0 +1,39 @@
++import {
++  AuthOrchestrationOperateScope,
++  AuthOrchestrationReadScope,
++  EnvironmentHttpApi,
++} from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
++
++import {
++  annotateEnvironmentRequest,
++  failEnvironmentInternal,
++  requireEnvironmentScope,
++} from "../auth/http.ts";
++import * as PromptFilterService from "./PromptFilterService.ts";
++
++export const promptFilterHttpApiLayer = HttpApiBuilder.group(
++  EnvironmentHttpApi,
++  "promptFilter",
++  (handlers) =>
++    handlers
++      .handle(
++        "manifest",
++        Effect.fn("environment.promptFilter.manifest")(function* ({ endpoint }) {
++          yield* annotateEnvironmentRequest(endpoint.name);
++          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
++          return yield* PromptFilterService.manifest;
++        }),
++      )
++      .handle(
++        "apply",
++        Effect.fn("environment.promptFilter.apply")(function* ({ endpoint, payload }) {
++          yield* annotateEnvironmentRequest(endpoint.name);
++          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
++          return yield* PromptFilterService.apply(payload).pipe(
++            Effect.catch((error) => failEnvironmentInternal("internal_error", error, error.detail)),
++          );
++        }),
++      ),
++);
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index d06186be..8e3c30a6 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -53,6 +53,7 @@ import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
+ import * as SpeechService from "./speech/SpeechService.ts";
+ import * as CloudSpeech from "./speech/CloudSpeech.ts";
+ import { speechHttpApiLayer } from "./speech/http.ts";
++import { promptFilterHttpApiLayer } from "./promptFilter/http.ts";
+ import { speechStreamRouteLayer } from "./speech/stream.ts";
+ import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
+ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+@@ -879,6 +880,7 @@ const layerMakeRoutes = Layer.mergeAll(
+       Layer.provide(PullRequestHttp.layer),
+       Layer.provide(ProjectHttp.layer),
+       Layer.provide(speechHttpApiLayer),
++      Layer.provide(promptFilterHttpApiLayer),
+       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
+       Layer.provide(AuthHttp.layerAuthenticatedAuth),
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index f0da4279..3a1558f6 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -36,6 +36,7 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
+ import { useRightPanelActions } from "./chat/useRightPanelActions";
+ import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
+ import { useComposerSend } from "./chat/useComposerSend";
++import { usePromptFilter } from "./chat/usePromptFilter";
+ import { useComposerResume } from "./chat/useComposerResume";
+ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
+ import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
+@@ -3080,7 +3081,20 @@ export default function ChatView(props: ChatViewProps) {
+     scrollToEnd,
+     setThreadError,
+   });
++  const promptFilter = usePromptFilter(environmentId, {
++    ...(activeThread ? { threadTitle: activeThread.title } : {}),
++    ...(serverProjection
++      ? {
++          recentMessages: serverProjection.messages
++            .flatMap(({ role, text }) =>
++              role === "system" || !text.trim() ? [] : [{ role, text }],
++            )
++            .slice(-4),
++        }
++      : {}),
++  });
+   const { onSend, captureDetachedSend } = useComposerSend({
++    promptFilter,
+     environmentId,
+     routeThreadKey,
+     currentRouteThreadKeyRef,
+@@ -3798,6 +3812,7 @@ export default function ChatView(props: ChatViewProps) {
+                             ) : null}
+                             {!composerMounted ? null : (
+                               <ChatComposer
++                                promptFilter={promptFilter}
+                                 canOperateThread={canOperateThread}
+                                 reportedModelSelection={reportedModelSelection}
+                                 multipleModelSelections={multipleModelSelections}
+@@ -3834,6 +3849,7 @@ export default function ChatView(props: ChatViewProps) {
+                                   (setupQueueSendThreadKey !== null &&
+                                     setupQueueSendThreadKey === activeThreadKey) ||
+                                   queuedRunEdit.isSaving ||
++                                  promptFilter.isFiltering ||
+                                   isResuming
+                                 }
+                                 canResume={canResume}
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 85a7f617..0e3565ac 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
+ import { useDictationShortcut } from "../../speech/useDictationShortcut";
+ import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
+ import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
++import { ComposerPromptFilterButton } from "./ComposerPromptFilterButton";
++import { canFilterPrompt, promptFilterErrorDetail, type PromptFilter } from "./usePromptFilter";
+ import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
+ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+ import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
+@@ -368,6 +370,7 @@ export interface ChatComposerHandle {
+ }
+ 
+ export interface ChatComposerProps {
++  promptFilter: PromptFilter;
+   composerDraftTarget: ScopedThreadRef | DraftId;
+   environmentId: EnvironmentId;
+   canOperateThread: boolean;
+@@ -522,6 +525,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   const gt = useGT();
+   const m = useMessages();
+   const {
++    promptFilter,
+     composerDraftTarget,
+     environmentId,
+     canOperateThread,
+@@ -2009,6 +2013,41 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     },
+   });
+   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
++  const canRewritePrompt =
++    canOperateThread &&
++    !isSendBusy &&
++    !voiceInputActive &&
++    !activePendingProgress &&
++    canFilterPrompt(prompt);
++
++  const rewritePrompt = async () => {
++    const draftText = promptRef.current;
++    if (!canRewritePrompt || !canFilterPrompt(draftText) || promptFilter.isFilterInFlight()) return;
++    try {
++      const { text } = await promptFilter.applyFilter({
++        text: draftText,
++        targetModel: selectedModel,
++      });
++      if (
++        !composerMountedRef.current ||
++        composerDraftTargetKeyRef.current !== composerDraftTargetKey ||
++        promptRef.current !== draftText
++      )
++        return;
++      if (applyPromptReplacement(0, draftText.length, text, { expectedText: draftText })) {
++        promptFilter.lastPreviewFilteredTextRef.current = {
++          draftKey: composerDraftTargetKey,
++          text: text.trim(),
++        };
++      }
++    } catch (error) {
++      toastManager.add({
++        type: "error",
++        title: gt("Prompt filter failed"),
++        description: promptFilterErrorDetail(error),
++      });
++    }
++  };
+   // A compact footer gives the dictation capsule the whole row beside the send button.
+   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
+   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
+@@ -4107,6 +4146,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     keepFullHistory={props.keepFullHistory}
+                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
+                   >
++                    <ComposerPromptFilterButton
++                      promptFilter={promptFilter}
++                      compact={isComposerPrimaryActionsCompact}
++                      canRewrite={canRewritePrompt}
++                      onRewrite={() => void rewritePrompt()}
++                    />
+                     {speechInput.available ? (
+                       <>
+                         <ComposerSpeechRecordingPill
+diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
+new file mode 100644
+index 00000000..d91ff87f
+--- /dev/null
++++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
+@@ -0,0 +1,92 @@
++import { useGT } from "gt-react";
++import { SparklesIcon } from "lucide-react";
++
++import {
++  Menu,
++  MenuGroup,
++  MenuGroupLabel,
++  MenuItem,
++  MenuPopup,
++  MenuRadioGroup,
++  MenuRadioItem,
++  MenuSeparator,
++  MenuTrigger,
++} from "../ui/menu";
++import { Spinner } from "../ui/spinner";
++import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
++import { ComposerControl } from "./ComposerControl";
++import type { PromptFilter } from "./usePromptFilter";
++
++export function ComposerPromptFilterButton({
++  promptFilter,
++  compact,
++  canRewrite,
++  onRewrite,
++}: {
++  promptFilter: PromptFilter;
++  compact: boolean;
++  canRewrite: boolean;
++  onRewrite: () => void;
++}) {
++  const gt = useGT();
++  const { available, manifest, isFiltering, selectedOption, setSelectedOptionId } = promptFilter;
++  if (!available) return null;
++
++  const title = manifest.name ?? gt("Prompt filter");
++  return (
++    <Menu>
++      <Tooltip>
++        <TooltipTrigger
++          render={
++            <MenuTrigger
++              disabled={isFiltering}
++              render={
++                <ComposerControl
++                  aria-label={title}
++                  size="xs"
++                  className={
++                    selectedOption ? "text-primary hover:text-primary dark:text-primary" : undefined
++                  }
++                />
++              }
++            >
++              {isFiltering ? <Spinner size="xs" /> : <SparklesIcon aria-hidden />}
++              {isFiltering
++                ? gt("Filtering...")
++                : (selectedOption?.label ?? (!compact && gt("Filter")))}
++            </MenuTrigger>
++          }
++        />
++        <TooltipPopup side="top">{title}</TooltipPopup>
++      </Tooltip>
++      <MenuPopup side="top" align="end">
++        <MenuGroup>
++          <MenuGroupLabel>{title}</MenuGroupLabel>
++          <MenuRadioGroup
++            value={selectedOption?.id ?? ""}
++            onValueChange={(value) => {
++              if (typeof value === "string") setSelectedOptionId(value || null);
++            }}
++          >
++            <MenuRadioItem value="">
++              <span className="block">{gt("Off")}</span>
++              <span className="block text-xs text-muted-foreground">{gt("Send directly")}</span>
++            </MenuRadioItem>
++            {manifest.options.map((option) => (
++              <MenuRadioItem key={option.id} value={option.id}>
++                <span className="block">{option.label}</span>
++                {option.description && (
++                  <span className="block text-xs text-muted-foreground">{option.description}</span>
++                )}
++              </MenuRadioItem>
++            ))}
++          </MenuRadioGroup>
++        </MenuGroup>
++        <MenuSeparator />
++        <MenuItem disabled={!canRewrite || !selectedOption || isFiltering} onClick={onRewrite}>
++          {gt("Rewrite draft now")}
++        </MenuItem>
++      </MenuPopup>
++    </Menu>
++  );
++}
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 1a233947..f02fc8cc 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -109,6 +109,7 @@ import {
+   referencedThreadContexts,
+ } from "./composerSend.logic";
+ import { useMultipleModelSend } from "./useMultipleModelSend";
++import { canFilterPrompt, promptFilterErrorDetail, type PromptFilter } from "./usePromptFilter";
+ import type { SideChatMessage } from "./useSideChat";
+ import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
+ import {
+@@ -199,6 +200,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
+ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
+ 
+ interface ComposerSendInput {
++  readonly promptFilter: PromptFilter;
+   readonly environmentId: EnvironmentId;
+   readonly routeThreadKey: string;
+   readonly currentRouteThreadKeyRef: { readonly current: string | null };
+@@ -302,6 +304,7 @@ interface ComposerSendInput {
+  */
+ export function useComposerSend(input: ComposerSendInput) {
+   const {
++    promptFilter,
+     environmentId,
+     routeThreadKey,
+     currentRouteThreadKeyRef,
+@@ -429,6 +432,7 @@ export function useComposerSend(input: ComposerSendInput) {
+     },
+   ) => {
+     e?.preventDefault();
++    if (promptFilter.isFilterInFlight()) return;
+     // What the user pressed send on; uploads below can take a while, and a redirect must not
+     // decline approvals for a draft that changed meanwhile.
+     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
+@@ -1005,8 +1009,8 @@ export function useComposerSend(input: ComposerSendInput) {
+       reviewComments: composerReviewCommentsSnapshot,
+       threadContexts: composerThreadContextsSnapshot,
+       environmentContexts: composerEnvironmentContextsSnapshot,
+-      messageText: messageTextForSend,
+     } = sendSnapshot;
++    let messageTextForSend = sendSnapshot.messageText;
+     const {
+       missingWorktreeBaseBranch,
+       baseBranchForWorktree,
+@@ -1056,6 +1060,48 @@ export function useComposerSend(input: ComposerSendInput) {
+     const outgoingMessageContext = buildOutgoingMessageContext(
+       composerAttachmentsSnapshot.map((attachment) => attachment.id),
+     );
++    const draftBeforePreparation = useComposerDraftStore
++      .getState()
++      .getComposerDraft(composerDraftTarget);
++    const draftChangedDuringPreparation = () => {
++      if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
++        return true;
++      const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
++      return composerDraftContentChanged(draftBeforePreparation, draft);
++    };
++    if (sendInFlightRef.current || promptFilter.isFilterInFlight()) return;
++    const lastPreview = promptFilter.lastPreviewFilteredTextRef.current;
++    const sameDraft = lastPreview?.draftKey === composerTargetKey(composerDraftTarget);
++    if (sameDraft) promptFilter.lastPreviewFilteredTextRef.current = null;
++    if (
++      promptFilter.selectedOptionId !== null &&
++      canFilterPrompt(promptAtSend) &&
++      canFilterPrompt(messageTextForSend) &&
++      !(
++        sameDraft &&
++        (lastPreview.text === messageTextForSend.trim() ||
++          (!directAnnotation && lastPreview.text === promptAtSend.trim()))
++      )
++    ) {
++      sendInFlightRef.current = true;
++      try {
++        const filtered = await promptFilter.applyFilter({
++          text: messageTextForSend,
++          targetModel: ctxSelectedModel,
++        });
++        if (draftChangedDuringPreparation()) return;
++        messageTextForSend = filtered.text;
++      } catch (error) {
++        toastManager.add({
++          type: "error",
++          title: m(msg("Prompt filter failed")),
++          description: promptFilterErrorDetail(error),
++        });
++        return;
++      } finally {
++        sendInFlightRef.current = false;
++      }
++    }
+     const messageIdForSend = newMessageId();
+     const messageCreatedAt = new Date().toISOString();
+     const outgoingMessageText = formatOutgoingPrompt({
+@@ -1093,15 +1139,6 @@ export function useComposerSend(input: ComposerSendInput) {
+       multipleTargets.push(resolved);
+     }
+ 
+-    const draftBeforePreparation = useComposerDraftStore
+-      .getState()
+-      .getComposerDraft(composerDraftTarget);
+-    const draftChangedDuringPreparation = () => {
+-      if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
+-        return true;
+-      const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+-      return composerDraftContentChanged(draftBeforePreparation, draft);
+-    };
+     sendInFlightRef.current = true;
+     const sendGeneration = ++composerSendGenerationRef.current;
+     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
+@@ -1760,6 +1797,7 @@ export function useComposerSend(input: ComposerSendInput) {
+   const onSendLatest = useStableCallback(onSend);
+   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
+     args[0]?.preventDefault();
++    if (promptFilter.isFilterInFlight()) return;
+     const refresh =
+       args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
+         ? null
+diff --git a/apps/web/src/components/chat/usePromptFilter.ts b/apps/web/src/components/chat/usePromptFilter.ts
+new file mode 100644
+index 00000000..a9660c7c
+--- /dev/null
++++ b/apps/web/src/components/chat/usePromptFilter.ts
+@@ -0,0 +1,153 @@
++import type { PreparedConnection } from "@t3tools/client-runtime/connection";
++import {
++  applyEnvironmentPromptFilter,
++  getEnvironmentPromptFilterManifest,
++} from "@t3tools/client-runtime/prompt-filter";
++import {
++  EnvironmentInternalError,
++  type EnvironmentId,
++  type PromptFilterContext,
++  type PromptFilterManifest,
++} from "@t3tools/contracts";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++
++import { runEnvironmentSpeech } from "~/speech/runEnvironmentSpeech";
++import { usePreparedConnection } from "~/state/session";
++
++const unavailable: PromptFilterManifest = { available: false, options: [] };
++const manifestRequests = new WeakMap<PreparedConnection, Promise<PromptFilterManifest>>();
++const selectionKey = "t3code.promptFilter.optionId";
++const selectionListeners = new Set<() => void>();
++let selection: string | null = null;
++
++function readSelection() {
++  try {
++    return window.localStorage.getItem(selectionKey);
++  } catch {
++    return selection;
++  }
++}
++
++selection = readSelection();
++
++function updateSelection(optionId: string | null) {
++  if (selection === optionId) return;
++  selection = optionId;
++  for (const listener of selectionListeners) listener();
++}
++
++function syncSelection(event: StorageEvent) {
++  if (event.key === selectionKey || event.key === null) updateSelection(readSelection());
++}
++
++function subscribeToSelection(listener: () => void) {
++  if (selectionListeners.size === 0) window.addEventListener("storage", syncSelection);
++  selectionListeners.add(listener);
++  updateSelection(readSelection());
++  return () => {
++    selectionListeners.delete(listener);
++    if (selectionListeners.size === 0) window.removeEventListener("storage", syncSelection);
++  };
++}
++
++function setSelectedOptionId(optionId: string | null) {
++  try {
++    if (optionId === null) window.localStorage.removeItem(selectionKey);
++    else window.localStorage.setItem(selectionKey, optionId);
++  } catch {
++    // The selection still works across composers in this page.
++  }
++  updateSelection(optionId);
++}
++
++function getManifest(prepared: PreparedConnection) {
++  const cached = manifestRequests.get(prepared);
++  if (cached) return cached;
++  const request = runEnvironmentSpeech(getEnvironmentPromptFilterManifest(prepared)).catch(
++    () => unavailable,
++  );
++  manifestRequests.set(prepared, request);
++  return request;
++}
++
++export function canFilterPrompt(text: string) {
++  const trimmed = text.trim();
++  return trimmed.length > 0 && !trimmed.startsWith("/");
++}
++
++const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
++
++export function promptFilterErrorDetail(error: unknown) {
++  if (isEnvironmentInternalError(error) && error.detail) return error.detail;
++  return error instanceof Error ? error.message : String(error);
++}
++
++export function usePromptFilter(
++  environmentId: EnvironmentId,
++  threadContext: Omit<PromptFilterContext, "targetModel">,
++) {
++  const prepared = Option.getOrUndefined(usePreparedConnection(environmentId));
++  const [resolved, setResolved] = useState<{
++    prepared: PreparedConnection;
++    manifest: PromptFilterManifest;
++  } | null>(null);
++
++  useEffect(() => {
++    if (!prepared) return;
++    let active = true;
++    void getManifest(prepared).then((manifest) => {
++      if (active) setResolved({ prepared, manifest });
++    });
++    return () => {
++      active = false;
++    };
++  }, [prepared]);
++
++  const manifest =
++    resolved !== null && resolved.prepared === prepared ? resolved.manifest : unavailable;
++  const savedSelection = useSyncExternalStore(
++    subscribeToSelection,
++    () => selection,
++    () => null,
++  );
++  const selectedOption = manifest.options.find(({ id }) => id === savedSelection) ?? null;
++  const selectedOptionId = selectedOption?.id ?? null;
++  const lastPreviewFilteredTextRef = useRef<{ draftKey: string; text: string } | null>(null);
++  const filteringInFlight = useRef(false);
++  const [isFiltering, setIsFiltering] = useState(false);
++
++  async function applyFilter(input: { text: string; targetModel: string }) {
++    if (!prepared || selectedOptionId === null) throw new Error("No prompt filter selected.");
++    if (filteringInFlight.current) throw new Error("A prompt filter is already running.");
++    filteringInFlight.current = true;
++    setIsFiltering(true);
++    try {
++      return await runEnvironmentSpeech(
++        applyEnvironmentPromptFilter(prepared, {
++          optionId: selectedOptionId,
++          text: input.text,
++          context: { ...threadContext, targetModel: input.targetModel },
++        }),
++      );
++    } finally {
++      filteringInFlight.current = false;
++      setIsFiltering(false);
++    }
++  }
++
++  return {
++    manifest,
++    available: manifest.available,
++    selectedOption,
++    selectedOptionId,
++    setSelectedOptionId,
++    isFiltering,
++    isFilterInFlight: () => filteringInFlight.current,
++    applyFilter,
++    lastPreviewFilteredTextRef,
++  };
++}
++
++export type PromptFilter = ReturnType<typeof usePromptFilter>;
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index c9aebc46..fbceb240 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -12462,5 +12462,11 @@
+   "27d76249d09eb69f": "Review-Leitfaden bereit",
+   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
+   "b7df38b7d8792d78": "Leitfaden öffnen",
+-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
++  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
++  "bf4c9c673ed2398c": "Promptfilter",
++  "ee5e4e00dc3a1f0f": "Wird gefiltert …",
++  "e6f6be1b188a8c24": "Filter",
++  "cbd4e55105cb74d2": "Direkt senden",
++  "5674bd1c2ef33e6d": "Entwurf jetzt umformulieren",
++  "ced19faf799f7cdd": "Promptfilter fehlgeschlagen"
+ }
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index 0808df7e..85a05d85 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -12471,5 +12471,11 @@
+   "27d76249d09eb69f": "Review guide ready",
+   "faa3bb26abb39c93": "Review guide failed",
+   "b7df38b7d8792d78": "Open guide",
+-  "9e91e9a77b664e4e": "Could not start a review guide"
++  "9e91e9a77b664e4e": "Could not start a review guide",
++  "bf4c9c673ed2398c": "Prompt filter",
++  "ee5e4e00dc3a1f0f": "Filtering...",
++  "e6f6be1b188a8c24": "Filter",
++  "cbd4e55105cb74d2": "Send directly",
++  "5674bd1c2ef33e6d": "Rewrite draft now",
++  "ced19faf799f7cdd": "Prompt filter failed"
+ }
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 88f66071..77c97c9f 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -12457,5 +12457,11 @@
+   "27d76249d09eb69f": "Guía de revisión lista",
+   "faa3bb26abb39c93": "Falló la guía de revisión",
+   "b7df38b7d8792d78": "Abrir guía",
+-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
++  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
++  "bf4c9c673ed2398c": "Filtro de prompts",
++  "ee5e4e00dc3a1f0f": "Filtrando…",
++  "e6f6be1b188a8c24": "Filtro",
++  "cbd4e55105cb74d2": "Enviar directamente",
++  "5674bd1c2ef33e6d": "Reescribir el borrador ahora",
++  "ced19faf799f7cdd": "Error al filtrar el prompt"
+ }
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 114dd21e..329ea032 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -12462,5 +12462,11 @@
+   "27d76249d09eb69f": "Guide de revue prêt",
+   "faa3bb26abb39c93": "Échec du guide de revue",
+   "b7df38b7d8792d78": "Ouvrir le guide",
+-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
++  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
++  "bf4c9c673ed2398c": "Filtre de prompts",
++  "ee5e4e00dc3a1f0f": "Filtrage…",
++  "e6f6be1b188a8c24": "Filtre",
++  "cbd4e55105cb74d2": "Envoyer directement",
++  "5674bd1c2ef33e6d": "Réécrire le brouillon maintenant",
++  "ced19faf799f7cdd": "Échec du filtrage du prompt"
+ }
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index e2073330..d882b1e9 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -12411,5 +12411,11 @@
+   "27d76249d09eb69f": "レビューガイドの準備ができました",
+   "faa3bb26abb39c93": "レビューガイドの作成に失敗しました",
+   "b7df38b7d8792d78": "ガイドを開く",
+-  "9e91e9a77b664e4e": "レビューガイドを開始できませんでした"
++  "9e91e9a77b664e4e": "レビューガイドを開始できませんでした",
++  "bf4c9c673ed2398c": "プロンプトフィルター",
++  "ee5e4e00dc3a1f0f": "フィルターを適用中…",
++  "e6f6be1b188a8c24": "フィルター",
++  "cbd4e55105cb74d2": "そのまま送信",
++  "5674bd1c2ef33e6d": "下書きを書き直す",
++  "ced19faf799f7cdd": "プロンプトフィルターの適用に失敗しました"
+ }
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index d0c34a39..02d45fbb 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -12406,5 +12406,11 @@
+   "27d76249d09eb69f": "검토 가이드 준비됨",
+   "faa3bb26abb39c93": "검토 가이드 실패",
+   "b7df38b7d8792d78": "가이드 열기",
+-  "9e91e9a77b664e4e": "검토 가이드를 시작할 수 없습니다"
++  "9e91e9a77b664e4e": "검토 가이드를 시작할 수 없습니다",
++  "bf4c9c673ed2398c": "프롬프트 필터",
++  "ee5e4e00dc3a1f0f": "필터링 중…",
++  "e6f6be1b188a8c24": "필터",
++  "cbd4e55105cb74d2": "바로 보내기",
++  "5674bd1c2ef33e6d": "지금 초안 다시 쓰기",
++  "ced19faf799f7cdd": "프롬프트 필터 적용 실패"
+ }
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index d32f4d0a..6ebfd3cd 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -12462,5 +12462,11 @@
+   "27d76249d09eb69f": "Guia de revisão pronto",
+   "faa3bb26abb39c93": "O guia de revisão falhou",
+   "b7df38b7d8792d78": "Abrir guia",
+-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
++  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
++  "bf4c9c673ed2398c": "Filtro de prompts",
++  "ee5e4e00dc3a1f0f": "Filtrando…",
++  "e6f6be1b188a8c24": "Filtro",
++  "cbd4e55105cb74d2": "Enviar diretamente",
++  "5674bd1c2ef33e6d": "Reescrever o rascunho agora",
++  "ced19faf799f7cdd": "Falha ao filtrar o prompt"
+ }
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index c000355e..b686db1b 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -12462,5 +12462,11 @@
+   "27d76249d09eb69f": "Гид по ревью готов",
+   "faa3bb26abb39c93": "Не удалось создать гид по ревью",
+   "b7df38b7d8792d78": "Открыть гид",
+-  "9e91e9a77b664e4e": "Не удалось запустить гид по ревью"
++  "9e91e9a77b664e4e": "Не удалось запустить гид по ревью",
++  "bf4c9c673ed2398c": "Фильтр запросов",
++  "ee5e4e00dc3a1f0f": "Фильтрация…",
++  "e6f6be1b188a8c24": "Фильтр",
++  "cbd4e55105cb74d2": "Отправить сразу",
++  "5674bd1c2ef33e6d": "Переписать черновик сейчас",
++  "ced19faf799f7cdd": "Не удалось применить фильтр запросов"
+ }
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index a9bfc4ce..191a7f15 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -12469,5 +12469,11 @@
+   "27d76249d09eb69f": "Granskningsguiden är klar",
+   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
+   "b7df38b7d8792d78": "Öppna guiden",
+-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
++  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
++  "bf4c9c673ed2398c": "Promptfilter",
++  "ee5e4e00dc3a1f0f": "Filtrerar …",
++  "e6f6be1b188a8c24": "Filter",
++  "cbd4e55105cb74d2": "Skicka direkt",
++  "5674bd1c2ef33e6d": "Skriv om utkastet nu",
++  "ced19faf799f7cdd": "Promptfiltret misslyckades"
+ }
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index 2169040a..b607253d 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -12488,5 +12488,11 @@
+   "27d76249d09eb69f": "审查导览已就绪",
+   "faa3bb26abb39c93": "审查导览生成失败",
+   "b7df38b7d8792d78": "打开导览",
+-  "9e91e9a77b664e4e": "无法开始生成审查导览"
++  "9e91e9a77b664e4e": "无法开始生成审查导览",
++  "bf4c9c673ed2398c": "提示词过滤器",
++  "ee5e4e00dc3a1f0f": "正在过滤…",
++  "e6f6be1b188a8c24": "过滤",
++  "cbd4e55105cb74d2": "直接发送",
++  "5674bd1c2ef33e6d": "立即改写草稿",
++  "ced19faf799f7cdd": "提示词过滤失败"
+ }
+diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
+index 92fad6b5..e95e3ee5 100644
+--- a/packages/client-runtime/package.json
++++ b/packages/client-runtime/package.json
+@@ -191,6 +191,10 @@
+       "types": "./src/providerSubProviders.ts",
+       "default": "./src/providerSubProviders.ts"
+     },
++    "./prompt-filter": {
++      "types": "./src/prompt-filter/index.ts",
++      "default": "./src/prompt-filter/index.ts"
++    },
+     "./voice-input": {
+       "types": "./src/voice-input/index.ts",
+       "default": "./src/voice-input/index.ts"
+diff --git a/packages/client-runtime/src/prompt-filter/environment.ts b/packages/client-runtime/src/prompt-filter/environment.ts
+new file mode 100644
+index 00000000..dcb3f955
+--- /dev/null
++++ b/packages/client-runtime/src/prompt-filter/environment.ts
+@@ -0,0 +1,45 @@
++import type { PromptFilterApplyRequest } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++
++import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
++import type { PreparedConnection } from "../connection/model.ts";
++import * as ManagedRelay from "../relay/managedRelay.ts";
++import { executeAuthenticatedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
++
++const request = Effect.fnUntraced(function* <A, E>(
++  input: Omit<
++    Parameters<typeof executeAuthenticatedEnvironmentHttpRequest<"promptFilter", A, E, never>>[0],
++    "group" | "signer" | "remoteAuthorization"
++  >,
++) {
++  return yield* executeAuthenticatedEnvironmentHttpRequest({
++    ...input,
++    group: "promptFilter",
++    signer: yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner),
++    remoteAuthorization: yield* Effect.serviceOption(
++      RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
++    ),
++    requestInit: { redirect: "error" },
++  });
++});
++
++export const getEnvironmentPromptFilterManifest = (prepared: PreparedConnection) =>
++  request({
++    prepared,
++    method: "GET",
++    timeoutMs: 10_000,
++    url: (urls) => urls.manifest(),
++    request: ({ client, headers }) => client.manifest({ headers }),
++  });
++
++export const applyEnvironmentPromptFilter = (
++  prepared: PreparedConnection,
++  payload: PromptFilterApplyRequest,
++) =>
++  request({
++    prepared,
++    method: "POST",
++    timeoutMs: 65_000,
++    url: (urls) => urls.apply(),
++    request: ({ client, headers }) => client.apply({ headers, payload }),
++  });
+diff --git a/packages/client-runtime/src/prompt-filter/index.ts b/packages/client-runtime/src/prompt-filter/index.ts
+new file mode 100644
+index 00000000..931703d9
+--- /dev/null
++++ b/packages/client-runtime/src/prompt-filter/index.ts
+@@ -0,0 +1 @@
++export { applyEnvironmentPromptFilter, getEnvironmentPromptFilterManifest } from "./environment.ts";
+diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
+index 2a6c0dc4..afaa63c8 100644
+--- a/packages/contracts/src/environmentHttp.ts
++++ b/packages/contracts/src/environmentHttp.ts
+@@ -71,6 +71,11 @@ import {
+   EnvironmentSpeechStatus,
+   EnvironmentSpeechTranscriptionResult,
+ } from "./speech.ts";
++import {
++  PromptFilterApplyRequest,
++  PromptFilterApplyResult,
++  PromptFilterManifest,
++} from "./promptFilter.ts";
+ import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
+ import { SecretReference } from "./secretReference.ts";
+ import {
+@@ -851,6 +856,23 @@ export class EnvironmentVoiceBodyLimit extends HttpApiMiddleware.Service<Environ
+   { error: EnvironmentRequestInvalidError },
+ ) {}
+ 
++export class EnvironmentPromptFilterHttpApi extends HttpApiGroup.make("promptFilter")
++  .add(
++    HttpApiEndpoint.get("manifest", "/api/prompt-filter/manifest", {
++      headers: OptionalBearerHeaders,
++      success: PromptFilterManifest,
++      error: EnvironmentScopedOperationErrors,
++    }).middleware(EnvironmentAuthenticatedAuth),
++  )
++  .add(
++    HttpApiEndpoint.post("apply", "/api/prompt-filter/apply", {
++      headers: OptionalBearerHeaders,
++      payload: PromptFilterApplyRequest,
++      success: PromptFilterApplyResult,
++      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
++    }).middleware(EnvironmentAuthenticatedAuth),
++  ) {}
++
+ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
+   .add(
+     HttpApiEndpoint.get("cloudKeys", "/api/voice/cloud/keys", {
+@@ -1108,6 +1130,7 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
+   .add(EnvironmentPullRequestsHttpApi)
+   .add(EnvironmentProjectsHttpApi)
+   .add(EnvironmentVoiceHttpApi)
++  .add(EnvironmentPromptFilterHttpApi)
+   .add(EnvironmentConnectHttpApi)
+   .add(EnvironmentWebhooksHttpApi)
+   .add(EnvironmentPeerLinkHttpApi) {}
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index d7af4329..8bca69bc 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -34,6 +34,7 @@ export * from "./vcs.ts";
+ export * from "./sourceControl.ts";
+ export * from "./projectClone.ts";
+ export * from "./speech.ts";
++export * from "./promptFilter.ts";
+ export * from "./pullRequest.ts";
+ export * from "./pullRequestReviewGuide.ts";
+ export * from "./issue.ts";
+diff --git a/packages/contracts/src/promptFilter.ts b/packages/contracts/src/promptFilter.ts
+new file mode 100644
+index 00000000..c160e41f
+--- /dev/null
++++ b/packages/contracts/src/promptFilter.ts
+@@ -0,0 +1,43 @@
++import * as Schema from "effect/Schema";
++
++import { TrimmedNonEmptyString } from "./baseSchemas.ts";
++
++export const PromptFilterOption = Schema.Struct({
++  id: TrimmedNonEmptyString,
++  label: Schema.String,
++  description: Schema.optionalKey(Schema.String),
++});
++export type PromptFilterOption = typeof PromptFilterOption.Type;
++
++export const PromptFilterManifest = Schema.Struct({
++  available: Schema.Boolean,
++  name: Schema.optionalKey(Schema.String),
++  options: Schema.Array(PromptFilterOption),
++});
++export type PromptFilterManifest = typeof PromptFilterManifest.Type;
++
++export const PromptFilterContextMessage = Schema.Struct({
++  role: Schema.Literals(["user", "assistant"]),
++  text: Schema.String,
++});
++export type PromptFilterContextMessage = typeof PromptFilterContextMessage.Type;
++
++export const PromptFilterContext = Schema.Struct({
++  targetModel: Schema.optionalKey(Schema.String),
++  threadTitle: Schema.optionalKey(Schema.String),
++  recentMessages: Schema.optionalKey(Schema.Array(PromptFilterContextMessage)),
++});
++export type PromptFilterContext = typeof PromptFilterContext.Type;
++
++export const PromptFilterApplyRequest = Schema.Struct({
++  optionId: Schema.String,
++  text: Schema.String,
++  context: Schema.optionalKey(PromptFilterContext),
++});
++export type PromptFilterApplyRequest = typeof PromptFilterApplyRequest.Type;
++
++export const PromptFilterApplyResult = Schema.Struct({
++  text: Schema.String,
++  changed: Schema.Boolean,
++});
++export type PromptFilterApplyResult = typeof PromptFilterApplyResult.Type;
