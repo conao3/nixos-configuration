@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Check NixOS Configuration
@@ -15,14 +18,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Test T3 Code thread monitor
-        run: python3 pkgs/tests/t3-thread-monitor.py
-
-      - name: Test Devin reply notifications
-        run: python3 pkgs/tests/devin-needs-you.py
-
-      - name: Test Vercel Board server
-        run: python3 pkgs/tests/agent-board-server.py
+      - name: Run offline Python tests
+        run: make test
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32.1.0
