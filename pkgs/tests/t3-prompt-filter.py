@@ -57,7 +57,8 @@ if "FAIL_NOW" in prompt:
     print("simulated upstream error", file=sys.stderr)
     sys.exit(7)
 
-print(f"[{model}] 丁寧な表現に変換しました。")
+tag = "output" if "<raw_agent_output>" in prompt else "input"
+print(f"[{tag}:{model}] 変換済みテキスト")
 """,
             encoding="utf-8",
         )
@@ -93,22 +94,31 @@ print(f"[{model}] 丁寧な表現に変換しました。")
             code = tpf.main(args)
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_manifest_lists_hydrogen_and_neon(self) -> None:
+    def test_manifest_lists_input_and_output_options(self) -> None:
         code, out, err = self.run_cli(["manifest"])
         self.assertEqual(code, 0, err)
         manifest = json.loads(out)
         self.assertEqual(manifest["name"], "Call Center Filter")
-        ids = [opt["id"] for opt in manifest["options"]]
-        self.assertEqual(ids, ["hydrogen", "neon"])
+        self.assertEqual(
+            [opt["id"] for opt in manifest["inputOptions"]],
+            ["hydrogen", "hydrogen-medium", "neon", "neon-medium"],
+        )
+        self.assertEqual(
+            [opt["id"] for opt in manifest["outputOptions"]],
+            ["hydrogen", "hydrogen-medium", "neon", "neon-medium", "neon-high"],
+        )
+        self.assertEqual(manifest["options"], manifest["inputOptions"])
 
-    def test_apply_selects_hydrogen_and_neon_models(self) -> None:
-        for opt_id, expected_model in [
-            ("hydrogen", "gemini-4-hydrogen-low"),
-            ("neon", "gemini-4-neon-low"),
+    def test_apply_input_and_output_directions(self) -> None:
+        for direction, opt_id, expected_model in [
+            ("input", "hydrogen", "gemini-4-hydrogen-low"),
+            ("input", "neon-medium", "gemini-4-neon-medium"),
+            ("output", "neon-high", "gemini-4-neon-high"),
         ]:
             payload = {
+                "direction": direction,
                 "optionId": opt_id,
-                "text": "また手抜きしてるじゃん、直して",
+                "text": "テスト用の本文です",
                 "context": {
                     "targetModel": "gpt-6.3-astra",
                     "threadTitle": "Fix null check",
@@ -121,14 +131,13 @@ print(f"[{model}] 丁寧な表現に変換しました。")
             self.assertEqual(code, 0, err)
             result = json.loads(out)
             self.assertTrue(result["changed"])
-            self.assertIn(f"[{expected_model}]", result["text"])
+            self.assertIn(f"[{direction}:{expected_model}]", result["text"])
 
         history_file = self.root / "state" / "t3-prompt-filter" / "history.jsonl"
-        lines = history_file.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 2)
-        first = json.loads(lines[0])
-        self.assertEqual(first["optionId"], "hydrogen")
-        self.assertEqual(first["targetModel"], "gpt-6.3-astra")
+        lines = [json.loads(line) for line in history_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([row["direction"] for row in lines], ["input", "input", "output"])
+        self.assertEqual(lines[2]["optionId"], "neon-high")
 
     def test_apply_propagates_failure_without_hiding_error(self) -> None:
         payload = {"optionId": "hydrogen", "text": "FAIL_NOW"}
@@ -136,35 +145,49 @@ print(f"[{model}] 丁寧な表現に変換しました。")
         self.assertEqual(code, 1)
         self.assertIn("simulated upstream error", err)
 
-    def test_custom_config_overrides_options_and_prompt(self) -> None:
+    def test_custom_config_separates_input_and_output_settings(self) -> None:
         cfg = self.root / "config.toml"
         cfg.write_text(
             """
-name = "Custom Filter"
+name = "Custom Dual Filter"
 history_path = ""
-system_prompt = "Custom system prompt"
 
-[[option]]
-id = "neon-med"
-label = "Neon Medium"
-model = "gemini-4-neon-medium"
-description = "Medium thinking"
+[input]
+system_prompt = "Custom input prompt"
+
+[[input.option]]
+id = "fast"
+label = "Fast In"
+model = "gemini-4-hydrogen-low"
+
+[output]
+system_prompt = "Custom output prompt"
+
+[[output.option]]
+id = "deep"
+label = "Deep Out"
+model = "gemini-4-neon-high"
 """,
             encoding="utf-8",
         )
         code, out, err = self.run_cli(["manifest"])
         self.assertEqual(code, 0, err)
         manifest = json.loads(out)
-        self.assertEqual(manifest["name"], "Custom Filter")
-        self.assertEqual(manifest["options"][0]["id"], "neon-med")
+        self.assertEqual(manifest["name"], "Custom Dual Filter")
+        self.assertEqual([o["id"] for o in manifest["inputOptions"]], ["fast"])
+        self.assertEqual([o["id"] for o in manifest["outputOptions"]], ["deep"])
 
-        code, out, err = self.run_cli(["--model", "neon-med", "hello"])
+        code, out, err = self.run_cli(["--direction", "input", "--model", "fast", "hello"])
         self.assertEqual(code, 0, err)
-        self.assertIn("[gemini-4-neon-medium]", out)
+        self.assertIn("[input:gemini-4-hydrogen-low]", out)
+
+        code, out, err = self.run_cli(["--direction", "output", "--model", "deep", "reply"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("[output:gemini-4-neon-high]", out)
         self.assertFalse((self.root / "state" / "t3-prompt-filter" / "history.jsonl").exists())
 
     def test_blank_text_short_circuits(self) -> None:
-        payload = {"optionId": "neon", "text": "   "}
+        payload = {"direction": "output", "optionId": "neon", "text": "   "}
         code, out, err = self.run_cli(["apply"], stdin_text=json.dumps(payload))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"text": "   ", "changed": False})

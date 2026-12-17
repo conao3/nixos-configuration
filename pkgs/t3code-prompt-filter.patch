@@ -1,5 +1,55 @@
+diff --git a/apps/mobile/src/state/use-thread-composer-state.ts b/apps/mobile/src/state/use-thread-composer-state.ts
+index a26af21009c05e24f6d808c1d162d8dafb99e0d0..62b3cd047d002212df218c870bd5ce60667cada1 100644
+--- a/apps/mobile/src/state/use-thread-composer-state.ts
++++ b/apps/mobile/src/state/use-thread-composer-state.ts
+@@ -30,6 +30,7 @@ import { useEffect, useRef, useState } from "react";
+ import {
+   CommandId,
+   DEFAULT_PROVIDER_INTERACTION_MODE,
++  matchPromptFilterDirective,
+   MessageId,
+   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+   type EnvironmentId,
+@@ -652,6 +653,10 @@ export function useThreadComposerState(input: {
+     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
+     const thread = selectedThreadShell;
+     const text = draft.text.trim();
++    const filterDirective =
++      beforeDispatch === undefined ? matchPromptFilterDirective(text) : undefined;
++    const standaloneFilterDirective =
++      filterDirective !== undefined && !filterDirective.remainder.trim();
+     const attachments = draft.attachments;
+     if (
+       composerAttachmentUploadBlockReason({
+@@ -887,12 +892,16 @@ export function useThreadComposerState(input: {
+         : followUpAction;
+ 
+     // A redirect belongs to the approval it answers; the armed session waits for the next message.
+-    const freshContext = beforeDispatch === undefined && isFreshSessionPending(threadKey);
++    const freshContext =
++      beforeDispatch === undefined &&
++      !standaloneFilterDirective &&
++      isFreshSessionPending(threadKey);
+     const metadata = makeQueuedMessageMetadata();
+     // A fresh session drops the context a compaction would summarize. Only a send the notice
+     // announced compacts, since the notice's minute clock can trail the exact deadline.
+     const compactBeforeSend =
+       compactTokens !== null &&
++      !standaloneFilterDirective &&
+       !freshContext &&
+       followUpDispatchMode === null &&
+       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
+@@ -923,7 +932,7 @@ export function useThreadComposerState(input: {
+     if (freshContext) setFreshSessionPending(threadKey, false);
+     enqueuePromise.then(
+       () => {
+-        setKeepFullHistory(threadKey, false);
++        if (!standaloneFilterDirective) setKeepFullHistory(threadKey, false);
+         scheduleUnusedComposerAttachmentCleanup(attachments);
+       },
+       (error: unknown) => {
 diff --git a/apps/server/src/cli/thread.ts b/apps/server/src/cli/thread.ts
-index 10e9a512..50ba03b3 100644
+index 10e9a512a4cacb7620a9cbd7a8de31ee0af9ac68..50ba03b3d408fe9aee916a61e4e5ed4004ed2a3b 100644
 --- a/apps/server/src/cli/thread.ts
 +++ b/apps/server/src/cli/thread.ts
 @@ -1011,6 +1011,9 @@ const threadSendCommand = Command.make("send", {
@@ -13,7 +63,7 @@ index 10e9a512..50ba03b3 100644
              return yield* finishRun(tools, {
                threadId,
 diff --git a/apps/server/src/mcp/McpInvocationContext.ts b/apps/server/src/mcp/McpInvocationContext.ts
-index 893c17f2..59cf7819 100644
+index 893c17f23311b0d2c2939ed042650af33ab9bc8d..59cf7819e305543660b22a395249ad5860783b64 100644
 --- a/apps/server/src/mcp/McpInvocationContext.ts
 +++ b/apps/server/src/mcp/McpInvocationContext.ts
 @@ -78,6 +78,15 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
@@ -33,7 +83,7 @@ index 893c17f2..59cf7819 100644
    readonly runtimeMode: RuntimeMode;
    readonly interactionMode: ProviderInteractionMode;
 diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
-index fd6729a5..7c6c0219 100644
+index fd6729a55d48869acf58cf0f73bb05ee00ed4a36..7c6c0219165983528965324792d000b5f81a4aad 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
 @@ -113,6 +113,8 @@ import {
@@ -137,7 +187,7 @@ index fd6729a5..7c6c0219 100644
            Effect.mapError((error) =>
              isThreadManagementError(error)
 diff --git a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
-index 777a5d6d..82dfe2b2 100644
+index 777a5d6df3a561753c0312e4cb198f84b0e1fa51..82dfe2b2e64548f19f769370a614269e00a57d8f 100644
 --- a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
 @@ -10,7 +10,7 @@ import {
@@ -159,7 +209,7 @@ index 777a5d6d..82dfe2b2 100644
  const codexSelection = {
    instanceId: codexInstanceId,
 diff --git a/apps/server/src/mcp/toolkits/attachment/handlers.ts b/apps/server/src/mcp/toolkits/attachment/handlers.ts
-index 25d0ac7f..cac414fe 100644
+index 25d0ac7fad15dc5dcecc00a58ed90f791081eca7..cac414fe8301c74dc055d62de74ecf479c8e5d54 100644
 --- a/apps/server/src/mcp/toolkits/attachment/handlers.ts
 +++ b/apps/server/src/mcp/toolkits/attachment/handlers.ts
 @@ -124,6 +124,12 @@ export const layer = McpToolAccess.toLayer(
@@ -176,7 +226,7 @@ index 25d0ac7f..cac414fe 100644
                threadId: projection.thread.id,
                messageId,
 diff --git a/apps/server/src/mcp/toolkits/project/handlers.ts b/apps/server/src/mcp/toolkits/project/handlers.ts
-index 095fe26d..509ab581 100644
+index 095fe26dd3e413b49be9ef28bb8c6eea8a6ba366..509ab581232aed108255cd1068face1d5b825778 100644
 --- a/apps/server/src/mcp/toolkits/project/handlers.ts
 +++ b/apps/server/src/mcp/toolkits/project/handlers.ts
 @@ -460,7 +460,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
@@ -189,64 +239,560 @@ index 095fe26d..509ab581 100644
            ...(linkOrigin === undefined ? {} : { linkOrigin }),
            // Kept only alongside linkOrigin: thread.create drops it otherwise.
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index f7a83fa4..87bd10c3 100644
+index f7a83fa43983b9ba43189b6670012a7dcca5dae9..74d51b78d40e925a4b12366eff99b4ddef6eec87 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -4052,6 +4052,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -4052,6 +4052,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
        modelSelection: command.modelSelection,
        runtimeMode: command.runtimeMode,
        ...(command.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +      ...(command.promptFilterOptionId === undefined
 +        ? {}
 +        : { promptFilterOptionId: command.promptFilterOptionId }),
++      ...(command.outputFilterOptionId === undefined
++        ? {}
++        : { outputFilterOptionId: command.outputFilterOptionId }),
        interactionMode: command.interactionMode,
        branch: command.branch,
        worktreePath: command.worktreePath,
-@@ -5110,8 +5113,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -5110,8 +5116,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                      snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
                      requestId: command.commandId,
                    };
-+          const { promptFilterOptionId: previousFilter, ...threadWithoutFilter } = thread;
++          const {
++            promptFilterOptionId: previousFilter,
++            outputFilterOptionId: previousOutputFilter,
++            ...threadWithoutFilters
++          } = thread;
++          const outputFilterOptionId =
++            command.outputFilterOptionId === undefined
++              ? previousOutputFilter
++              : command.outputFilterOptionId;
 +          const promptFilterOptionId =
 +            command.promptFilterOptionId === undefined
 +              ? previousFilter
 +              : command.promptFilterOptionId;
            return {
 -            ...thread,
-+            ...threadWithoutFilter,
++            ...threadWithoutFilters,
 +            ...(promptFilterOptionId == null ? {} : { promptFilterOptionId }),
++            ...(outputFilterOptionId == null ? {} : { outputFilterOptionId }),
              ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
              ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
              ...(command.limitRecovery !== undefined &&
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
+index 8df11001e241ad649dc1247affc6c1a723f33a49..19334606913afdcf310c63b971784f727c93aea9 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
+@@ -2961,6 +2961,11 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
+     indexed.messages.map((message) => message.id),
+     [first.user, first.assistant, second.user, second.assistant],
+   );
++  assert.deepEqual(
++    (yield* store.getMessagesBefore(threadId, second.assistant, 2)).map((message) => message.id),
++    [first.assistant, second.user],
++  );
++  assert.deepEqual(yield* store.getMessagesBefore(threadId, first.user, 4), []);
+   // A narrow read (ids, runs or one role) seeks only its own messages in the same index.
+   const narrowReads = [
+     {
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 5eb9ff38..409cdcd4 100644
+index 5eb9ff38e4d0c83a4fb336534f4b770a07db039c..bba8c482e2146d3def508bc2908461deb2534231 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -1961,6 +1961,9 @@ export function threadShellFromProjection(
+@@ -599,6 +599,11 @@ export interface ProjectionStoreV2Shape {
+     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
+     ProjectionStoreV2Error
+   >;
++  readonly getMessagesBefore: (
++    threadId: ThreadId,
++    messageId: MessageId,
++    limit: number,
++  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>, ProjectionStoreV2Error>;
+   readonly getThreadRecords: <K extends ProjectionRecordField>(
+     threadId: ThreadId,
+     fields: ReadonlyArray<K>,
+@@ -1961,6 +1966,12 @@ export function threadShellFromProjection(
        ? {}
        : { delegatedFrom: projection.thread.delegatedFrom }),
      ...(projection.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +    ...(projection.thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: projection.thread.promptFilterOptionId }),
++    ...(projection.thread.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: projection.thread.outputFilterOptionId }),
      ...(projection.thread.launchedFrom === undefined
        ? {}
        : { launchedFrom: projection.thread.launchedFrom }),
-@@ -2279,6 +2282,9 @@ function shellFromState(input: {
+@@ -2279,6 +2290,12 @@ function shellFromState(input: {
        ? {}
        : { delegatedFrom: input.state.thread.delegatedFrom }),
      ...(input.state.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +    ...(input.state.thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: input.state.thread.promptFilterOptionId }),
++    ...(input.state.thread.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: input.state.thread.outputFilterOptionId }),
      ...(input.state.thread.launchedFrom === undefined
        ? {}
        : { launchedFrom: input.state.thread.launchedFrom }),
+@@ -6996,6 +7013,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+     );
+ 
++    const getMessagesBefore = Effect.fn("ProjectionStore.getMessagesBefore")(
++      function* (threadId: ThreadId, messageId: MessageId, limit: number) {
++        // Use the same order as sortMessagesByTurnItemOrder, including messages without items.
++        const rows = yield* sql<PayloadRow>`
++          WITH message_ordinals AS (
++            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
++            FROM orchestration_v2_projection_turn_items
++            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
++              AND json_valid(payload_json)
++            GROUP BY json_extract(payload_json, '$.messageId')
++          ),
++          target AS (
++            SELECT COALESCE(item.ordinal, ${Number.MAX_SAFE_INTEGER}) AS ordinal,
++              message.created_at, message.message_id
++            FROM orchestration_v2_projection_messages AS message
++            LEFT JOIN message_ordinals AS item USING (message_id)
++            WHERE message.thread_id = ${threadId} AND message.message_id = ${messageId}
++          )
++          SELECT message.payload_json
++          FROM orchestration_v2_projection_messages AS message
++          LEFT JOIN message_ordinals AS item USING (message_id)
++          CROSS JOIN target
++          WHERE message.thread_id = ${threadId} AND message.role IN ('user', 'assistant')
++            AND (COALESCE(item.ordinal, ${Number.MAX_SAFE_INTEGER}), message.created_at, message.message_id)
++              < (target.ordinal, target.created_at, target.message_id)
++            AND trim(json_extract(message.payload_json, '$.text'), char(9, 10, 11, 12, 13, 32)) <> ''
++          ORDER BY COALESCE(item.ordinal, ${Number.MAX_SAFE_INTEGER}) DESC,
++            message.created_at DESC, message.message_id DESC
++          LIMIT ${limit}
++        `;
++        return (yield* decodeRows(decodeMessagePayload, threadId)(rows)).reverse();
++      },
++      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
++    );
++
+     const getThreadRecords: ProjectionStoreV2Shape["getThreadRecords"] = (
+       threadId,
+       fields,
+@@ -9897,6 +9949,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
+       getTurnItem: readOnReader(getTurnItem),
+       getMessagesById: readOnReader(getMessagesById),
++      getMessagesBefore: (threadId, messageId, limit) =>
++        getMessagesBefore(threadId, messageId, limit).pipe(NodeSqliteClient.readOnly),
+       getThreadRecords: (threadId, fields, filter) =>
+         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
+       getRuntimeRequest: readOnReader(getRuntimeRequest),
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
+index 51c38efa8a41a7d0b3fbeb83edda13d9f0341035..36eed4b14d9f7bde403e00decbb2c864df617af8 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
+@@ -176,6 +176,7 @@ function layerProjectionStore(
+       getNextTurnItemOrdinal: () => Effect.die("unused ordinal read"),
+       getTurnItem: () => Effect.die("unused turn item read"),
+       getMessagesById: () => Effect.die("unused getMessagesById"),
++      getMessagesBefore: () => Effect.die("unused getMessagesBefore"),
+       getThreadRecords: () => Effect.die("unused record read"),
+       getRuntimeRequest: () => Effect.die("unused getRuntimeRequest"),
+       getRunningTurnContext: () => Effect.die("unused getRunningTurnContext"),
+diff --git a/apps/server/src/orchestration-v2/RunExecutionService.test.ts b/apps/server/src/orchestration-v2/RunExecutionService.test.ts
+index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507dbf9c1391 100644
+--- a/apps/server/src/orchestration-v2/RunExecutionService.test.ts
++++ b/apps/server/src/orchestration-v2/RunExecutionService.test.ts
+@@ -9,6 +9,7 @@ import {
+   type OrchestrationV2AppThread,
+   type OrchestrationV2CheckpointScope,
+   type OrchestrationV2ContextHandoff,
++  type OrchestrationV2ConversationMessage,
+   type OrchestrationV2DomainEvent,
+   type OrchestrationV2ExecutionNode,
+   type OrchestrationV2PendingBackgroundTask,
+@@ -19,6 +20,7 @@ import {
+   type OrchestrationV2StoredEvent,
+   type OrchestrationV2Subagent,
+   type OrchestrationV2TurnItem,
++  type PromptFilterApplyRequest,
+   ProviderDriverKind,
+   ProviderInstanceId,
+   ProviderSessionId,
+@@ -48,6 +50,7 @@ import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
+ import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+ 
+ import { toPersistenceSqlError } from "../persistence/Errors.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as CheckpointService from "./CheckpointService.ts";
+ import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
+@@ -4688,6 +4691,10 @@ function runBackgroundItemScenario(
+     | ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>
+     | Stream.Stream<ProviderAdapter.ProviderAdapterV2Event>,
+   options?: {
++    readonly appThread?: (ids: BackgroundScenarioIds) => OrchestrationV2AppThread;
++    readonly outputFilterLayers?: Layer.Layer<
++      PromptFilter.PromptFilterService | ProjectionStore.ProjectionStoreV2
++    >;
+     readonly onIngest?: (
+       event: ProviderAdapter.ProviderAdapterV2Event,
+       write: { readonly inSharedCommit: boolean },
+@@ -4796,6 +4803,7 @@ function runBackgroundItemScenario(
+             },
+           }),
+           ServerSettings.layerTest(),
++          options?.outputFilterLayers ?? Layer.empty,
+         ),
+       ),
+     );
+@@ -4804,7 +4812,7 @@ function runBackgroundItemScenario(
+       const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+       yield* runExecution.startRootRun({
+         commandId: CommandId.make(`command:${key}`),
+-        appThread: rootAppThread(ids.threadId),
++        appThread: options?.appThread?.(ids) ?? rootAppThread(ids.threadId),
+         providerSessionId: ProviderSessionId.make(`session:${key}`),
+         session: {
+           events: Stream.empty,
+@@ -4888,6 +4896,163 @@ function runBackgroundItemScenario(
+   });
+ }
+ 
++for (const scenario of ["changed", "error", "child", "interrupted", "blank"] as const) {
++  it.effect(`filters the final root reply during completion (${scenario})`, () =>
++    Effect.gen(function* () {
++      const key = `output-filter:${scenario}`;
++      const ids = backgroundScenarioIds(key);
++      const now = yield* DateTime.now;
++      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
++      const root = rootAppThread(ids.threadId);
++      const thread: OrchestrationV2AppThread = {
++        ...root,
++        title: "Output filter test",
++        modelSelection,
++        outputFilterOptionId: "neon-high",
++        lineage:
++          scenario === "child"
++            ? {
++                ...root.lineage,
++                parentThreadId: ThreadId.make("parent"),
++                relationshipToParent: "subagent",
++              }
++            : root.lineage,
++      };
++      const answer = (name: string, text: string): OrchestrationV2ConversationMessage => ({
++        id: MessageId.make(name),
++        runId: ids.runId,
++        threadId: ids.threadId,
++        nodeId: null,
++        role: "assistant",
++        createdBy: "agent",
++        creationSource: "provider",
++        createdAt: now,
++        updatedAt: now,
++        attachments: [],
++        text,
++        streaming: false,
++      });
++      const progress = answer("progress", "Still working");
++      const final = answer("final", "Finished the requested changes");
++      const blank = answer("blank", " ");
++      const previous: OrchestrationV2ConversationMessage = {
++        ...progress,
++        id: MessageId.make("prompt"),
++        role: "user",
++        text: "Please make the changes",
++      };
++      const item: OrchestrationV2TurnItem = {
++        id: TurnItemId.make("final-item"),
++        threadId: ids.threadId,
++        runId: ids.runId,
++        nodeId: null,
++        providerTurnId: ids.rootProviderTurnId,
++        providerThreadId: ids.providerThreadId,
++        nativeItemRef: null,
++        parentItemId: null,
++        status: "completed",
++        ordinal: 2,
++        title: null,
++        startedAt: now,
++        completedAt: now,
++        updatedAt: now,
++        type: "assistant_message",
++        messageId: final.id,
++        text: final.text,
++        streaming: false,
++      };
++      const requests: PromptFilterApplyRequest[] = [];
++      let finalized: ReadonlyArray<OrchestrationV2DomainEvent> = [];
++      const getThreadRecords = ((_threadId, fields, filter) => {
++        if (fields.length === 0) return Effect.succeed({ thread });
++        assert.deepEqual(filter?.messageRunIds, [ids.runId]);
++        return Effect.succeed({ thread, messages: [progress, final, blank], turnItems: [item] });
++      }) as ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"];
++      const outputFilterLayers = Layer.mergeAll(
++        Layer.mock(ProjectionStore.ProjectionStoreV2)({
++          getThreadRecords,
++          getMessagesBefore: (threadId, messageId, limit) => {
++            assert.strictEqual(threadId, ids.threadId);
++            assert.strictEqual(messageId, final.id);
++            assert.strictEqual(limit, 4);
++            return Effect.succeed([previous, progress]);
++          },
++        }),
++        Layer.succeed(PromptFilter.PromptFilterService, {
++          manifest: Effect.succeed({ available: true, options: [] }),
++          apply: (request) =>
++            Effect.suspend(() => {
++              requests.push(request);
++              return scenario === "error"
++                ? Effect.fail(new PromptFilter.PromptFilterError({ detail: "Plugin timed out" }))
++                : Effect.succeed({
++                    text: scenario === "blank" ? " " : "The changes are ready.",
++                    changed: true,
++                  });
++            }),
++        }),
++      );
++      yield* runBackgroundItemScenario(
++        key,
++        (ids) => [rootTerminalEvent(ids, scenario === "interrupted" ? "interrupted" : "completed")],
++        {
++          appThread: () => thread,
++          outputFilterLayers,
++          batched: true,
++          onFinalized: (events) =>
++            Effect.sync(() => {
++              finalized = events;
++            }),
++        },
++      );
++      const runIndex = finalized.findIndex((event) => event.type === "run.updated");
++      assert.isAtLeast(runIndex, 0);
++      const messageIndex = finalized.findIndex((event) => event.type === "message.updated");
++      const itemIndex = finalized.findIndex(
++        (event) => event.type === "turn-item.updated" && event.payload.type === "assistant_message",
++      );
++      if (scenario === "child" || scenario === "interrupted") {
++        assert.deepEqual(requests, []);
++      } else {
++        assert.deepEqual(requests, [
++          {
++            direction: "output",
++            optionId: "neon-high",
++            text: final.text,
++            context: {
++              threadTitle: thread.title,
++              targetModel: modelSelection.model,
++              recentMessages: [
++                { role: "user", text: previous.text },
++                { role: "assistant", text: progress.text },
++              ],
++            },
++          },
++        ]);
++      }
++      if (scenario === "changed") {
++        assert.isAtLeast(messageIndex, 0);
++        assert.isBelow(messageIndex, runIndex);
++        assert.isAtLeast(itemIndex, 0);
++        assert.isBelow(itemIndex, runIndex);
++        assert.deepInclude(finalized[messageIndex]?.payload, {
++          id: final.id,
++          text: "The changes are ready.",
++          streaming: false,
++        });
++        assert.deepInclude(finalized[itemIndex]?.payload, {
++          id: item.id,
++          text: "The changes are ready.",
++          streaming: false,
++        });
++      } else {
++        assert.strictEqual(messageIndex, -1);
++        assert.strictEqual(itemIndex, -1);
++      }
++    }),
++  );
++}
++
+ it.effect("keeps a failed root's still-running native children live while the run settles", () =>
+   Effect.gen(function* () {
+     const finalized = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
+diff --git a/apps/server/src/orchestration-v2/RunExecutionService.ts b/apps/server/src/orchestration-v2/RunExecutionService.ts
+index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b7397404e8b621e 100644
+--- a/apps/server/src/orchestration-v2/RunExecutionService.ts
++++ b/apps/server/src/orchestration-v2/RunExecutionService.ts
+@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
+ import * as Exit from "effect/Exit";
+ import * as Fiber from "effect/Fiber";
+ import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
+ import * as Queue from "effect/Queue";
+ import * as Ref from "effect/Ref";
+ import * as Schedule from "effect/Schedule";
+@@ -43,6 +44,7 @@ import * as Stream from "effect/Stream";
+ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+ import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as CheckpointService from "./CheckpointService.ts";
+ import * as EventSink from "./EventSink.ts";
+@@ -51,7 +53,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
+ import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
+ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+ import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+-import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
++import { ProjectionStoreV2, type ProjectionStoreV2Error } from "./ProjectionStore.ts";
+ import {
+   knownProviderFailureMessage,
+   makeProviderFailure,
+@@ -728,6 +730,92 @@ export const layer: Layer.Layer<
+     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
+     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
+     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
++    const promptFilter = yield* Effect.serviceOption(PromptFilter.PromptFilterService);
++    const projectionStore = yield* Effect.serviceOption(ProjectionStoreV2);
++
++    const outputFilterEvents = Effect.fn("RunExecutionService.outputFilterEvents")(function* (
++      run: OrchestrationV2Run,
++    ): Effect.fn.Return<ReadonlyArray<OrchestrationV2DomainEvent>> {
++      if (Option.isNone(promptFilter) || Option.isNone(projectionStore)) return [];
++      const filter = promptFilter.value;
++      const store = projectionStore.value;
++      return yield* Effect.gen(function* () {
++        const { thread } = yield* store.getThreadRecords(run.threadId, []);
++        if (
++          thread.lineage.parentThreadId != null ||
++          thread.lineage.relationshipToParent === "subagent" ||
++          !thread.outputFilterOptionId
++        )
++          return [];
++        const { messages, turnItems } = yield* store.getThreadRecords(
++          run.threadId,
++          ["messages", "turnItems"],
++          {
++            messageRoles: ["assistant"],
++            messageRunIds: [run.id],
++            turnItemRunId: run.id,
++            turnItemTypes: ["assistant_message"],
++          },
++        );
++        const message = messages.findLast((message) => message.text.trim().length > 0);
++        if (message === undefined) return [];
++        const recentMessages = (yield* store.getMessagesBefore(
++          run.threadId,
++          message.id,
++          4,
++        )).flatMap(({ role, text }) => (role === "system" || !text.trim() ? [] : [{ role, text }]));
++        const filtered = yield* filter.apply({
++          direction: "output",
++          optionId: thread.outputFilterOptionId,
++          text: message.text,
++          context: {
++            targetModel: thread.modelSelection.model,
++            threadTitle: thread.title,
++            recentMessages,
++          },
++        });
++        if (!filtered.changed || !filtered.text.trim()) return [];
++        const occurredAt = yield* DateTime.now;
++        const eventBase = {
++          threadId: run.threadId,
++          runId: run.id,
++          occurredAt,
++          providerInstanceId: run.providerInstanceId,
++        };
++        const events: OrchestrationV2DomainEvent[] = [
++          {
++            ...eventBase,
++            id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
++            type: "message.updated",
++            ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
++            payload: { ...message, text: filtered.text, streaming: false, updatedAt: occurredAt },
++          },
++        ];
++        const item = turnItems.findLast(
++          (item) => item.type === "assistant_message" && item.messageId === message.id,
++        );
++        if (item?.type === "assistant_message") {
++          events.push({
++            ...eventBase,
++            id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
++            type: "turn-item.updated",
++            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
++            payload: { ...item, text: filtered.text, streaming: false, updatedAt: occurredAt },
++          });
++        }
++        return events;
++      }).pipe(
++        Effect.catchCause((cause) =>
++          Cause.hasInterruptsOnly(cause)
++            ? Effect.interrupt
++            : Effect.logWarning("Prompt filter output failed", {
++                threadId: run.threadId,
++                runId: run.id,
++                cause,
++              }).pipe(Effect.as([])),
++        ),
++      );
++    });
+ 
+     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
+       function* (input: {
+@@ -749,6 +837,7 @@ export const layer: Layer.Layer<
+         readonly terminal: ProviderTerminalEvent;
+         readonly completedAt?: DateTime.Utc;
+         readonly failureItemPersisted: boolean;
++        readonly filterOutput?: boolean;
+         readonly refreshAfterTurn: Effect.Effect<void>;
+         readonly writeIfRunCurrent?: {
+           readonly activeAttemptId: RunAttemptId;
+@@ -821,6 +910,10 @@ export const layer: Layer.Layer<
+           }
+           return false;
+         }
++        const filteredOutputEvents =
++          input.filterOutput === true && input.terminal.status === "completed"
++            ? yield* outputFilterEvents(input.run)
++            : [];
+         const reason =
+           input.terminal.status === "interrupted"
+             ? ((input.loadRunInterruptReason === undefined
+@@ -894,6 +987,7 @@ export const layer: Layer.Layer<
+                 ]
+               : [],
+           events: [
++            ...filteredOutputEvents,
+             ...cascadedSubagentEvents,
+             ...(yield* interruptLostToolCalls({
+               run: input.run,
+@@ -1350,6 +1444,9 @@ export const layer: Layer.Layer<
+                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
+                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
+                 terminal: settledTerminal,
++                filterOutput:
++                  input.appThread.lineage.parentThreadId == null &&
++                  input.appThread.lineage.relationshipToParent !== "subagent",
+                 failureItemPersisted: settledTerminal.status === "failed",
+                 refreshAfterTurn,
+               });
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
-index 73eaabdd..ae0b7d5f 100644
+index 73eaabdde2016cfbc0ca280afeee32f54e742a50..e383620abaaba12fde9da8ba20e8696e9a226ba8 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
-@@ -3739,6 +3739,7 @@ it.effect("replays an accepted send after the project disables the instance", ()
+@@ -52,6 +52,7 @@ import * as TestClock from "effect/testing/TestClock";
+ import * as GitWorkflow from "../git/GitWorkflowService.ts";
+ import * as SqlitePersistence from "../persistence/Sqlite.ts";
+ import * as ProjectStore from "./ProjectStore.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
+ import * as ProjectService from "../project/ProjectService.ts";
+ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+@@ -3739,6 +3740,7 @@ it.effect("replays an accepted send after the project disables the instance", ()
      });
  
      const retry = yield* ThreadMessageIntake.sendToThread(sendInput);
@@ -254,12 +800,12 @@ index 73eaabdd..ae0b7d5f 100644
      assert.equal(retry.message.id, first.message.id);
  
      const fresh = yield* ThreadMessageIntake.sendToThread({
-@@ -3751,3 +3752,48 @@ it.effect("replays an accepted send after the project disables the instance", ()
+@@ -3751,3 +3753,110 @@ it.effect("replays an accepted send after the project disables the instance", ()
      }
    }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
  });
 +
-+it.effect("persists the prompt filter through creation, updates, and clearing", () => {
++it.effect("persists each filter independently through creation, updates, and clearing", () => {
 +  const harness = makeHarness();
 +  return Effect.gen(function* () {
 +    const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -267,9 +813,12 @@ index 73eaabdd..ae0b7d5f 100644
 +    const initial = yield* launches.launch({
 +      ...launchInput({ command: "command:filter-thread", thread: "thread:filter" }),
 +      promptFilterOptionId: "hydrogen",
++      outputFilterOptionId: "neon-high",
 +    });
 +    const threadId = initial.threadId;
 +    assert.equal(initial.projection.thread.promptFilterOptionId, "hydrogen");
++    assert.equal(initial.projection.thread.outputFilterOptionId, "neon-high");
++    assert.equal((yield* threads.getThreadShell(threadId))?.outputFilterOptionId, "neon-high");
 +    assert.equal((yield* threads.getThreadShell(threadId))?.promptFilterOptionId, "hydrogen");
 +
 +    const update = {
@@ -291,6 +840,14 @@ index 73eaabdd..ae0b7d5f 100644
 +      promptFilterOptionId: "neon",
 +    });
 +    assert.equal((yield* threads.getThreadShell(threadId))?.promptFilterOptionId, "neon");
++    assert.equal((yield* threads.getThreadShell(threadId))?.outputFilterOptionId, "neon-high");
++    yield* threads.dispatch({
++      ...update,
++      commandId: CommandId.make("filter:clear-output"),
++      outputFilterOptionId: null,
++    });
++    assert.equal((yield* threads.getThreadShell(threadId))?.promptFilterOptionId, "neon");
++    assert.notProperty(yield* threads.getThreadShell(threadId), "outputFilterOptionId");
 +    yield* threads.dispatch({
 +      ...update,
 +      commandId: CommandId.make("filter:clear"),
@@ -303,8 +860,59 @@ index 73eaabdd..ae0b7d5f 100644
 +    assert.notProperty(yield* threads.getThreadShell(threadId), "promptFilterOptionId");
 +  }).pipe(Effect.provide(harness.layer));
 +});
++
++it.effect("applies directional directives on launch and direct sends", () => {
++  const harness = makeHarness();
++  const files = ServerConfig.layerTest(process.cwd(), { prefix: "t3-send-filter-" }).pipe(
++    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
++  );
++  const inputOptions = [{ id: "hydrogen", label: "Hydrogen" }];
++  const outputOptions = [{ id: "neon-high", label: "Neon (High)" }];
++  const filter = Layer.succeed(PromptFilter.PromptFilterService, {
++    manifest: Effect.succeed({ available: true, options: [], inputOptions, outputOptions }),
++    apply: ({ optionId, text }) => Effect.succeed({ text: optionId + ": " + text, changed: true }),
++  });
++  return Effect.gen(function* () {
++    const threads = yield* ThreadManagement.ThreadManagementService;
++    const launched = yield* ThreadMessageIntake.launchThread({
++      ...launchInput({
++        command: "command:launch-output-only",
++        thread: "thread:launch-output-only",
++        message: "/filter out neon-high",
++      }),
++      promptFilterOptionId: "hydrogen",
++    });
++    const { threadId } = launched;
++    assert.equal(launched.projection.thread.outputFilterOptionId, "neon-high");
++    assert.isEmpty(launched.projection.runs);
++
++    const send = (id: string, text: string) =>
++      ThreadMessageIntake.sendToThread({
++        commandId: CommandId.make(id),
++        messageId: MessageId.make(id),
++        threadId,
++        projectId,
++        text,
++        attachments: [],
++        mode: "queue",
++        createdBy: "user",
++        creationSource: "mobile",
++      });
++    const cleared = yield* send("command:clear-output-only", "/filter out off");
++    assert.equal(cleared.delivery, "filter-updated");
++    const clearedThread = yield* threads.getThreadSnapshot(threadId);
++    assert.isEmpty(clearedThread.projection.runs);
++    assert.notProperty(clearedThread.projection.thread, "outputFilterOptionId");
++    assert.equal(clearedThread.projection.thread.promptFilterOptionId, "hydrogen");
++
++    const sent = yield* send("command:enable-output-and-send", "/filter out neon-high\nHello");
++    assert(sent.delivery !== "filter-updated");
++    assert.equal(sent.message.text, "hydrogen: Hello");
++    assert.equal((yield* threads.getThreadShell(threadId))?.outputFilterOptionId, "neon-high");
++  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, files, filter)));
++});
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-index 7acd1740..fd169159 100644
+index 7acd17409535784257818ffae3275e6c0a365079..ce7da66a3076e2d89d633cf8bb634b5ddc466e95 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
 @@ -87,6 +87,7 @@ export type ThreadLaunchWorkspaceStrategy =
@@ -315,15 +923,16 @@ index 7acd1740..fd169159 100644
    readonly messageId?: MessageId;
    readonly scheduledTaskId?: ScheduledTaskId;
    readonly senderThreadId?: ThreadId;
-@@ -109,6 +110,7 @@ export interface ThreadLaunchInput {
+@@ -109,6 +110,8 @@ export interface ThreadLaunchInput {
    readonly modelSelection: ModelSelection;
    readonly runtimeMode: RuntimeMode;
    readonly disableT3SystemPrompt?: boolean;
 +  readonly promptFilterOptionId?: string | null;
++  readonly outputFilterOptionId?: string | null;
    readonly interactionMode: ProviderInteractionMode;
    readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
    readonly initialMessage?: ThreadLaunchInitialMessage;
-@@ -1436,6 +1438,9 @@ const make = Effect.gen(function* () {
+@@ -1436,6 +1439,9 @@ const make = Effect.gen(function* () {
                      .message({ threadId: candidateThreadId, ordinal: 1 })
                      .pipe(Effect.mapError(mapError(input, "dispatch-message", candidateThreadId)))),
                  text: input.initialMessage.text,
@@ -333,28 +942,34 @@ index 7acd1740..fd169159 100644
                  ...(input.initialMessage.scheduledTaskId === undefined
                    ? {}
                    : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
-@@ -1456,6 +1461,9 @@ const make = Effect.gen(function* () {
+@@ -1456,6 +1462,12 @@ const make = Effect.gen(function* () {
                  commandId: input.commandId,
                  threadId: candidateThreadId,
                  expectedEmpty: true,
 +                ...(input.promptFilterOptionId === undefined
 +                  ? {}
 +                  : { promptFilterOptionId: input.promptFilterOptionId }),
++                ...(input.outputFilterOptionId === undefined
++                  ? {}
++                  : { outputFilterOptionId: input.outputFilterOptionId }),
                })
              : threads.dispatch({
                  type: "thread.create",
-@@ -1467,6 +1475,9 @@ const make = Effect.gen(function* () {
+@@ -1467,6 +1479,12 @@ const make = Effect.gen(function* () {
                  modelSelection: input.modelSelection,
                  runtimeMode: input.runtimeMode,
                  ...(input.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +                ...(input.promptFilterOptionId == null
 +                  ? {}
 +                  : { promptFilterOptionId: input.promptFilterOptionId }),
++                ...(input.outputFilterOptionId == null
++                  ? {}
++                  : { outputFilterOptionId: input.outputFilterOptionId }),
                  interactionMode: input.interactionMode,
                  branch: initialBranch,
                  worktreePath: initialWorktreePath,
 diff --git a/apps/server/src/orchestration-v2/ThreadManagementService.ts b/apps/server/src/orchestration-v2/ThreadManagementService.ts
-index bc8e518c..cba6f57e 100644
+index bc8e518c3a210e5871c3d8b1ed034c5d08fd0d96..cba6f57eb4d3737de0c84456b68c80d5cc41e89a 100644
 --- a/apps/server/src/orchestration-v2/ThreadManagementService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadManagementService.ts
 @@ -150,6 +150,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
@@ -374,7 +989,7 @@ index bc8e518c..cba6f57e 100644
        ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
        ...(input.freshContext ? { freshContext: true } : {}),
 diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
-index 81fc5615..07faa654 100644
+index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f34205054d204 100644
 --- a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
 +++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
 @@ -15,6 +15,9 @@ import {
@@ -396,7 +1011,7 @@ index 81fc5615..07faa654 100644
  import {
    OrchestratorCommandPreviouslyRejectedError,
    OrchestratorDispatchError,
-@@ -545,3 +550,231 @@ it.effect("a queued /logout edit without provider management must keep an attach
+@@ -545,3 +550,254 @@ it.effect("a queued /logout edit without provider management must keep an attach
      expect(captured[2]).not.toHaveProperty("attachments");
    }).pipe(Effect.provide(layerIntakeTest)),
  );
@@ -492,7 +1107,9 @@ index 81fc5615..07faa654 100644
 +      ...messageCommand("scheduled", "Scheduled task"),
 +      messageId: MessageId.make("scheduled-task-message:42"),
 +    });
-+    yield* dispatchCommand(messageCommand("switch", "/filter NEON\nfollow-up"));
++    yield* dispatchCommand(messageCommand("switch", "/filter in NEON\nfollow-up"));
++    yield* dispatchCommand(messageCommand("output", "/filter out neon\nnext"));
++    yield* dispatchCommand(messageCommand("both", "/filter both hydrogen"));
 +    const off = messageCommand("off", "/filter off");
 +    yield* dispatchCommand(off);
 +    const standaloneReplay = yield* dispatchCommand(off);
@@ -500,6 +1117,7 @@ index 81fc5615..07faa654 100644
 +
 +    expect(requests).toEqual([
 +      {
++        direction: "input",
 +        optionId: "hydrogen",
 +        text: "hello",
 +        context: {
@@ -511,7 +1129,8 @@ index 81fc5615..07faa654 100644
 +          ],
 +        },
 +      },
-+      { optionId: "neon", text: "follow-up", context: expect.anything() },
++      { direction: "input", optionId: "neon", text: "follow-up", context: expect.anything() },
++      { direction: "input", optionId: "hydrogen", text: "next", context: expect.anything() },
 +    ]);
 +    expect(
 +      captured.filter((command) => command.type === "message.dispatch").map(({ text }) => text),
@@ -523,6 +1142,7 @@ index 81fc5615..07faa654 100644
 +      "[T3 Code: the agent sent this]",
 +      "Scheduled task",
 +      "neon: follow-up",
++      "hydrogen: next",
 +    ]);
 +    expect(captured.filter((command) => command.type === "thread.metadata.update")).toEqual([
 +      {
@@ -533,9 +1153,23 @@ index 81fc5615..07faa654 100644
 +      },
 +      {
 +        type: "thread.metadata.update",
++        commandId: "output:prompt-filter",
++        threadId: filterThreadId,
++        outputFilterOptionId: "neon",
++      },
++      {
++        type: "thread.metadata.update",
++        commandId: "both:prompt-filter",
++        threadId: filterThreadId,
++        promptFilterOptionId: "hydrogen",
++        outputFilterOptionId: "hydrogen",
++      },
++      {
++        type: "thread.metadata.update",
 +        commandId: "off:prompt-filter",
 +        threadId: filterThreadId,
 +        promptFilterOptionId: null,
++        outputFilterOptionId: null,
 +      },
 +      { type: "thread.metadata.update", commandId: "off:prompt-filter", threadId: filterThreadId },
 +    ]);
@@ -588,34 +1222,38 @@ index 81fc5615..07faa654 100644
 +          ...base,
 +          commandId: CommandId.make(id),
 +          promptFilterOptionId: "hydrogen",
++          outputFilterOptionId: "neon",
 +          initialMessage: { text, attachments: [], skipPromptFilter },
 +        });
 +      yield* launch("selected", "hello");
-+      yield* launch("override", "/filter neon\nhello");
-+      yield* launch("standalone", "/filter neon");
++      yield* launch("override", "/filter both neon\nhello");
++      yield* launch("standalone", "/filter out hydrogen");
 +      yield* launch("clear", "/filter off");
 +      yield* launch("preview", "already rewritten", true);
 +
 +      expect(
 +        launched.map((input) => [
 +          input.promptFilterOptionId,
++          input.outputFilterOptionId,
 +          input.initialMessage?.text,
 +          input.initialMessage?.skipPromptFilter,
 +        ]),
 +      ).toEqual([
-+        ["hydrogen", "hydrogen: hello", true],
-+        ["neon", "neon: hello", true],
-+        ["neon", undefined, undefined],
-+        [undefined, undefined, undefined],
-+        ["hydrogen", "already rewritten", true],
++        ["hydrogen", "neon", "hydrogen: hello", true],
++        ["neon", "neon", "neon: hello", true],
++        ["hydrogen", "hydrogen", undefined, undefined],
++        [null, null, undefined, undefined],
++        ["hydrogen", "neon", "already rewritten", true],
 +      ]);
 +      expect(requests).toEqual([
 +        {
++          direction: "input",
 +          optionId: "hydrogen",
 +          text: "hello",
 +          context: { threadTitle: "Fresh thread", targetModel: "test-model" },
 +        },
 +        {
++          direction: "input",
 +          optionId: "neon",
 +          text: "hello",
 +          context: { threadTitle: "Fresh thread", targetModel: "test-model" },
@@ -629,7 +1267,7 @@ index 81fc5615..07faa654 100644
 +  },
 +);
 diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
-index 5d9ec263..c84b2672 100644
+index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37721bd0cf 100644
 --- a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
 +++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
 @@ -3,14 +3,23 @@ import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments
@@ -656,7 +1294,7 @@ index 5d9ec263..c84b2672 100644
  import * as Orchestrator from "./Orchestrator.ts";
  
  import * as AttachmentClaims from "./AttachmentClaims.ts";
-@@ -43,6 +52,204 @@ function dispatchWasNotAccepted(
+@@ -43,6 +52,213 @@ function dispatchWasNotAccepted(
  const isOrchestratorError = Schema.is(Orchestrator.OrchestratorV2Error);
  const isThreadManagementError = Schema.is(ThreadManagement.ThreadManagementError);
  
@@ -701,7 +1339,7 @@ index 5d9ec263..c84b2672 100644
 +  directive: NonNullable<ReturnType<typeof matchPromptFilterDirective>>,
 +) {
 +  const manifest = yield* filter.manifest;
-+  return yield* PromptFilter.parsePromptFilterDirective(directive, manifest.options).pipe(
++  return yield* PromptFilter.parsePromptFilterDirective(directive, manifest).pipe(
 +    Effect.mapError(filterFailure),
 +  );
 +});
@@ -760,20 +1398,25 @@ index 5d9ec263..c84b2672 100644
 +      yield* checkTransformedText(message, text, managesProviders);
 +      const result = yield* threads.dispatch({
 +        ...update,
-+        promptFilterOptionId: directive.optionId,
++        ...(directive.inputOptionId === undefined
++          ? {}
++          : { promptFilterOptionId: directive.inputOptionId }),
++        ...(directive.outputOptionId === undefined
++          ? {}
++          : { outputFilterOptionId: directive.outputOptionId }),
 +      });
 +      if (!text.trim()) return { filterUpdate: result, text: undefined };
 +    }
-+    if (directive?.optionId === null || !canFilterText(text)) return { text };
++    if (directive?.inputOptionId === null || !canFilterText(text)) return { text };
 +
 +    const { projection } = yield* threads.getThreadSnapshotWindow(message.threadId, {
 +      rowLimit: 8,
 +    });
-+    const optionId = directive?.optionId ?? projection.thread.promptFilterOptionId;
++    const optionId = directive?.inputOptionId ?? projection.thread.promptFilterOptionId;
 +    if (optionId === undefined) return { text };
 +
 +    const filtered = yield* filter
-+      .apply({ optionId, text, context: filterContext(projection) })
++      .apply({ direction: "input", optionId, text, context: filterContext(projection) })
 +      .pipe(Effect.mapError(filterFailure));
 +    yield* checkTransformedText(message, filtered.text, managesProviders);
 +    return { text: filtered.text };
@@ -811,12 +1454,15 @@ index 5d9ec263..c84b2672 100644
 +  let effectiveInput = input;
 +  let text = initialMessage.text;
 +  if (directive !== undefined) {
-+    const { initialMessage: _initialMessage, promptFilterOptionId: _optionId, ...launch } = input;
++    const { initialMessage: _initialMessage, ...launch } = input;
 +    effectiveInput = {
 +      ...launch,
-+      ...(directive.optionId === null && reusedThreadId === undefined
++      ...(directive.inputOptionId === undefined
 +        ? {}
-+        : { promptFilterOptionId: directive.optionId }),
++        : { promptFilterOptionId: directive.inputOptionId }),
++      ...(directive.outputOptionId === undefined
++        ? {}
++        : { outputFilterOptionId: directive.outputOptionId }),
 +    };
 +    text = directive.remainder;
 +    if (!text.trim()) return effectiveInput;
@@ -835,6 +1481,7 @@ index 5d9ec263..c84b2672 100644
 +    optionId != null && canFilterText(text)
 +      ? yield* filter
 +          .apply({
++            direction: "input",
 +            optionId,
 +            text,
 +            context: {
@@ -861,7 +1508,7 @@ index 5d9ec263..c84b2672 100644
  const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")(function* (
    claimedPaths: ReadonlyArray<string>,
    accepted: ReadonlyArray<ChatAttachment>,
-@@ -131,13 +338,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
+@@ -131,13 +347,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
    incoming: OrchestrationV2Command,
    sender: { readonly managesProviders: boolean },
  ) {
@@ -883,7 +1530,7 @@ index 5d9ec263..c84b2672 100644
    if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
      const config = yield* ServerConfig.ServerConfig;
      const incomingByQuestionId = command.attachmentsByQuestionId;
-@@ -264,20 +478,45 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
+@@ -264,20 +487,45 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
    input: ThreadManagement.ThreadManagementSendInput,
  ) {
    const threads = yield* ThreadManagement.ThreadManagementService;
@@ -938,18 +1585,39 @@ index 5d9ec263..c84b2672 100644
    const launches = yield* ThreadLaunch.ThreadLaunchService;
    yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
    if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {
+diff --git a/apps/server/src/orchestration-v2/runtimeLayer.ts b/apps/server/src/orchestration-v2/runtimeLayer.ts
+index 18ee960fc9e4db73f566ff74331b1dd9c54b79c1..5d680f75b0c911ceddafb3bb0b2fd7061969d933 100644
+--- a/apps/server/src/orchestration-v2/runtimeLayer.ts
++++ b/apps/server/src/orchestration-v2/runtimeLayer.ts
+@@ -50,6 +50,7 @@ import * as ProviderSwitchService from "./ProviderSwitchService.ts";
+ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+ import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+ import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
++import * as PromptFilterService from "../promptFilter/PromptFilterService.ts";
+ import * as RunExecutionService from "./RunExecutionService.ts";
+ import * as RunFinalizationService from "./RunFinalizationService.ts";
+ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
+@@ -174,6 +175,8 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
+       layerProviderEventIngestorProvided,
+       TurnItemPositionStore.layer,
+       ThreadCommandExecutor.layer,
++      ProjectionStore.layer,
++      PromptFilterService.layer,
+     ),
+   ),
+ );
 diff --git a/apps/server/src/promptFilter/PromptFilterService.test.ts b/apps/server/src/promptFilter/PromptFilterService.test.ts
 new file mode 100644
-index 00000000..02a69494
+index 0000000000000000000000000000000000000000..55725ea5fb631f8f7b4eaf5b0bdbec4d3bf781be
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.test.ts
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,174 @@
 +// @effect-diagnostics nodeBuiltinImport:off - The fixture writes and replaces a real executable.
 +import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 +import { tmpdir } from "node:os";
 +import { join } from "node:path";
 +
-+import { matchPromptFilterDirective } from "@t3tools/contracts";
++import { matchPromptFilterDirective, promptFilterOptionsForDirection } from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 +
@@ -994,7 +1662,10 @@ index 00000000..02a69494
 +    `);
 +
 +    const first = { available: true, options: [{ id: "format", label: "Format" }] };
-+    expect(await Effect.runPromise(manifest)).toEqual(first);
++    const resolved = await Effect.runPromise(manifest);
++    expect(resolved).toEqual(first);
++    expect(promptFilterOptionsForDirection(resolved, "input")).toEqual(first.options);
++    expect(promptFilterOptionsForDirection(resolved, "output")).toEqual(first.options);
 +    expect(await Effect.runPromise(manifest)).toEqual(first);
 +    expect(await readFile(`${command}.calls`, "utf8")).toBe("manifest\n");
 +
@@ -1002,7 +1673,25 @@ index 00000000..02a69494
 +    expect(await Effect.runPromise(manifest)).toEqual(unavailable);
 +  });
 +
-+  it("passes context to apply and reports stderr and invalid responses", async () => {
++  it("reports availability when only one direction has options", async () => {
++    await plugin(`
++      console.log(JSON.stringify({
++        name: "Directional filter",
++        options: [],
++        inputOptions: [],
++        outputOptions: [{ id: "neon-high", label: "Neon (High)" }],
++      }));
++    `);
++    expect(await Effect.runPromise(manifest)).toEqual({
++      available: true,
++      name: "Directional filter",
++      options: [],
++      inputOptions: [],
++      outputOptions: [{ id: "neon-high", label: "Neon (High)" }],
++    });
++  });
++
++  it("passes the direction and context to apply and reports stderr and invalid responses", async () => {
 +    await plugin(`
 +      const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 +      if (request.optionId === "fail") {
@@ -1012,7 +1701,7 @@ index 00000000..02a69494
 +        console.log("not JSON");
 +      } else {
 +        console.log(JSON.stringify({
-+          text: [process.argv[2], request.text, request.context.targetModel, request.context.threadTitle,
++          text: [process.argv[2], request.direction, request.text, request.context.targetModel, request.context.threadTitle,
 +            request.context.recentMessages[0].text].join(":"),
 +          changed: true,
 +        }));
@@ -1028,7 +1717,11 @@ index 00000000..02a69494
 +      },
 +    };
 +    expect(await Effect.runPromise(apply(request))).toEqual({
-+      text: "apply:Draft:example-model:Example:Reply",
++      text: "apply:input:Draft:example-model:Example:Reply",
++      changed: true,
++    });
++    expect(await Effect.runPromise(apply({ ...request, direction: "output" }))).toEqual({
++      text: "apply:output:Draft:example-model:Example:Reply",
 +      changed: true,
 +    });
 +    await expect(Effect.runPromise(apply({ ...request, optionId: "fail" }))).rejects.toMatchObject({
@@ -1042,45 +1735,63 @@ index 00000000..02a69494
 +  });
 +});
 +
-+const filterOptions = [
-+  { id: "hydrogen", label: "Hydrogen" },
-+  { id: "Neon", label: "Neon" },
-+];
++const hydrogen = { id: "hydrogen", label: "Hydrogen" };
++const neon = { id: "Neon", label: "Neon" };
++const neonHigh = { id: "neon-high", label: "Neon (High)" };
++const directionalManifest = {
++  available: true,
++  options: [hydrogen],
++  inputOptions: [hydrogen, neon],
++  outputOptions: [neon, neonHigh],
++};
 +
 +it.each([
-+  [" /FILTER HYDROGEN hello there", "hydrogen", "hello there"],
-+  ["/filter\tneon \r\nline one\nline two", "Neon", "line one\nline two"],
-+  ["/filter hydrogen", "hydrogen", ""],
-+  ["/filter off", null, ""],
-+  ["/filter NONE /compact", null, "/compact"],
-+])("parses %j", async (text, optionId, remainder) => {
++  [" /FILTER HYDROGEN hello there", { inputOptionId: "hydrogen", remainder: "hello there" }],
++  [
++    "/filter\tneon \r\nline one\nline two",
++    { inputOptionId: "Neon", remainder: "line one\nline two" },
++  ],
++  ["/filter input hydrogen", { inputOptionId: "hydrogen", remainder: "" }],
++  ["/filter in off\nnext message", { inputOptionId: null, remainder: "next message" }],
++  ["/filter out neon-high", { outputOptionId: "neon-high", remainder: "" }],
++  ["/filter output off ", { outputOptionId: null, remainder: "" }],
++  [
++    "/filter both neon\nhello",
++    { inputOptionId: "Neon", outputOptionId: "Neon", remainder: "hello" },
++  ],
++  ["/filter both off", { inputOptionId: null, outputOptionId: null, remainder: "" }],
++  ["/filter off", { inputOptionId: null, outputOptionId: null, remainder: "" }],
++  ["/filter NONE /compact", { inputOptionId: null, outputOptionId: null, remainder: "/compact" }],
++] as const)("parses %j", async (text, expected) => {
 +  const directive = matchPromptFilterDirective(text);
 +  expect(directive).toBeDefined();
 +  await expect(
-+    Effect.runPromise(parsePromptFilterDirective(directive!, filterOptions)),
-+  ).resolves.toEqual({ optionId, remainder });
++    Effect.runPromise(parsePromptFilterDirective(directive!, directionalManifest)),
++  ).resolves.toEqual(expected);
 +});
 +
-+it("ignores other commands and reports supported options for malformed directives", async () => {
++it("ignores other commands and validates both direction lists independently", async () => {
 +  expect(matchPromptFilterDirective("/filtering hello")).toBeUndefined();
 +  expect(matchPromptFilterDirective("hello /filter off")).toBeUndefined();
 +  for (const [text, detail] of [
-+    ["/filter", "Specify a filter option: /filter off | hydrogen | Neon"],
-+    ["/filter fake", 'Unknown prompt filter option "fake". Use /filter off | hydrogen | Neon.'],
++    ["/filter", "Specify a filter option: /filter input off | hydrogen | Neon"],
++    ["/filter out", "Specify a filter option: /filter output off | Neon | neon-high"],
++    ["/filter in neon-high", 'Unknown prompt filter option "neon-high" for input.'],
++    ["/filter both hydrogen", 'Unknown prompt filter option "hydrogen" for output.'],
 +  ] as const) {
 +    await expect(
 +      Effect.runPromise(
-+        parsePromptFilterDirective(matchPromptFilterDirective(text)!, filterOptions),
++        parsePromptFilterDirective(matchPromptFilterDirective(text)!, directionalManifest),
 +      ),
-+    ).rejects.toMatchObject({ detail });
++    ).rejects.toMatchObject({ detail: expect.stringContaining(detail) });
 +  }
 +});
 diff --git a/apps/server/src/promptFilter/PromptFilterService.ts b/apps/server/src/promptFilter/PromptFilterService.ts
 new file mode 100644
-index 00000000..6d4ef10f
+index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e30c3d2bc
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.ts
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,232 @@
 +// @effect-diagnostics nodeBuiltinImport:off - Plugin discovery uses the local executable bit and the protocol uses Node child-process streams.
 +import { spawn } from "node:child_process";
 +import * as fs from "node:fs";
@@ -1091,8 +1802,9 @@ index 00000000..6d4ef10f
 +  type matchPromptFilterDirective,
 +  PromptFilterApplyRequest,
 +  PromptFilterApplyResult,
-+  type PromptFilterManifest,
-+  PromptFilterOption,
++  type PromptFilterDirection,
++  PromptFilterManifest,
++  promptFilterOptionsForDirection,
 +} from "@t3tools/contracts";
 +import * as Clock from "effect/Clock";
 +import * as Context from "effect/Context";
@@ -1109,38 +1821,53 @@ index 00000000..6d4ef10f
 +  { readonly brand: unique symbol }
 +>()("PromptFilterError", { detail: Schema.String }) {}
 +
++const resolveDirectiveOption = Effect.fnUntraced(function* (
++  token: string | undefined,
++  manifest: PromptFilterManifest,
++  direction: PromptFilterDirection,
++) {
++  const option = token?.toLowerCase();
++  if (option === "off" || option === "none") return null;
++  const options = promptFilterOptionsForDirection(manifest, direction);
++  const match = options.find(({ id }) => id.toLowerCase() === option);
++  if (match !== undefined) return match.id;
++  const available = ["off", ...options.map(({ id }) => id)].join(" | ");
++  return yield* new PromptFilterError({
++    detail:
++      token === undefined
++        ? `Specify a filter option: /filter ${direction} ${available}`
++        : `Unknown prompt filter option "${token}" for ${direction}. Use /filter ${direction} ${available}.`,
++  });
++});
++
 +export const parsePromptFilterDirective = Effect.fn("PromptFilterService.parseDirective")(
 +  function* (
 +    directive: NonNullable<ReturnType<typeof matchPromptFilterDirective>>,
-+    options: ReadonlyArray<PromptFilterOption>,
++    manifest: PromptFilterManifest,
 +  ): Effect.fn.Return<
-+    { readonly optionId: string | null; readonly remainder: string },
++    {
++      readonly inputOptionId?: string | null;
++      readonly outputOptionId?: string | null;
++      readonly remainder: string;
++    },
 +    PromptFilterError
 +  > {
-+    const token = directive.token?.toLowerCase();
-+    const available = ["off", ...options.map(({ id }) => id)].join(" | ");
-+    if (token === undefined) {
-+      return yield* new PromptFilterError({
-+        detail: `Specify a filter option: /filter ${available}`,
-+      });
-+    }
-+    if (token === "off" || token === "none") {
-+      return { optionId: null, remainder: directive.remainder };
-+    }
-+    const option = options.find(({ id }) => id.toLowerCase() === token);
-+    if (option === undefined) {
-+      return yield* new PromptFilterError({
-+        detail: `Unknown prompt filter option "${directive.token}". Use /filter ${available}.`,
-+      });
-+    }
-+    return { optionId: option.id, remainder: directive.remainder };
++    const { direction, token, remainder } = directive;
++    return {
++      ...(direction === "output"
++        ? {}
++        : { inputOptionId: yield* resolveDirectiveOption(token, manifest, "input") }),
++      ...(direction === "input"
++        ? {}
++        : { outputOptionId: yield* resolveDirectiveOption(token, manifest, "output") }),
++      remainder,
++    };
 +  },
 +);
 +
-+const PluginManifest = Schema.Struct({
-+  name: Schema.optionalKey(Schema.String),
-+  options: Schema.Array(PromptFilterOption),
-+});
++const PluginManifest = PromptFilterManifest.mapFields(
++  ({ available: _available, ...fields }) => fields,
++);
 +
 +const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(PluginManifest));
 +const decodeApplyResult = Schema.decodeUnknownEffect(
@@ -1254,10 +1981,15 @@ index 00000000..6d4ef10f
 +  }
 +
 +  return yield* runPlugin(command, "manifest", 5_000, decodeManifest).pipe(
-+    Effect.flatMap(({ name, options }) =>
++    Effect.flatMap((plugin) =>
 +      Clock.currentTimeMillis.pipe(
 +        Effect.map((completedAt): PromptFilterManifest => {
-+          const value = { available: options.length > 0, ...(name ? { name } : {}), options };
++          const value = {
++            ...plugin,
++            available:
++              (plugin.inputOptions ?? plugin.options).length > 0 ||
++              (plugin.outputOptions ?? plugin.options).length > 0,
++          };
 +          cachedManifest = { key, expiresAt: completedAt + MANIFEST_TTL_MS, value };
 +          return value;
 +        }),
@@ -1279,9 +2011,10 @@ index 00000000..6d4ef10f
 +    return yield* new PromptFilterError({ detail: "No prompt filter plugin configured." });
 +  }
 +
-+  const input = yield* encodeApplyRequest(request).pipe(
-+    Effect.mapError((cause) => new PromptFilterError({ detail: String(cause) })),
-+  );
++  const input = yield* encodeApplyRequest({
++    ...request,
++    direction: request.direction ?? "input",
++  }).pipe(Effect.mapError((cause) => new PromptFilterError({ detail: String(cause) })));
 +  return yield* runPlugin(command, "apply", 60_000, decodeApplyResult, input);
 +});
 +
@@ -1293,7 +2026,7 @@ index 00000000..6d4ef10f
 +export const layer = Layer.succeed(PromptFilterService, { manifest, apply });
 diff --git a/apps/server/src/promptFilter/http.ts b/apps/server/src/promptFilter/http.ts
 new file mode 100644
-index 00000000..3fff8d30
+index 0000000000000000000000000000000000000000..3fff8d3012207d4810fa6ca1aabf6881fc188418
 --- /dev/null
 +++ b/apps/server/src/promptFilter/http.ts
 @@ -0,0 +1,45 @@
@@ -1343,7 +2076,7 @@ index 00000000..3fff8d30
 +      ),
 +);
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index d06186be..26ec9540 100644
+index d06186beb198813683cf12e9a276d32c2aa39ecf..26ec9540df7e2b18ab8f886c8c1626beaba0157c 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
 @@ -53,6 +53,8 @@ import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
@@ -1372,10 +2105,10 @@ index d06186be..26ec9540 100644
        Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
        Layer.provide(AuthHttp.layerAuthenticatedAuth),
 diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
-index d9e9c72f..8e5597d2 100644
+index d9e9c72f2d1d1b84f89e3e7687decb339828ad76..96c05fdd916ffc02467e90ce766d806bfccc7a95 100644
 --- a/apps/server/src/ws.ts
 +++ b/apps/server/src/ws.ts
-@@ -2217,41 +2217,55 @@ export const layerWsRpc = (
+@@ -2217,41 +2217,58 @@ export const layerWsRpc = (
                      })
                      .pipe(
                        Effect.andThen(
@@ -1433,6 +2166,9 @@ index d9e9c72f..8e5597d2 100644
 +                            ...(input.promptFilterOptionId === undefined
 +                              ? {}
 +                              : { promptFilterOptionId: input.promptFilterOptionId }),
++                            ...(input.outputFilterOptionId === undefined
++                              ? {}
++                              : { outputFilterOptionId: input.outputFilterOptionId }),
 +                            ...(input.disableT3SystemPrompt === true
 +                              ? { disableT3SystemPrompt: true }
 +                              : {}),
@@ -1467,7 +2203,7 @@ index d9e9c72f..8e5597d2 100644
                        Effect.provide(intakeContext),
                      ),
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index f0da4279..e334baf7 100644
+index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea318356d2 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -15,6 +15,7 @@ import {
@@ -1486,10 +2222,28 @@ index f0da4279..e334baf7 100644
  import { useComposerResume } from "./chat/useComposerResume";
  import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
  import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
-@@ -3080,7 +3082,41 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3080,7 +3082,48 @@ export default function ChatView(props: ChatViewProps) {
      scrollToEnd,
      setThreadError,
    });
++  const setPromptFilterSettings = (settings: {
++    promptFilterOptionId?: string | null;
++    outputFilterOptionId?: string | null;
++  }) => {
++    if (!canOperateThread) return;
++    if (isServerThread && serverThread) {
++      void updateThreadMetadata({
++        environmentId,
++        input: { threadId: serverThread.id, ...settings },
++      }).then((result) => {
++        if (result._tag === "Failure") {
++          setThreadError(serverThread.id, chatActionErrorMessage(result.cause));
++        }
++      });
++    } else if (draftThread) {
++      setDraftThreadContext(composerDraftTarget, settings);
++    }
++  };
 +  const promptFilter = usePromptFilter(
 +    environmentId,
 +    {
@@ -1504,23 +2258,12 @@ index f0da4279..e334baf7 100644
 +          }
 +        : {}),
 +    },
-+    isServerThread
-+      ? (serverThread?.promptFilterOptionId ?? null)
-+      : (draftThread?.promptFilterOptionId ?? null),
-+    (promptFilterOptionId) => {
-+      if (!canOperateThread) return;
-+      if (isServerThread && serverThread) {
-+        void updateThreadMetadata({
-+          environmentId,
-+          input: { threadId: serverThread.id, promptFilterOptionId },
-+        }).then((result) => {
-+          if (result._tag === "Failure") {
-+            setThreadError(serverThread.id, chatActionErrorMessage(result.cause));
-+          }
-+        });
-+      } else if (draftThread) {
-+        setDraftThreadContext(composerDraftTarget, { promptFilterOptionId });
-+      }
++    {
++      inputOptionId: (isServerThread ? serverThread : draftThread)?.promptFilterOptionId ?? null,
++      outputOptionId: (isServerThread ? serverThread : draftThread)?.outputFilterOptionId ?? null,
++      setInputOptionId: (promptFilterOptionId) => setPromptFilterSettings({ promptFilterOptionId }),
++      setOutputOptionId: (outputFilterOptionId) =>
++        setPromptFilterSettings({ outputFilterOptionId }),
 +    },
 +  );
    const { onSend, captureDetachedSend } = useComposerSend({
@@ -1528,7 +2271,7 @@ index f0da4279..e334baf7 100644
      environmentId,
      routeThreadKey,
      currentRouteThreadKeyRef,
-@@ -3798,6 +3834,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3798,6 +3841,7 @@ export default function ChatView(props: ChatViewProps) {
                              ) : null}
                              {!composerMounted ? null : (
                                <ChatComposer
@@ -1536,7 +2279,7 @@ index f0da4279..e334baf7 100644
                                  canOperateThread={canOperateThread}
                                  reportedModelSelection={reportedModelSelection}
                                  multipleModelSelections={multipleModelSelections}
-@@ -3834,6 +3871,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3834,6 +3878,7 @@ export default function ChatView(props: ChatViewProps) {
                                    (setupQueueSendThreadKey !== null &&
                                      setupQueueSendThreadKey === activeThreadKey) ||
                                    queuedRunEdit.isSaving ||
@@ -1545,7 +2288,7 @@ index f0da4279..e334baf7 100644
                                  }
                                  canResume={canResume}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 85a7f617..70c333f7 100644
+index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fef00117af 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
@@ -1601,7 +2344,7 @@ index 85a7f617..70c333f7 100644
 +      if (applyPromptReplacement(0, draftText.length, text, { expectedText: draftText })) {
 +        promptFilter.lastPreviewFilteredTextRef.current = {
 +          draftKey: composerDraftTargetKey,
-+          optionId: promptFilter.selectedOptionId,
++          optionId: promptFilter.selectedInputOptionId,
 +          text: text.trim(),
 +        };
 +      }
@@ -1632,10 +2375,11 @@ index 85a7f617..70c333f7 100644
                          <ComposerSpeechRecordingPill
 diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
 new file mode 100644
-index 00000000..53fe04d5
+index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190e6f81722
 --- /dev/null
 +++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,140 @@
++import type { PromptFilterOption } from "@t3tools/contracts";
 +import { useGT } from "gt-react";
 +import { SparklesIcon } from "lucide-react";
 +
@@ -1669,10 +2413,19 @@ index 00000000..53fe04d5
 +  onRewrite: () => void;
 +}) {
 +  const gt = useGT();
-+  const { available, manifest, isFiltering, selectedOption, setSelectedOptionId } = promptFilter;
++  const { available, manifest, isFiltering, selectedInputOption, selectedOutputOption } =
++    promptFilter;
 +  if (!available) return null;
 +
 +  const title = manifest.name ?? gt("Prompt filter");
++  const inputLabel = selectedInputOption
++    ? gt("In: {label}", { label: selectedInputOption.label })
++    : null;
++  const outputLabel = selectedOutputOption
++    ? gt("Out: {label}", { label: selectedOutputOption.label })
++    : null;
++  const selectionLabel = [inputLabel, outputLabel].filter(Boolean).join(" · ");
++  const labelClass = compact ? "max-w-16 truncate" : "max-w-28 truncate";
 +  return (
 +    <Menu>
 +      <Tooltip>
@@ -1682,55 +2435,92 @@ index 00000000..53fe04d5
 +              disabled={disabled || isFiltering}
 +              render={
 +                <ComposerControl
-+                  aria-label={title}
++                  aria-label={selectionLabel || title}
 +                  size="xs"
 +                  className={
-+                    selectedOption ? "text-primary hover:text-primary dark:text-primary" : undefined
++                    selectionLabel ? "text-primary hover:text-primary dark:text-primary" : undefined
 +                  }
 +                />
 +              }
 +            >
 +              {isFiltering ? <Spinner size="xs" /> : <SparklesIcon aria-hidden />}
-+              {!compact &&
-+                (isFiltering ? gt("Filtering...") : (selectedOption?.label ?? gt("Filter")))}
++              {isFiltering ? (
++                !compact && gt("Filtering...")
++              ) : selectionLabel ? (
++                <>
++                  {inputLabel && <span className={labelClass}>{inputLabel}</span>}
++                  {inputLabel && outputLabel && <span aria-hidden>·</span>}
++                  {outputLabel && <span className={labelClass}>{outputLabel}</span>}
++                </>
++              ) : (
++                !compact && gt("Filter")
++              )}
 +            </MenuTrigger>
 +          }
 +        />
-+        <TooltipPopup side="top">{title}</TooltipPopup>
++        <TooltipPopup side="top">{selectionLabel || title}</TooltipPopup>
 +      </Tooltip>
 +      <MenuPopup side="top" align="end">
-+        <MenuGroup>
-+          <MenuGroupLabel>{title}</MenuGroupLabel>
-+          <MenuRadioGroup
-+            value={selectedOption?.id ?? ""}
-+            onValueChange={(value) => {
-+              if (typeof value === "string") setSelectedOptionId(value || null);
-+            }}
-+          >
-+            <MenuRadioItem value="">
-+              <span className="block">{gt("Off")}</span>
-+              <span className="block text-xs text-muted-foreground">{gt("Send directly")}</span>
-+            </MenuRadioItem>
-+            {manifest.options.map((option) => (
-+              <MenuRadioItem key={option.id} value={option.id}>
-+                <span className="block">{option.label}</span>
-+                {option.description && (
-+                  <span className="block text-xs text-muted-foreground">{option.description}</span>
-+                )}
-+              </MenuRadioItem>
-+            ))}
-+          </MenuRadioGroup>
-+        </MenuGroup>
++        <FilterOptions
++          title={gt("Input filter (You → Agent)")}
++          offLabel={gt("Off")}
++          options={promptFilter.inputOptions}
++          selectedId={promptFilter.selectedInputOptionId}
++          onSelect={promptFilter.setSelectedInputOptionId}
++        />
++        <FilterOptions
++          title={gt("Output filter (Agent → You)")}
++          offLabel={gt("Off")}
++          options={promptFilter.outputOptions}
++          selectedId={promptFilter.selectedOutputOptionId}
++          onSelect={promptFilter.setSelectedOutputOptionId}
++        />
 +        <MenuSeparator />
-+        <MenuItem disabled={!canRewrite || !selectedOption || isFiltering} onClick={onRewrite}>
++        <MenuItem disabled={!canRewrite || !selectedInputOption || isFiltering} onClick={onRewrite}>
 +          {gt("Rewrite draft now")}
 +        </MenuItem>
 +      </MenuPopup>
 +    </Menu>
 +  );
 +}
++
++function FilterOptions({
++  title,
++  offLabel,
++  options,
++  selectedId,
++  onSelect,
++}: {
++  title: string;
++  offLabel: string;
++  options: ReadonlyArray<PromptFilterOption>;
++  selectedId: string | null;
++  onSelect: (optionId: string | null) => void;
++}) {
++  return (
++    <MenuGroup>
++      <MenuGroupLabel>{title}</MenuGroupLabel>
++      <MenuRadioGroup
++        value={selectedId ?? ""}
++        onValueChange={(value) => {
++          if (typeof value === "string") onSelect(value || null);
++        }}
++      >
++        <MenuRadioItem value="">{offLabel}</MenuRadioItem>
++        {options.map((option) => (
++          <MenuRadioItem key={option.id} value={option.id}>
++            <span className="block">{option.label}</span>
++            {option.description && (
++              <span className="block text-xs text-muted-foreground">{option.description}</span>
++            )}
++          </MenuRadioItem>
++        ))}
++      </MenuRadioGroup>
++    </MenuGroup>
++  );
++}
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
-index 1a233947..6fdf6d8e 100644
+index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd47b8d138 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
 @@ -23,6 +23,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
@@ -1765,15 +2555,16 @@ index 1a233947..6fdf6d8e 100644
      environmentId,
      routeThreadKey,
      currentRouteThreadKeyRef,
-@@ -398,6 +402,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -398,6 +402,8 @@ export function useComposerSend(input: ComposerSendInput) {
      promptRef,
      runtimeMode,
      disableT3SystemPrompt: draftThread?.disableT3SystemPrompt === true,
 +    promptFilterOptionId: draftThread?.promptFilterOptionId ?? null,
++    outputFilterOptionId: draftThread?.outputFilterOptionId ?? null,
      startFromOrigin,
      worktreeRepositories,
      resetLocalDispatch,
-@@ -429,6 +434,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -429,6 +435,7 @@ export function useComposerSend(input: ComposerSendInput) {
      },
    ) => {
      e?.preventDefault();
@@ -1781,7 +2572,7 @@ index 1a233947..6fdf6d8e 100644
      // What the user pressed send on; uploads below can take a while, and a redirect must not
      // decline approvals for a draft that changed meanwhile.
      let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
-@@ -1005,8 +1011,8 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1005,8 +1012,8 @@ export function useComposerSend(input: ComposerSendInput) {
        reviewComments: composerReviewCommentsSnapshot,
        threadContexts: composerThreadContextsSnapshot,
        environmentContexts: composerEnvironmentContextsSnapshot,
@@ -1791,7 +2582,7 @@ index 1a233947..6fdf6d8e 100644
      const {
        missingWorktreeBaseBranch,
        baseBranchForWorktree,
-@@ -1056,6 +1062,50 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1056,6 +1063,50 @@ export function useComposerSend(input: ComposerSendInput) {
      const outgoingMessageContext = buildOutgoingMessageContext(
        composerAttachmentsSnapshot.map((attachment) => attachment.id),
      );
@@ -1810,11 +2601,11 @@ index 1a233947..6fdf6d8e 100644
 +    if (sameDraft) promptFilter.lastPreviewFilteredTextRef.current = null;
 +    let skipPromptFilter =
 +      sameDraft &&
-+      lastPreview.optionId === promptFilter.selectedOptionId &&
++      lastPreview.optionId === promptFilter.selectedInputOptionId &&
 +      (lastPreview.text === messageTextForSend.trim() ||
 +        (!directAnnotation && lastPreview.text === promptAtSend.trim()));
 +    if (
-+      promptFilter.selectedOptionId !== null &&
++      promptFilter.selectedInputOptionId !== null &&
 +      canFilterPrompt(promptAtSend) &&
 +      canFilterPrompt(messageTextForSend) &&
 +      !skipPromptFilter
@@ -1842,7 +2633,7 @@ index 1a233947..6fdf6d8e 100644
      const messageIdForSend = newMessageId();
      const messageCreatedAt = new Date().toISOString();
      const outgoingMessageText = formatOutgoingPrompt({
-@@ -1065,6 +1115,11 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1065,6 +1116,11 @@ export function useComposerSend(input: ComposerSendInput) {
        effort: ctxSelectedPromptEffort,
        text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
      });
@@ -1854,7 +2645,7 @@ index 1a233947..6fdf6d8e 100644
      if (
        isCurrentRouteThread() &&
        composerRef.current?.validateProviderInput(outgoingMessageText) === false
-@@ -1093,15 +1148,6 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1093,15 +1149,6 @@ export function useComposerSend(input: ComposerSendInput) {
        multipleTargets.push(resolved);
      }
  
@@ -1870,7 +2661,7 @@ index 1a233947..6fdf6d8e 100644
      sendInFlightRef.current = true;
      const sendGeneration = ++composerSendGenerationRef.current;
      const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
-@@ -1362,6 +1408,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1362,6 +1409,7 @@ export function useComposerSend(input: ComposerSendInput) {
          branch: activeThreadBranch!,
          selections: multipleModelSelections,
          targets: multipleTargets,
@@ -1878,7 +2669,7 @@ index 1a233947..6fdf6d8e 100644
          sendSnapshot,
          createdAt: messageCreatedAt,
          attachmentsPromise: turnAttachmentsPromise,
-@@ -1374,7 +1421,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1374,7 +1422,7 @@ export function useComposerSend(input: ComposerSendInput) {
        return;
      }
      const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
@@ -1887,7 +2678,7 @@ index 1a233947..6fdf6d8e 100644
        anchorNewTurn(
          scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
          messageIdForSend,
-@@ -1398,12 +1445,14 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1398,12 +1446,14 @@ export function useComposerSend(input: ComposerSendInput) {
      };
      // After leaving the thread during an upload, its previews were already released and the
      // message is never shown, so tracking them would keep them alive past the thread.
@@ -1907,7 +2698,7 @@ index 1a233947..6fdf6d8e 100644
      setThreadError(threadIdForSend, null);
      if (expiredTerminalContextCount > 0) {
        const toastCopy = buildExpiredTerminalContextToastCopy(
-@@ -1473,7 +1522,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1473,7 +1523,7 @@ export function useComposerSend(input: ComposerSendInput) {
        failure = turnAttachmentsResult;
      }
  
@@ -1916,17 +2707,20 @@ index 1a233947..6fdf6d8e 100644
        const compactResult = await startThreadTurn({
          environmentId,
          input: {
-@@ -1507,6 +1556,9 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1507,6 +1557,12 @@ export function useComposerSend(input: ComposerSendInput) {
                        projectId: activeProject.id,
                        title,
                        modelSelection: threadCreateModelSelection,
 +                      ...(draftThread?.promptFilterOptionId
 +                        ? { promptFilterOptionId: draftThread.promptFilterOptionId }
 +                        : {}),
++                      ...(draftThread?.outputFilterOptionId
++                        ? { outputFilterOptionId: draftThread.outputFilterOptionId }
++                        : {}),
                        ...(draftThread?.disableT3SystemPrompt === true
                          ? { disableT3SystemPrompt: true }
                          : {}),
-@@ -1550,6 +1602,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1550,6 +1606,7 @@ export function useComposerSend(input: ComposerSendInput) {
            message: {
              messageId: messageIdForSend,
              role: "user",
@@ -1934,7 +2728,7 @@ index 1a233947..6fdf6d8e 100644
              attachments: turnAttachmentsResult.value,
              ...withMessageContext({
                text: outgoingMessageText,
-@@ -1602,9 +1655,13 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1602,9 +1659,13 @@ export function useComposerSend(input: ComposerSendInput) {
              checkoutPullRequestUrl,
            );
          }
@@ -1951,7 +2745,7 @@ index 1a233947..6fdf6d8e 100644
          if (turnUsesAttachmentUploads) {
            releaseDraftAttachments(composerAttachmentsSnapshot);
          }
-@@ -1760,6 +1817,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1760,6 +1821,7 @@ export function useComposerSend(input: ComposerSendInput) {
    const onSendLatest = useStableCallback(onSend);
    const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
      args[0]?.preventDefault();
@@ -1960,26 +2754,28 @@ index 1a233947..6fdf6d8e 100644
        args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
          ? null
 diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
-index ca0c1cbf..c4e44276 100644
+index ca0c1cbfd1bfeb7b1fe18ed09f1e179d563259e1..6e83ad18924a74fa18c1f7d0d995d9dcbb93e178 100644
 --- a/apps/web/src/components/chat/useMultipleModelSend.ts
 +++ b/apps/web/src/components/chat/useMultipleModelSend.ts
-@@ -55,6 +55,7 @@ interface MultipleModelSendInput {
+@@ -55,6 +55,8 @@ interface MultipleModelSendInput {
    readonly promptRef: { current: string };
    readonly runtimeMode: RuntimeMode;
    readonly disableT3SystemPrompt: boolean;
 +  readonly promptFilterOptionId: string | null;
++  readonly outputFilterOptionId: string | null;
    readonly startFromOrigin: boolean;
    readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
    readonly resetLocalDispatch: ReturnType<typeof useLocalDispatchState>["resetLocalDispatch"];
-@@ -77,6 +78,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -77,6 +79,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      promptRef,
      runtimeMode,
      disableT3SystemPrompt,
 +    promptFilterOptionId,
++    outputFilterOptionId,
      startFromOrigin,
      worktreeRepositories,
      resetLocalDispatch,
-@@ -97,6 +99,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -97,6 +101,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      branch,
      selections,
      targets,
@@ -1987,7 +2783,7 @@ index ca0c1cbf..c4e44276 100644
      sendSnapshot,
      createdAt,
      attachmentsPromise,
-@@ -111,6 +114,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -111,6 +116,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      readonly branch: string;
      readonly selections: ReadonlyArray<ModelSelection>;
      readonly targets: ReadonlyArray<MultipleModelTarget>;
@@ -1995,7 +2791,7 @@ index ca0c1cbf..c4e44276 100644
      readonly sendSnapshot: ComposerSendSnapshot;
      readonly createdAt: string;
      readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
-@@ -181,6 +185,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -181,6 +187,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                    message: {
                      messageId: newMessageId(),
                      role: "user",
@@ -2003,20 +2799,21 @@ index ca0c1cbf..c4e44276 100644
                      attachments,
                      ...withMessageContext({
                        text: target.text,
-@@ -197,6 +202,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -197,6 +204,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                        title,
                        modelSelection: target.selection,
                        ...(disableT3SystemPrompt ? { disableT3SystemPrompt: true } : {}),
 +                      ...(promptFilterOptionId ? { promptFilterOptionId } : {}),
++                      ...(outputFilterOptionId ? { outputFilterOptionId } : {}),
                        runtimeMode,
                        interactionMode: DEFAULT_INTERACTION_MODE,
                        branch,
 diff --git a/apps/web/src/components/chat/usePromptFilter.ts b/apps/web/src/components/chat/usePromptFilter.ts
 new file mode 100644
-index 00000000..b39ac9b4
+index 0000000000000000000000000000000000000000..ff539e99ab336ce4556e26cf7310b2cd16fa9f02
 --- /dev/null
 +++ b/apps/web/src/components/chat/usePromptFilter.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,125 @@
 +import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 +import {
 +  applyEnvironmentPromptFilter,
@@ -2027,6 +2824,7 @@ index 00000000..b39ac9b4
 +  type EnvironmentId,
 +  type PromptFilterContext,
 +  type PromptFilterManifest,
++  promptFilterOptionsForDirection,
 +} from "@t3tools/contracts";
 +import * as Option from "effect/Option";
 +import * as Schema from "effect/Schema";
@@ -2062,8 +2860,12 @@ index 00000000..b39ac9b4
 +export function usePromptFilter(
 +  environmentId: EnvironmentId,
 +  threadContext: Omit<PromptFilterContext, "targetModel">,
-+  selectedOptionId: string | null,
-+  onSelectOptionId: (optionId: string | null) => void,
++  selection: {
++    inputOptionId: string | null;
++    outputOptionId: string | null;
++    setInputOptionId: (optionId: string | null) => void;
++    setOutputOptionId: (optionId: string | null) => void;
++  },
 +) {
 +  const prepared = Option.getOrUndefined(usePreparedConnection(environmentId));
 +  const [resolved, setResolved] = useState<{
@@ -2084,7 +2886,11 @@ index 00000000..b39ac9b4
 +
 +  const manifest =
 +    resolved !== null && resolved.prepared === prepared ? resolved.manifest : unavailable;
-+  const selectedOption = manifest.options.find(({ id }) => id === selectedOptionId) ?? null;
++  const inputOptions = promptFilterOptionsForDirection(manifest, "input");
++  const outputOptions = promptFilterOptionsForDirection(manifest, "output");
++  const selectedInputOption = inputOptions.find(({ id }) => id === selection.inputOptionId) ?? null;
++  const selectedOutputOption =
++    outputOptions.find(({ id }) => id === selection.outputOptionId) ?? null;
 +  const lastPreviewFilteredTextRef = useRef<{
 +    draftKey: string;
 +    optionId: string | null;
@@ -2094,14 +2900,16 @@ index 00000000..b39ac9b4
 +  const [isFiltering, setIsFiltering] = useState(false);
 +
 +  async function applyFilter(input: { text: string; targetModel: string }) {
-+    if (!prepared || selectedOptionId === null) throw new Error("No prompt filter selected.");
++    if (!prepared || selection.inputOptionId === null)
++      throw new Error("No prompt filter selected.");
 +    if (filteringInFlight.current) throw new Error("A prompt filter is already running.");
 +    filteringInFlight.current = true;
 +    setIsFiltering(true);
 +    try {
 +      return await runEnvironmentSpeech(
 +        applyEnvironmentPromptFilter(prepared, {
-+          optionId: selectedOptionId,
++          direction: "input",
++          optionId: selection.inputOptionId,
 +          text: input.text,
 +          context: { ...threadContext, targetModel: input.targetModel },
 +        }),
@@ -2115,9 +2923,14 @@ index 00000000..b39ac9b4
 +  return {
 +    manifest,
 +    available: manifest.available,
-+    selectedOption,
-+    selectedOptionId,
-+    setSelectedOptionId: onSelectOptionId,
++    inputOptions,
++    outputOptions,
++    selectedInputOption,
++    selectedInputOptionId: selection.inputOptionId,
++    setSelectedInputOptionId: selection.setInputOptionId,
++    selectedOutputOption,
++    selectedOutputOptionId: selection.outputOptionId,
++    setSelectedOutputOptionId: selection.setOutputOptionId,
 +    isFiltering,
 +    isFilterInFlight: () => filteringInFlight.current,
 +    applyFilter,
@@ -2127,16 +2940,19 @@ index 00000000..b39ac9b4
 +
 +export type PromptFilter = ReturnType<typeof usePromptFilter>;
 diff --git a/apps/web/src/composerDraftStore.test.ts b/apps/web/src/composerDraftStore.test.ts
-index 84cf9b14..281683d6 100644
+index 84cf9b14d1f084b945d00c4e1051380c6c39bda4..9b1842e2b6e829317593101fe5507991f19ce72d 100644
 --- a/apps/web/src/composerDraftStore.test.ts
 +++ b/apps/web/src/composerDraftStore.test.ts
-@@ -2874,6 +2874,26 @@ describe("composerDraftStore checkout pull request", () => {
+@@ -2874,6 +2874,33 @@ describe("composerDraftStore checkout pull request", () => {
      expect(store().getDraftSession(draftId)?.disableT3SystemPrompt).toBeUndefined();
    });
  
-+  it("saves the prompt filter per draft and restores an explicit Off selection", () => {
++  it("saves both prompt filters per draft and restores independent Off selections", () => {
 +    draftOnMain();
-+    store().setDraftThreadContext(draftId, { promptFilterOptionId: "hydrogen" });
++    store().setDraftThreadContext(draftId, {
++      promptFilterOptionId: "hydrogen",
++      outputFilterOptionId: "neon-high",
++    });
 +    store().setDraftThreadContext(draftId, { branch: "next" });
 +    const anotherDraftId = DraftId.make("draft-other-filter");
 +    store().setProjectDraftThreadId(otherProjectRef, anotherDraftId, {
@@ -2152,13 +2968,17 @@ index 84cf9b14..281683d6 100644
 +    expect(hydrate().draftThreadsByThreadKey[anotherDraftId]?.promptFilterOptionId).toBeUndefined();
 +    store().setDraftThreadContext(draftId, { promptFilterOptionId: null });
 +    expect(hydrate().draftThreadsByThreadKey[draftId]?.promptFilterOptionId).toBeNull();
++    expect(hydrate().draftThreadsByThreadKey[draftId]?.outputFilterOptionId).toBe("neon-high");
++    expect(hydrate().draftThreadsByThreadKey[anotherDraftId]?.outputFilterOptionId).toBeUndefined();
++    store().setDraftThreadContext(draftId, { outputFilterOptionId: null });
++    expect(hydrate().draftThreadsByThreadKey[draftId]?.outputFilterOptionId).toBeNull();
 +  });
 +
    // GitActionsControl's live branch sync writes the git status branch onto the draft. The status
    // refresh after a checkout is forked server-side, so the prepare response lands first and the
    // sync replays the stale pre-checkout branch before the fresh status corrects it.
 diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
-index 8bb1b31b..0955da8f 100644
+index 8bb1b31bbd31167e0cc63d13116736f09ba7f801..999b78d13d6ee47909563afbb8780a42b63fca00 100644
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
 @@ -30,6 +30,7 @@ import {
@@ -2169,49 +2989,56 @@ index 8bb1b31b..0955da8f 100644
  } from "@t3tools/contracts";
  import {
    parseScopedProjectKey,
-@@ -417,6 +418,7 @@ const PersistedDraftThreadState = Schema.Struct({
+@@ -417,6 +418,8 @@ const PersistedDraftThreadState = Schema.Struct({
    worktreePath: Schema.NullOr(Schema.String),
    envMode: DraftThreadEnvModeSchema,
    disableT3SystemPrompt: Schema.optionalKey(Schema.Boolean),
 +  promptFilterOptionId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
++  outputFilterOptionId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
    startFromOrigin: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
    checkoutPullRequest: Schema.optionalKey(
      Schema.Struct({ url: Schema.String, branch: Schema.String }),
-@@ -519,6 +521,7 @@ export interface DraftSessionState {
+@@ -519,6 +522,8 @@ export interface DraftSessionState {
    envMode: DraftThreadEnvMode;
    startFromOrigin: boolean;
    disableT3SystemPrompt?: boolean;
 +  promptFilterOptionId?: string | null;
++  outputFilterOptionId?: string | null;
    /** Linked to the thread when the draft is sent on this branch. */
    checkoutPullRequest?: DraftCheckoutPullRequest;
    /**
-@@ -634,6 +637,7 @@ interface ComposerDraftStoreState {
+@@ -634,6 +639,8 @@ interface ComposerDraftStoreState {
        checkoutPullRequest?: DraftCheckoutPullRequest | null;
        worktreeRepositories?: ReadonlyArray<string> | null;
        disableT3SystemPrompt?: boolean;
 +      promptFilterOptionId?: string | null;
++      outputFilterOptionId?: string | null;
      },
    ) => void;
    clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
-@@ -1791,6 +1795,9 @@ function createDraftThreadState(
+@@ -1791,6 +1798,12 @@ function createDraftThreadState(
        options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
      startFromOrigin: nextStartFromOrigin,
      ...(existingThread?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +    ...(existingThread?.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: existingThread.promptFilterOptionId }),
++    ...(existingThread?.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: existingThread.outputFilterOptionId }),
      ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
      ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
        ? { worktreeRepositories: existingThread.worktreeRepositories }
-@@ -1856,6 +1863,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
+@@ -1856,6 +1869,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
      left.envMode === right.envMode &&
      left.startFromOrigin === right.startFromOrigin &&
      left.disableT3SystemPrompt === right.disableT3SystemPrompt &&
 +    left.promptFilterOptionId === right.promptFilterOptionId &&
++    left.outputFilterOptionId === right.outputFilterOptionId &&
      checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
      worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
      scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
-@@ -2020,6 +2028,12 @@ function normalizePersistedDraftThreads(
+@@ -2020,6 +2035,18 @@ function normalizePersistedDraftThreads(
          worktreePath: normalizedWorktreePath,
          envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
          startFromOrigin,
@@ -2221,20 +3048,29 @@ index 8bb1b31b..0955da8f 100644
 +              candidateDraftThread.promptFilterOptionId.trim()
 +            ? { promptFilterOptionId: candidateDraftThread.promptFilterOptionId.trim() }
 +            : {}),
++        ...(candidateDraftThread.outputFilterOptionId === null
++          ? { outputFilterOptionId: null }
++          : typeof candidateDraftThread.outputFilterOptionId === "string" &&
++              candidateDraftThread.outputFilterOptionId.trim()
++            ? { outputFilterOptionId: candidateDraftThread.outputFilterOptionId.trim() }
++            : {}),
          ...(candidateDraftThread.disableT3SystemPrompt === true
            ? { disableT3SystemPrompt: true }
            : {}),
-@@ -2813,6 +2827,9 @@ function toHydratedDraftThreadState(
+@@ -2813,6 +2840,12 @@ function toHydratedDraftThreadState(
      envMode: persistedDraftThread.envMode,
      startFromOrigin: persistedDraftThread.startFromOrigin,
      ...(persistedDraftThread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +    ...(persistedDraftThread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: persistedDraftThread.promptFilterOptionId }),
++    ...(persistedDraftThread.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: persistedDraftThread.outputFilterOptionId }),
      ...(persistedDraftThread.environmentSelection
        ? { environmentSelection: persistedDraftThread.environmentSelection }
        : {}),
-@@ -3098,6 +3115,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+@@ -3098,6 +3131,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                    ? undefined
                    : existing.worktreeRepositories
                  : (options.worktreeRepositories ?? undefined);
@@ -2242,30 +3078,36 @@ index 8bb1b31b..0955da8f 100644
 +              options.promptFilterOptionId === undefined
 +                ? existing.promptFilterOptionId
 +                : options.promptFilterOptionId;
++            const outputFilterOptionId =
++              options.outputFilterOptionId === undefined
++                ? existing.outputFilterOptionId
++                : options.outputFilterOptionId;
              const nextDraftThread: DraftThreadState = {
                threadId: existing.threadId,
                environmentId: nextProjectRef.environmentId,
-@@ -3121,6 +3142,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+@@ -3121,6 +3162,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                envMode:
                  options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
                startFromOrigin: nextStartFromOrigin,
 +              ...(promptFilterOptionId === undefined ? {} : { promptFilterOptionId }),
++              ...(outputFilterOptionId === undefined ? {} : { outputFilterOptionId }),
                ...((options.disableT3SystemPrompt ?? existing.disableT3SystemPrompt) === true
                  ? { disableT3SystemPrompt: true }
                  : {}),
-@@ -3142,6 +3164,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+@@ -3142,6 +3185,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                nextDraftThread.envMode === existing.envMode &&
                nextDraftThread.startFromOrigin === existing.startFromOrigin &&
                nextDraftThread.disableT3SystemPrompt === existing.disableT3SystemPrompt &&
 +              nextDraftThread.promptFilterOptionId === existing.promptFilterOptionId &&
++              nextDraftThread.outputFilterOptionId === existing.outputFilterOptionId &&
                checkoutPullRequestsEqual(
                  nextDraftThread.checkoutPullRequest,
                  existing.checkoutPullRequest,
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index c9aebc46..fbceb240 100644
+index c9aebc46cd49df4563c4cd9b121b111404a6c56b..9f3c2c99b00023e53d8d5aae2db47852758c9743 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -12462,5 +12462,11 @@
+@@ -12462,5 +12462,14 @@
    "27d76249d09eb69f": "Review-Leitfaden bereit",
    "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
    "b7df38b7d8792d78": "Leitfaden öffnen",
@@ -2274,15 +3116,18 @@ index c9aebc46..fbceb240 100644
 +  "bf4c9c673ed2398c": "Promptfilter",
 +  "ee5e4e00dc3a1f0f": "Wird gefiltert …",
 +  "e6f6be1b188a8c24": "Filter",
-+  "cbd4e55105cb74d2": "Direkt senden",
 +  "5674bd1c2ef33e6d": "Entwurf jetzt umformulieren",
-+  "ced19faf799f7cdd": "Promptfilter fehlgeschlagen"
++  "ced19faf799f7cdd": "Promptfilter fehlgeschlagen",
++  "088d6e3434eb8ae8": "Ein: {label}",
++  "89cb794c2409c2b3": "Aus: {label}",
++  "7f4be22375f2d349": "Eingabefilter (Du → Agent)",
++  "a52b0dae540c483c": "Ausgabefilter (Agent → Du)"
  }
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 0808df7e..85a05d85 100644
+index 0808df7eab79b97fcc37051c14044f27023ffc61..52b027e110547a1653a673dd04e0361fcd8b017b 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -12471,5 +12471,11 @@
+@@ -12471,5 +12471,14 @@
    "27d76249d09eb69f": "Review guide ready",
    "faa3bb26abb39c93": "Review guide failed",
    "b7df38b7d8792d78": "Open guide",
@@ -2291,15 +3136,18 @@ index 0808df7e..85a05d85 100644
 +  "bf4c9c673ed2398c": "Prompt filter",
 +  "ee5e4e00dc3a1f0f": "Filtering...",
 +  "e6f6be1b188a8c24": "Filter",
-+  "cbd4e55105cb74d2": "Send directly",
 +  "5674bd1c2ef33e6d": "Rewrite draft now",
-+  "ced19faf799f7cdd": "Prompt filter failed"
++  "ced19faf799f7cdd": "Prompt filter failed",
++  "088d6e3434eb8ae8": "In: {label}",
++  "89cb794c2409c2b3": "Out: {label}",
++  "7f4be22375f2d349": "Input filter (You → Agent)",
++  "a52b0dae540c483c": "Output filter (Agent → You)"
  }
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 88f66071..77c97c9f 100644
+index 88f660710fce2d392cb5925b78c2ee00890b9d71..1c88c5297e2b392fc712d9434b838dda6a6d8bc6 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -12457,5 +12457,11 @@
+@@ -12457,5 +12457,14 @@
    "27d76249d09eb69f": "Guía de revisión lista",
    "faa3bb26abb39c93": "Falló la guía de revisión",
    "b7df38b7d8792d78": "Abrir guía",
@@ -2308,15 +3156,18 @@ index 88f66071..77c97c9f 100644
 +  "bf4c9c673ed2398c": "Filtro de prompts",
 +  "ee5e4e00dc3a1f0f": "Filtrando…",
 +  "e6f6be1b188a8c24": "Filtro",
-+  "cbd4e55105cb74d2": "Enviar directamente",
 +  "5674bd1c2ef33e6d": "Reescribir el borrador ahora",
-+  "ced19faf799f7cdd": "Error al filtrar el prompt"
++  "ced19faf799f7cdd": "Error al filtrar el prompt",
++  "088d6e3434eb8ae8": "Entrada: {label}",
++  "89cb794c2409c2b3": "Salida: {label}",
++  "7f4be22375f2d349": "Filtro de entrada (Tú → Agente)",
++  "a52b0dae540c483c": "Filtro de salida (Agente → Tú)"
  }
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index 114dd21e..329ea032 100644
+index 114dd21e96fd425800da1edd083f306c95fffc8e..f9dae4ed11b770eff521571b4fd3248be9b4c918 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -12462,5 +12462,11 @@
+@@ -12462,5 +12462,14 @@
    "27d76249d09eb69f": "Guide de revue prêt",
    "faa3bb26abb39c93": "Échec du guide de revue",
    "b7df38b7d8792d78": "Ouvrir le guide",
@@ -2325,15 +3176,18 @@ index 114dd21e..329ea032 100644
 +  "bf4c9c673ed2398c": "Filtre de prompts",
 +  "ee5e4e00dc3a1f0f": "Filtrage…",
 +  "e6f6be1b188a8c24": "Filtre",
-+  "cbd4e55105cb74d2": "Envoyer directement",
 +  "5674bd1c2ef33e6d": "Réécrire le brouillon maintenant",
-+  "ced19faf799f7cdd": "Échec du filtrage du prompt"
++  "ced19faf799f7cdd": "Échec du filtrage du prompt",
++  "088d6e3434eb8ae8": "Entrée : {label}",
++  "89cb794c2409c2b3": "Sortie : {label}",
++  "7f4be22375f2d349": "Filtre d’entrée (Vous → Agent)",
++  "a52b0dae540c483c": "Filtre de sortie (Agent → Vous)"
  }
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index e2073330..d882b1e9 100644
+index e207333046ee318ac4f44dce0606d0573b91d83e..3891123759dbf6d31fce83643eff4bf8943ad891 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -12411,5 +12411,11 @@
+@@ -12411,5 +12411,14 @@
    "27d76249d09eb69f": "レビューガイドの準備ができました",
    "faa3bb26abb39c93": "レビューガイドの作成に失敗しました",
    "b7df38b7d8792d78": "ガイドを開く",
@@ -2342,15 +3196,18 @@ index e2073330..d882b1e9 100644
 +  "bf4c9c673ed2398c": "プロンプトフィルター",
 +  "ee5e4e00dc3a1f0f": "フィルターを適用中…",
 +  "e6f6be1b188a8c24": "フィルター",
-+  "cbd4e55105cb74d2": "そのまま送信",
 +  "5674bd1c2ef33e6d": "下書きを書き直す",
-+  "ced19faf799f7cdd": "プロンプトフィルターの適用に失敗しました"
++  "ced19faf799f7cdd": "プロンプトフィルターの適用に失敗しました",
++  "088d6e3434eb8ae8": "入力: {label}",
++  "89cb794c2409c2b3": "出力: {label}",
++  "7f4be22375f2d349": "入力フィルター（あなた → エージェント）",
++  "a52b0dae540c483c": "出力フィルター（エージェント → あなた）"
  }
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index d0c34a39..02d45fbb 100644
+index d0c34a39635f77886206e31719f3152371b654f5..0da766b3675bee344291d008bc4537f1e3eef3b8 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -12406,5 +12406,11 @@
+@@ -12406,5 +12406,14 @@
    "27d76249d09eb69f": "검토 가이드 준비됨",
    "faa3bb26abb39c93": "검토 가이드 실패",
    "b7df38b7d8792d78": "가이드 열기",
@@ -2359,15 +3216,18 @@ index d0c34a39..02d45fbb 100644
 +  "bf4c9c673ed2398c": "프롬프트 필터",
 +  "ee5e4e00dc3a1f0f": "필터링 중…",
 +  "e6f6be1b188a8c24": "필터",
-+  "cbd4e55105cb74d2": "바로 보내기",
 +  "5674bd1c2ef33e6d": "지금 초안 다시 쓰기",
-+  "ced19faf799f7cdd": "프롬프트 필터 적용 실패"
++  "ced19faf799f7cdd": "프롬프트 필터 적용 실패",
++  "088d6e3434eb8ae8": "입력: {label}",
++  "89cb794c2409c2b3": "출력: {label}",
++  "7f4be22375f2d349": "입력 필터 (나 → 에이전트)",
++  "a52b0dae540c483c": "출력 필터 (에이전트 → 나)"
  }
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index d32f4d0a..6ebfd3cd 100644
+index d32f4d0a45121a7e284bb470e43259dbec7d0540..d4da3fae87383d316b18b680b5e9caebfc5ec2db 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -12462,5 +12462,11 @@
+@@ -12462,5 +12462,14 @@
    "27d76249d09eb69f": "Guia de revisão pronto",
    "faa3bb26abb39c93": "O guia de revisão falhou",
    "b7df38b7d8792d78": "Abrir guia",
@@ -2376,15 +3236,18 @@ index d32f4d0a..6ebfd3cd 100644
 +  "bf4c9c673ed2398c": "Filtro de prompts",
 +  "ee5e4e00dc3a1f0f": "Filtrando…",
 +  "e6f6be1b188a8c24": "Filtro",
-+  "cbd4e55105cb74d2": "Enviar diretamente",
 +  "5674bd1c2ef33e6d": "Reescrever o rascunho agora",
-+  "ced19faf799f7cdd": "Falha ao filtrar o prompt"
++  "ced19faf799f7cdd": "Falha ao filtrar o prompt",
++  "088d6e3434eb8ae8": "Entrada: {label}",
++  "89cb794c2409c2b3": "Saída: {label}",
++  "7f4be22375f2d349": "Filtro de entrada (Você → Agente)",
++  "a52b0dae540c483c": "Filtro de saída (Agente → Você)"
  }
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index c000355e..b686db1b 100644
+index c000355e830818a378edb9289f87ca679a073337..595131ff39b1c14c209b8c6578863a0d6279d838 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -12462,5 +12462,11 @@
+@@ -12462,5 +12462,14 @@
    "27d76249d09eb69f": "Гид по ревью готов",
    "faa3bb26abb39c93": "Не удалось создать гид по ревью",
    "b7df38b7d8792d78": "Открыть гид",
@@ -2393,15 +3256,18 @@ index c000355e..b686db1b 100644
 +  "bf4c9c673ed2398c": "Фильтр запросов",
 +  "ee5e4e00dc3a1f0f": "Фильтрация…",
 +  "e6f6be1b188a8c24": "Фильтр",
-+  "cbd4e55105cb74d2": "Отправить сразу",
 +  "5674bd1c2ef33e6d": "Переписать черновик сейчас",
-+  "ced19faf799f7cdd": "Не удалось применить фильтр запросов"
++  "ced19faf799f7cdd": "Не удалось применить фильтр запросов",
++  "088d6e3434eb8ae8": "Ввод: {label}",
++  "89cb794c2409c2b3": "Вывод: {label}",
++  "7f4be22375f2d349": "Фильтр ввода (Вы → Агент)",
++  "a52b0dae540c483c": "Фильтр вывода (Агент → Вы)"
  }
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index a9bfc4ce..191a7f15 100644
+index a9bfc4cecbe7e5357e2c93e23a5b9a9ac6f42232..741d22f239a8347fff2b5993db4e4c2a281c811f 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -12469,5 +12469,11 @@
+@@ -12469,5 +12469,14 @@
    "27d76249d09eb69f": "Granskningsguiden är klar",
    "faa3bb26abb39c93": "Granskningsguiden misslyckades",
    "b7df38b7d8792d78": "Öppna guiden",
@@ -2410,15 +3276,18 @@ index a9bfc4ce..191a7f15 100644
 +  "bf4c9c673ed2398c": "Promptfilter",
 +  "ee5e4e00dc3a1f0f": "Filtrerar …",
 +  "e6f6be1b188a8c24": "Filter",
-+  "cbd4e55105cb74d2": "Skicka direkt",
 +  "5674bd1c2ef33e6d": "Skriv om utkastet nu",
-+  "ced19faf799f7cdd": "Promptfiltret misslyckades"
++  "ced19faf799f7cdd": "Promptfiltret misslyckades",
++  "088d6e3434eb8ae8": "In: {label}",
++  "89cb794c2409c2b3": "Ut: {label}",
++  "7f4be22375f2d349": "Inmatningsfilter (Du → Agent)",
++  "a52b0dae540c483c": "Utmatningsfilter (Agent → Du)"
  }
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 2169040a..b607253d 100644
+index 2169040ad1c515a68a0077f562882a043d626227..9e806d6447ec6de058acb29d8821244e9a4f7cfb 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -12488,5 +12488,11 @@
+@@ -12488,5 +12488,14 @@
    "27d76249d09eb69f": "审查导览已就绪",
    "faa3bb26abb39c93": "审查导览生成失败",
    "b7df38b7d8792d78": "打开导览",
@@ -2427,12 +3296,15 @@ index 2169040a..b607253d 100644
 +  "bf4c9c673ed2398c": "提示词过滤器",
 +  "ee5e4e00dc3a1f0f": "正在过滤…",
 +  "e6f6be1b188a8c24": "过滤",
-+  "cbd4e55105cb74d2": "直接发送",
 +  "5674bd1c2ef33e6d": "立即改写草稿",
-+  "ced19faf799f7cdd": "提示词过滤失败"
++  "ced19faf799f7cdd": "提示词过滤失败",
++  "088d6e3434eb8ae8": "输入：{label}",
++  "89cb794c2409c2b3": "输出：{label}",
++  "7f4be22375f2d349": "输入过滤器（你 → 智能体）",
++  "a52b0dae540c483c": "输出过滤器（智能体 → 你）"
  }
 diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
-index 92fad6b5..e95e3ee5 100644
+index 92fad6b57ac9dea32f3501bf2b48b22d27451e36..e95e3ee5e7b76e2c3836b538125bce691aab587d 100644
 --- a/packages/client-runtime/package.json
 +++ b/packages/client-runtime/package.json
 @@ -191,6 +191,10 @@
@@ -2447,34 +3319,37 @@ index 92fad6b5..e95e3ee5 100644
        "types": "./src/voice-input/index.ts",
        "default": "./src/voice-input/index.ts"
 diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
-index 6cc3706a..18a1c23e 100644
+index 6cc3706ad03d696ea949db34028b2b21281b943f..1552886fbf30b8db4a7c8d32cc8f2108f20b8470 100644
 --- a/packages/client-runtime/src/operations/commands.ts
 +++ b/packages/client-runtime/src/operations/commands.ts
-@@ -91,6 +91,7 @@ export interface DeleteProjectInput extends CommandMetadata {
+@@ -91,6 +91,8 @@ export interface DeleteProjectInput extends CommandMetadata {
  }
  
  export interface CreateThreadInput extends CommandMetadata {
 +  readonly promptFilterOptionId?: string;
++  readonly outputFilterOptionId?: string;
    readonly threadId: ThreadId;
    readonly projectId: ProjectId;
    readonly title: string;
-@@ -149,6 +150,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
+@@ -149,6 +151,8 @@ export interface VisitThreadInput extends ThreadCommandInput {
  export type MarkThreadUnreadInput = ThreadCommandInput;
  
  export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 +  readonly promptFilterOptionId?: string | null;
++  readonly outputFilterOptionId?: string | null;
    readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
    readonly title?: string;
    readonly modelSelection?: ModelSelection;
-@@ -177,6 +179,7 @@ interface StartThreadBootstrap {
+@@ -177,6 +181,8 @@ interface StartThreadBootstrap {
      readonly branch: string | null;
      readonly worktreePath: string | null;
      readonly disableT3SystemPrompt?: boolean;
 +    readonly promptFilterOptionId?: string;
++    readonly outputFilterOptionId?: string;
      readonly createdAt: string;
    };
    readonly prepareWorktree?: {
-@@ -199,6 +202,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
+@@ -199,6 +205,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
      readonly text: string;
      readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
      readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
@@ -2482,23 +3357,27 @@ index 6cc3706a..18a1c23e 100644
      readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
    };
    readonly modelSelection?: ModelSelection;
-@@ -509,6 +513,9 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
+@@ -509,6 +516,12 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
      threadId: input.threadId,
      projectId: input.projectId,
      title: input.title,
 +    ...(input.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: input.promptFilterOptionId }),
++    ...(input.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: input.outputFilterOptionId }),
      modelSelection: input.modelSelection,
      runtimeMode: input.runtimeMode,
      interactionMode: input.interactionMode,
-@@ -724,11 +731,15 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
+@@ -724,11 +737,19 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
        input.worktreePath !== undefined ||
        input.regenerateTitle !== undefined ||
        input.linkedPullRequest !== undefined ||
 -      input.limitRecovery !== undefined
 +      input.limitRecovery !== undefined ||
-+      input.promptFilterOptionId !== undefined
++      input.promptFilterOptionId !== undefined ||
++      input.outputFilterOptionId !== undefined
      ) {
        result = yield* dispatch({
          type: "thread.metadata.update",
@@ -2506,20 +3385,26 @@ index 6cc3706a..18a1c23e 100644
 +        ...(input.promptFilterOptionId === undefined
 +          ? {}
 +          : { promptFilterOptionId: input.promptFilterOptionId }),
++        ...(input.outputFilterOptionId === undefined
++          ? {}
++          : { outputFilterOptionId: input.outputFilterOptionId }),
          commandId,
          threadId: input.threadId,
          ...(input.title === undefined ? {} : { title: input.title }),
-@@ -831,6 +842,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+@@ -831,6 +852,12 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        threadId: input.threadId,
        ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
        ...(bootstrap?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
 +      ...(bootstrap?.promptFilterOptionId === undefined
 +        ? {}
 +        : { promptFilterOptionId: bootstrap.promptFilterOptionId }),
++      ...(bootstrap?.outputFilterOptionId === undefined
++        ? {}
++        : { outputFilterOptionId: bootstrap.outputFilterOptionId }),
        projectId: thread.projectId,
        title: input.titleSeed ?? thread.title,
        generateTitle: input.titleSeed !== undefined,
-@@ -839,6 +853,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+@@ -839,6 +866,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        interactionMode: input.interactionMode,
        workspaceStrategy,
        initialMessage: {
@@ -2529,7 +3414,7 @@ index 6cc3706a..18a1c23e 100644
          messageId: input.message.messageId,
          text: input.message.text,
          ...(context ? { context } : {}),
-@@ -849,6 +866,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+@@ -849,6 +879,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
    }
  
    const requestedMode = input.dispatchMode ?? "auto";
@@ -2540,7 +3425,7 @@ index 6cc3706a..18a1c23e 100644
    if (requestedMode === "start") {
      return yield* dispatchMessage(
        {
-@@ -858,6 +879,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+@@ -858,6 +892,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
          creationSource: input.creationSource ?? "web",
          threadId: input.threadId,
          messageId: input.message.messageId,
@@ -2548,7 +3433,7 @@ index 6cc3706a..18a1c23e 100644
          ...(input.manualContinuationOfRunId === undefined
            ? {}
            : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
-@@ -895,6 +917,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+@@ -895,6 +930,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        creationSource: input.creationSource ?? "web",
        threadId: input.threadId,
        messageId: input.message.messageId,
@@ -2558,7 +3443,7 @@ index 6cc3706a..18a1c23e 100644
        ...(input.message.idleCompaction === undefined
 diff --git a/packages/client-runtime/src/prompt-filter/environment.ts b/packages/client-runtime/src/prompt-filter/environment.ts
 new file mode 100644
-index 00000000..dcb3f955
+index 0000000000000000000000000000000000000000..dcb3f955b156fa9768efa2d5b98242cfb1008594
 --- /dev/null
 +++ b/packages/client-runtime/src/prompt-filter/environment.ts
 @@ -0,0 +1,45 @@
@@ -2609,35 +3494,39 @@ index 00000000..dcb3f955
 +  });
 diff --git a/packages/client-runtime/src/prompt-filter/index.ts b/packages/client-runtime/src/prompt-filter/index.ts
 new file mode 100644
-index 00000000..931703d9
+index 0000000000000000000000000000000000000000..931703d94513f32f581fafcc1bbddd4d945bc87f
 --- /dev/null
 +++ b/packages/client-runtime/src/prompt-filter/index.ts
 @@ -0,0 +1 @@
 +export { applyEnvironmentPromptFilter, getEnvironmentPromptFilterManifest } from "./environment.ts";
 diff --git a/packages/client-runtime/src/state/models.ts b/packages/client-runtime/src/state/models.ts
-index 37c1057b..50832151 100644
+index 37c1057bc0d758ce7c7db103236c606d217a930e..06962b5b4978440c14f69bc65975bdc2a77b7c70 100644
 --- a/packages/client-runtime/src/state/models.ts
 +++ b/packages/client-runtime/src/state/models.ts
-@@ -147,6 +147,7 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
+@@ -147,6 +147,8 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
  }
  
  export interface EnvironmentThreadShell {
 +  readonly promptFilterOptionId?: string;
++  readonly outputFilterOptionId?: string;
    readonly environmentId: EnvironmentId;
    readonly id: ThreadId;
    readonly projectId: ProjectId;
-@@ -316,6 +317,9 @@ export function presentThreadShell(
+@@ -316,6 +318,12 @@ export function presentThreadShell(
      linkOrigin: thread.linkOrigin ?? null,
      delegatedFrom: thread.delegatedFrom ?? null,
      launchedFrom: thread.launchedFrom ?? null,
 +    ...(thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: thread.promptFilterOptionId }),
++    ...(thread.outputFilterOptionId === undefined
++      ? {}
++      : { outputFilterOptionId: thread.outputFilterOptionId }),
      activeProviderThreadId: thread.activeProviderThreadId,
      latestRun,
      runtime,
 diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
-index 2a6c0dc4..afaa63c8 100644
+index 2a6c0dc43d50c83126e71d74f489a833538615cc..afaa63c8e850b8c371ea658afb20bbea37b57d9c 100644
 --- a/packages/contracts/src/environmentHttp.ts
 +++ b/packages/contracts/src/environmentHttp.ts
 @@ -71,6 +71,11 @@ import {
@@ -2685,7 +3574,7 @@ index 2a6c0dc4..afaa63c8 100644
    .add(EnvironmentWebhooksHttpApi)
    .add(EnvironmentPeerLinkHttpApi) {}
 diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
-index d7af4329..8bca69bc 100644
+index d7af43291a061899d49dfbd1a43a53538b5477c2..8bca69bc8d5ab4aa2429fd04dc9aecd07143c5bd 100644
 --- a/packages/contracts/src/index.ts
 +++ b/packages/contracts/src/index.ts
 @@ -34,6 +34,7 @@ export * from "./vcs.ts";
@@ -2697,34 +3586,37 @@ index d7af4329..8bca69bc 100644
  export * from "./pullRequestReviewGuide.ts";
  export * from "./issue.ts";
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index dcb373b1..e82e8cf0 100644
+index dcb373b1fc642a32ced4433de92af12c83af25ef..e06d4d7acbdccbc8b31e367cff96ff9e29afec01 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -488,6 +488,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
+@@ -488,6 +488,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
    disableT3SystemPrompt: Schema.optional(Schema.Boolean),
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
++  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
    interactionMode: ProviderInteractionMode,
    branch: Schema.NullOr(TrimmedNonEmptyString),
    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -2361,6 +2362,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+@@ -2361,6 +2363,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
    disableT3SystemPrompt: Schema.optional(Schema.Boolean),
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
++  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
    interactionMode: ProviderInteractionMode,
    branch: Schema.NullOr(TrimmedNonEmptyString),
    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -3267,6 +3269,7 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3267,6 +3271,8 @@ export const OrchestrationV2Command = Schema.Union([
      modelSelection: ModelSelection,
      runtimeMode: RuntimeMode,
      disableT3SystemPrompt: Schema.optional(Schema.Boolean),
 +    promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
++    outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
      interactionMode: ProviderInteractionMode,
      branch: Schema.NullOr(TrimmedNonEmptyString),
      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -3295,6 +3298,7 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3295,6 +3301,7 @@ export const OrchestrationV2Command = Schema.Union([
          text: Schema.String,
          attachments: Schema.Array(ChatAttachment),
          context: Schema.optional(OrchestrationMessageContext),
@@ -2732,15 +3624,16 @@ index dcb373b1..e82e8cf0 100644
          titleSeed: Schema.optional(TrimmedNonEmptyString),
          scheduledTaskId: Schema.optional(ScheduledTaskId),
          senderThreadId: Schema.optional(ThreadId),
-@@ -3422,6 +3426,7 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3422,6 +3429,8 @@ export const OrchestrationV2Command = Schema.Union([
      commandId: CommandId,
      threadId: ThreadId,
      title: Schema.optional(TrimmedNonEmptyString),
 +    promptFilterOptionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
++    outputFilterOptionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
      regenerateTitle: Schema.optional(Schema.Boolean),
      branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
      worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-@@ -3544,6 +3549,7 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3544,6 +3553,7 @@ export const OrchestrationV2Command = Schema.Union([
    }),
    Schema.Struct({
      type: Schema.Literal("message.dispatch"),
@@ -2748,11 +3641,12 @@ index dcb373b1..e82e8cf0 100644
      notification: Schema.optional(OrchestrationV2Notification),
      /** Sends this pending guest message; the server uses the guest's text, not `text`. */
      guestMessageId: Schema.optional(GuestMessageId),
-@@ -4106,12 +4112,14 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+@@ -4106,12 +4116,15 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
    disableT3SystemPrompt: Schema.optional(Schema.Boolean),
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
++  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
    interactionMode: ProviderInteractionMode,
    workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
    initialMessage: Schema.optional(
@@ -2764,7 +3658,7 @@ index dcb373b1..e82e8cf0 100644
        attachments: Schema.Array(ChatAttachment),
      }),
 diff --git a/packages/contracts/src/orchestratorMcp.ts b/packages/contracts/src/orchestratorMcp.ts
-index 49595364..07c81da1 100644
+index 49595364ad78677fe9d15f26e2314c692ec4a2cd..07c81da16a88fca153cfb652f0db9d3567d2a0d1 100644
 --- a/packages/contracts/src/orchestratorMcp.ts
 +++ b/packages/contracts/src/orchestratorMcp.ts
 @@ -571,7 +571,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
@@ -2793,10 +3687,10 @@ index 49595364..07c81da1 100644
  export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 diff --git a/packages/contracts/src/promptFilter.ts b/packages/contracts/src/promptFilter.ts
 new file mode 100644
-index 00000000..60d444ad
+index 0000000000000000000000000000000000000000..7014dd53f9e124e4b2e721b826b98a0a42fc5101
 --- /dev/null
 +++ b/packages/contracts/src/promptFilter.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,87 @@
 +import * as Schema from "effect/Schema";
 +
 +import { TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -2808,12 +3702,26 @@ index 00000000..60d444ad
 +});
 +export type PromptFilterOption = typeof PromptFilterOption.Type;
 +
++export const PromptFilterDirection = Schema.Literals(["input", "output"]);
++export type PromptFilterDirection = typeof PromptFilterDirection.Type;
++
 +export const PromptFilterManifest = Schema.Struct({
 +  available: Schema.Boolean,
 +  name: Schema.optionalKey(Schema.String),
 +  options: Schema.Array(PromptFilterOption),
++  inputOptions: Schema.optional(Schema.Array(PromptFilterOption)),
++  outputOptions: Schema.optional(Schema.Array(PromptFilterOption)),
 +});
 +export type PromptFilterManifest = typeof PromptFilterManifest.Type;
++
++export function promptFilterOptionsForDirection(
++  manifest: PromptFilterManifest,
++  direction: PromptFilterDirection,
++) {
++  return (
++    (direction === "input" ? manifest.inputOptions : manifest.outputOptions) ?? manifest.options
++  );
++}
 +
 +export const PromptFilterContextMessage = Schema.Struct({
 +  role: Schema.Literals(["user", "assistant"]),
@@ -2829,6 +3737,7 @@ index 00000000..60d444ad
 +export type PromptFilterContext = typeof PromptFilterContext.Type;
 +
 +export const PromptFilterApplyRequest = Schema.Struct({
++  direction: Schema.optional(PromptFilterDirection),
 +  optionId: Schema.String,
 +  text: Schema.String,
 +  context: Schema.optionalKey(PromptFilterContext),
@@ -2845,5 +3754,27 @@ index 00000000..60d444ad
 +
 +export function matchPromptFilterDirective(text: string) {
 +  const match = directivePattern.exec(text.trimStart());
-+  return match === null ? undefined : { token: match[1], remainder: match[2] ?? "" };
++  if (match === null) return undefined;
++  const token = match[1];
++  const remainder = match[2] ?? "";
++  const alias = token?.toLowerCase();
++  switch (alias) {
++    case "in":
++    case "input":
++    case "out":
++    case "output":
++    case "both": {
++      const direction = alias === "both" ? "both" : alias.startsWith("in") ? "input" : "output";
++      const option = /^\/filter[ \t]+[^\s]+[ \t]+([^\s]+)(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i.exec(
++        text.trimStart(),
++      );
++      return { direction, token: option?.[1], remainder: option?.[2] ?? remainder } as const;
++    }
++    default:
++      return {
++        direction: /^(off|none)$/i.test(token ?? "") ? "both" : "input",
++        token,
++        remainder,
++      } as const;
++  }
 +}

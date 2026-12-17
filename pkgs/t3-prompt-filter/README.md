@@ -1,8 +1,11 @@
 # t3-prompt-filter
 
-Call-center prompt filter plugin for T3 Code and standalone CLI.
+Bidirectional call-center prompt filter plugin for T3 Code and standalone CLI.
 
-Rewrites raw human messages into calm, constructive, high-expectation prompts for coding agents using Antigravity (`gemini-4-hydrogen-low` / `gemini-4-neon-low`).
+- **Input filter (human -> agent)**: rewrites raw human messages into calm, constructive, high-expectation prompts while preserving all technical details.
+- **Output filter (agent -> human)**: trims defensive filler and verbosity while preserving conclusions, file links, code blocks, errors, and next actions.
+
+Uses Antigravity (`gemini-4-hydrogen` / `gemini-4-neon`) with selectable effort presets (`low`, `medium`, `high`). `low` is the lowest effort Antigravity supports for Hydrogen and Neon.
 
 ## T3 Code Plugin Protocol
 
@@ -18,13 +21,23 @@ A plugin executable implements two subcommands:
   ```json
   {
     "name": "Call Center Filter",
-    "options": [
-      { "id": "hydrogen", "label": "Hydrogen", "description": "Fast call-center filter (Gemini 4 Hydrogen)" },
-      { "id": "neon", "label": "Neon", "description": "High-quality call-center filter (Gemini 4 Neon)" }
+    "options": [...],
+    "inputOptions": [
+      { "id": "hydrogen", "label": "Hydrogen (Low)", "description": "..." },
+      { "id": "hydrogen-medium", "label": "Hydrogen (Med)", "description": "..." },
+      { "id": "neon", "label": "Neon (Low)", "description": "..." },
+      { "id": "neon-medium", "label": "Neon (Med)", "description": "..." }
+    ],
+    "outputOptions": [
+      { "id": "hydrogen", "label": "Hydrogen (Low)", "description": "..." },
+      { "id": "hydrogen-medium", "label": "Hydrogen (Med)", "description": "..." },
+      { "id": "neon", "label": "Neon (Low)", "description": "..." },
+      { "id": "neon-medium", "label": "Neon (Med)", "description": "..." },
+      { "id": "neon-high", "label": "Neon (High)", "description": "..." }
     ]
   }
   ```
-- `<plugin> apply` -> reads JSON on stdin (`{ "optionId", "text", "context" }`) and prints JSON on stdout (`{ "text", "changed" }`).
+- `<plugin> apply` -> reads JSON on stdin (`{ "direction": "input" | "output", "optionId", "text", "context" }`) and prints JSON on stdout (`{ "text", "changed" }`).
 
 ## Configuration
 
@@ -32,27 +45,34 @@ Optional TOML configuration at `~/.config/t3-prompt-filter/config.toml` (overrid
 
 ```toml
 name = "Call Center Filter"
-timeout_sec = 45
-# system_prompt = "..."
-# system_prompt_file = "~/.config/t3-prompt-filter/prompt.md"
 # history_path = "~/.local/state/t3-prompt-filter/history.jsonl" # empty string disables logging
 
-[[option]]
-id = "hydrogen"
-label = "Hydrogen"
-model = "gemini-4-hydrogen-low"
-description = "Fast call-center filter (Gemini 4 Hydrogen)"
+[input]
+timeout_sec = 45
+# system_prompt = "..."
+# system_prompt_file = "~/.config/t3-prompt-filter/input-prompt.md"
 
-[[option]]
-id = "neon"
-label = "Neon"
-model = "gemini-4-neon-low"
-description = "High-quality call-center filter (Gemini 4 Neon)"
+[[input.option]]
+id = "hydrogen"
+label = "Hydrogen (Low)"
+model = "gemini-4-hydrogen-low"
+description = "Fastest input filter (Gemini 4 Hydrogen, lowest effort)"
+
+[output]
+timeout_sec = 60
+# system_prompt = "..."
+# system_prompt_file = "~/.config/t3-prompt-filter/output-prompt.md"
+
+[[output.option]]
+id = "neon-medium"
+label = "Neon (Med)"
+model = "gemini-4-neon-medium"
+description = "Thorough output filter (Gemini 4 Neon, medium effort)"
 ```
 
 ## Standalone CLI
 
 ```sh
 t3-prompt-filter --model hydrogen "また手抜きしてるじゃん、テスト通るように直して"
-echo "また手抜きしてるじゃん、直して" | t3-prompt-filter --model neon
+t3-prompt-filter --direction output --model neon-medium "申し訳ありません。先ほどは..."
 ```
