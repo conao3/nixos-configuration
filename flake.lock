@@ -2474,6 +2474,7 @@
         "pype": "pype",
         "rust-fetch-usage-limit": "rust-fetch-usage-limit",
         "rust-llm-quota": "rust-llm-quota",
+        "sanlab": "sanlab",
         "sanmemory": "sanmemory",
         "sellaite": "sellaite",
         "sops-nix": "sops-nix",
@@ -2661,6 +2662,32 @@
         "repo": "rust-overlay",
         "rev": "a1d497a9415999853809ba22a7959b1c36dc6554",
         "type": "github"
+      }
+    },
+    "sanlab": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797489133,
+        "narHash": "sha256-cswIrpyN9jQMCNdQazvfgeJATLX32OaVKjJZi8uJBF8=",
+        "ref": "refs/heads/master",
+        "rev": "4882ea8011c31f7609f85106a95d84a88ece14a1",
+        "revCount": 181,
+        "type": "git",
+        "url": "ssh://git@github.com/sancode-org/sanlab.git"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/sancode-org/sanlab.git"
       }
     },
     "sanmemory": {

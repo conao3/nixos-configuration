@@ -35,16 +35,21 @@ jobs:
           printf '{ }\n' > /tmp/nix-flakes-ci/nix-flakes-registry.nix
           mkdir -p /tmp/nix-flakes-ci/nixos
           printf '{ }\n' > /tmp/nix-flakes-ci/nixos/substituters.nix
-          for name in agent-friction agent-tools cwire sanmemory; do
+          for name in agent-friction agent-tools cwire sanlab sanmemory; do
             mkdir -p "/tmp/nix-flakes-ci/$name"
             cat > "/tmp/nix-flakes-ci/$name/flake.nix" <<'STUB'
           {
-            outputs = _: {
-              packages.x86_64-linux.default = builtins.derivation {
+            outputs = _: let
+              stub = builtins.derivation {
                 name = "stub";
                 system = "x86_64-linux";
                 builder = "/bin/sh";
                 args = [ "-c" "mkdir $out" ];
+              };
+            in {
+              packages.x86_64-linux = {
+                default = stub;
+                cli = stub;
               };
             };
           }
@@ -56,6 +61,7 @@ jobs:
             --override-input agent-friction path:/tmp/nix-flakes-ci/agent-friction
             --override-input agent-tools path:/tmp/nix-flakes-ci/agent-tools
             --override-input cwire path:/tmp/nix-flakes-ci/cwire
+            --override-input sanlab path:/tmp/nix-flakes-ci/sanlab
             --override-input sanmemory path:/tmp/nix-flakes-ci/sanmemory
           )
           nix fmt "${overrides[@]}" -- --fail-on-change .

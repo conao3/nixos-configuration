@@ -58,6 +58,7 @@
       outbound-manifest = inputs.outbound-manifest.packages.${system}.default;
       portless = pkgs.callPackage ../pkgs/portless.nix { };
       rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix { };
+      sanlab = inputs.sanlab.packages.${system}.cli;
       sanmemory = inputs.sanmemory.packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       texassolver = pkgs.callPackage ../pkgs/texassolver.nix { };
@@ -158,6 +159,7 @@
         rar
         rlwrap
         ruby
+        sanlab
         sanmemory
         sqldef
         sqlite
