@@ -1,18 +1,959 @@
+diff --git a/apps/server/src/cli/thread.ts b/apps/server/src/cli/thread.ts
+index 10e9a512..50ba03b3 100644
+--- a/apps/server/src/cli/thread.ts
++++ b/apps/server/src/cli/thread.ts
+@@ -1011,6 +1011,9 @@ const threadSendCommand = Command.make("send", {
+             { threadId, message, mode: flags.mode, ...output },
+             OrchestratorMcpThreadSendResult,
+           );
++          if (sent.delivery === "filter-updated") {
++            return yield* flags.json ? printJson(sent) : Console.log("Prompt filter updated.");
++          }
+           if (flags.wait) {
+             return yield* finishRun(tools, {
+               threadId,
+diff --git a/apps/server/src/mcp/McpInvocationContext.ts b/apps/server/src/mcp/McpInvocationContext.ts
+index 893c17f2..59cf7819 100644
+--- a/apps/server/src/mcp/McpInvocationContext.ts
++++ b/apps/server/src/mcp/McpInvocationContext.ts
+@@ -78,6 +78,15 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
+  */
+ export const SENDER_THREAD_HEADER = "t3-sender-thread";
+ 
++export function isLocalThreadCli(scope: McpInvocationScope) {
++  return (
++    scope.thread === undefined &&
++    scope.client?.linked !== true &&
++    scope.client?.access === "full-access" &&
++    scope.client.label === "t3 thread cli"
++  );
++}
++
+ export interface ClientModes {
+   readonly runtimeMode: RuntimeMode;
+   readonly interactionMode: ProviderInteractionMode;
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index fd6729a5..7c6c0219 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -113,6 +113,8 @@ import {
+   runOutcome,
+ } from "../orchestration-v2/RestartBackgroundNote.ts";
+ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
++import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
+ import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
+ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+@@ -124,6 +126,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
+ import * as ServerSettings from "../serverSettings.ts";
+ import {
+   clientModeCeiling,
++  isLocalThreadCli,
+   type McpInvocationScope,
+   type McpThreadInvocationScope,
+   requireThreadScope,
+@@ -1318,6 +1321,7 @@ function timelineItemsWithinBudget(
+ const make = Effect.gen(function* () {
+   const random = yield* SecureRandom.SecureRandom;
+   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
++  const promptFilter = yield* Effect.serviceOption(PromptFilter.PromptFilterService);
+   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+@@ -3679,29 +3683,52 @@ const make = Effect.gen(function* () {
+         requestKey: key,
+         operation: "thread-send",
+       });
+-      const result = yield* threadManagement
+-        .sendToThread({
+-          projectId: target.thread.projectId,
+-          commandId: stableCommandId({
+-            scope,
+-            requestKey: key,
+-            operation: "thread-send",
+-          }),
++      const send = {
++        projectId: target.thread.projectId,
++        commandId: stableCommandId({
++          scope,
++          requestKey: key,
++          operation: "thread-send",
++        }),
++        threadId: input.threadId,
++        ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
++        // A linked environment's agent has no thread here; the link names it.
++        ...(parent === undefined && scope.client?.senderThread !== undefined
++          ? { linkedSender: scope.client.senderThread }
++          : {}),
++        messageId,
++        text: input.message,
++        attachments: [],
++        mode,
++        ...(input.freshContext ? { freshContext: true } : {}),
++        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
++        createdBy: isLocalThreadCli(scope) ? "user" : "agent",
++        creationSource: "mcp",
++      } satisfies ThreadManagementService.ThreadManagementSendInput;
++      const prepared = yield* ThreadMessageIntake.prepareThreadMessage(send, true).pipe(
++        Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
++        (effect) =>
++          Option.isSome(promptFilter)
++            ? effect.pipe(
++                Effect.provideService(PromptFilter.PromptFilterService, promptFilter.value),
++              )
++            : effect,
++        Effect.mapError((error) =>
++          failure(
++            "orchestration_error",
++            userFacingDispatchErrorMessage(error) ?? errorMessage(error),
++          ),
++        ),
++      );
++      if (prepared.filterUpdate !== undefined) {
++        return {
+           threadId: input.threadId,
+-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+-          // A linked environment's agent has no thread here; the link names it.
+-          ...(parent === undefined && scope.client?.senderThread !== undefined
+-            ? { linkedSender: scope.client.senderThread }
+-            : {}),
+-          messageId,
+-          text: input.message,
+-          attachments: [],
+-          mode,
+-          ...(input.freshContext ? { freshContext: true } : {}),
+-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+-          createdBy: "agent",
+-          creationSource: "mcp",
+-        })
++          link: threadLinkFor(scope, input.threadId, target.thread.title),
++          delivery: "filter-updated",
++        } satisfies OrchestratorMcpThreadSendResult;
++      }
++      const result = yield* threadManagement
++        .sendToThread({ ...send, text: prepared.text })
+         .pipe(
+           Effect.mapError((error) =>
+             isThreadManagementError(error)
+diff --git a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
+index 777a5d6d..82dfe2b2 100644
+--- a/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
++++ b/apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts
+@@ -10,7 +10,7 @@ import {
+   type ModelSelection,
+   OrchestratorMcpDelegateTaskResult,
+   OrchestratorMcpThreadInterruptResult,
+-  OrchestratorMcpThreadSendResult,
++  OrchestratorMcpThreadMessageSendResult,
+   OrchestratorMcpThreadReadResult,
+   ProjectId,
+   ProviderDriverKind,
+@@ -87,7 +87,7 @@ const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDeleg
+ const decodeThreadInterruptResult = Schema.decodeUnknownEffect(
+   OrchestratorMcpThreadInterruptResult,
+ );
+-const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
++const decodeThreadSendResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadMessageSendResult);
+ 
+ const codexSelection = {
+   instanceId: codexInstanceId,
+diff --git a/apps/server/src/mcp/toolkits/attachment/handlers.ts b/apps/server/src/mcp/toolkits/attachment/handlers.ts
+index 25d0ac7f..cac414fe 100644
+--- a/apps/server/src/mcp/toolkits/attachment/handlers.ts
++++ b/apps/server/src/mcp/toolkits/attachment/handlers.ts
+@@ -124,6 +124,12 @@ export const layer = McpToolAccess.toLayer(
+                     : dispatchFailure(error),
+               ),
+             );
++            if (result.delivery === "filter-updated") {
++              return yield* new OrchestratorMcpFailure({
++                code: "orchestration_error",
++                message: "Expected a message to be sent with the attachments.",
++              });
++            }
+             return {
+               threadId: projection.thread.id,
+               messageId,
+diff --git a/apps/server/src/mcp/toolkits/project/handlers.ts b/apps/server/src/mcp/toolkits/project/handlers.ts
+index 095fe26d..509ab581 100644
+--- a/apps/server/src/mcp/toolkits/project/handlers.ts
++++ b/apps/server/src/mcp/toolkits/project/handlers.ts
+@@ -460,7 +460,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                 },
+               }),
+-          createdBy: "agent",
++          createdBy: McpInvocationContext.isLocalThreadCli(scope) ? "user" : "agent",
+           creationSource: "mcp",
+           ...(linkOrigin === undefined ? {} : { linkOrigin }),
+           // Kept only alongside linkOrigin: thread.create drops it otherwise.
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index f7a83fa4..87bd10c3 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -4052,6 +4052,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       modelSelection: command.modelSelection,
+       runtimeMode: command.runtimeMode,
+       ...(command.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++      ...(command.promptFilterOptionId === undefined
++        ? {}
++        : { promptFilterOptionId: command.promptFilterOptionId }),
+       interactionMode: command.interactionMode,
+       branch: command.branch,
+       worktreePath: command.worktreePath,
+@@ -5110,8 +5113,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+                     snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
+                     requestId: command.commandId,
+                   };
++          const { promptFilterOptionId: previousFilter, ...threadWithoutFilter } = thread;
++          const promptFilterOptionId =
++            command.promptFilterOptionId === undefined
++              ? previousFilter
++              : command.promptFilterOptionId;
+           return {
+-            ...thread,
++            ...threadWithoutFilter,
++            ...(promptFilterOptionId == null ? {} : { promptFilterOptionId }),
+             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
+             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
+             ...(command.limitRecovery !== undefined &&
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 5eb9ff38..409cdcd4 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -1961,6 +1961,9 @@ export function threadShellFromProjection(
+       ? {}
+       : { delegatedFrom: projection.thread.delegatedFrom }),
+     ...(projection.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++    ...(projection.thread.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: projection.thread.promptFilterOptionId }),
+     ...(projection.thread.launchedFrom === undefined
+       ? {}
+       : { launchedFrom: projection.thread.launchedFrom }),
+@@ -2279,6 +2282,9 @@ function shellFromState(input: {
+       ? {}
+       : { delegatedFrom: input.state.thread.delegatedFrom }),
+     ...(input.state.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++    ...(input.state.thread.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: input.state.thread.promptFilterOptionId }),
+     ...(input.state.thread.launchedFrom === undefined
+       ? {}
+       : { launchedFrom: input.state.thread.launchedFrom }),
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+index 73eaabdd..ae0b7d5f 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
+@@ -3739,6 +3739,7 @@ it.effect("replays an accepted send after the project disables the instance", ()
+     });
+ 
+     const retry = yield* ThreadMessageIntake.sendToThread(sendInput);
++    assert(first.delivery !== "filter-updated" && retry.delivery !== "filter-updated");
+     assert.equal(retry.message.id, first.message.id);
+ 
+     const fresh = yield* ThreadMessageIntake.sendToThread({
+@@ -3751,3 +3752,48 @@ it.effect("replays an accepted send after the project disables the instance", ()
+     }
+   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
+ });
++
++it.effect("persists the prompt filter through creation, updates, and clearing", () => {
++  const harness = makeHarness();
++  return Effect.gen(function* () {
++    const launches = yield* ThreadLaunch.ThreadLaunchService;
++    const threads = yield* ThreadManagement.ThreadManagementService;
++    const initial = yield* launches.launch({
++      ...launchInput({ command: "command:filter-thread", thread: "thread:filter" }),
++      promptFilterOptionId: "hydrogen",
++    });
++    const threadId = initial.threadId;
++    assert.equal(initial.projection.thread.promptFilterOptionId, "hydrogen");
++    assert.equal((yield* threads.getThreadShell(threadId))?.promptFilterOptionId, "hydrogen");
++
++    const update = {
++      type: "thread.metadata.update",
++      threadId,
++    } as const;
++    yield* threads.dispatch({
++      ...update,
++      commandId: CommandId.make("filter:rename"),
++      title: "Renamed",
++    });
++    assert.equal(
++      (yield* threads.getThreadSnapshot(threadId)).projection.thread.promptFilterOptionId,
++      "hydrogen",
++    );
++    yield* threads.dispatch({
++      ...update,
++      commandId: CommandId.make("filter:switch"),
++      promptFilterOptionId: "neon",
++    });
++    assert.equal((yield* threads.getThreadShell(threadId))?.promptFilterOptionId, "neon");
++    yield* threads.dispatch({
++      ...update,
++      commandId: CommandId.make("filter:clear"),
++      promptFilterOptionId: null,
++    });
++    assert.notProperty(
++      (yield* threads.getThreadSnapshot(threadId)).projection.thread,
++      "promptFilterOptionId",
++    );
++    assert.notProperty(yield* threads.getThreadShell(threadId), "promptFilterOptionId");
++  }).pipe(Effect.provide(harness.layer));
++});
+diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+index 7acd1740..fd169159 100644
+--- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
++++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
+@@ -87,6 +87,7 @@ export type ThreadLaunchWorkspaceStrategy =
+     };
+ 
+ export interface ThreadLaunchInitialMessage {
++  readonly skipPromptFilter?: boolean;
+   readonly messageId?: MessageId;
+   readonly scheduledTaskId?: ScheduledTaskId;
+   readonly senderThreadId?: ThreadId;
+@@ -109,6 +110,7 @@ export interface ThreadLaunchInput {
+   readonly modelSelection: ModelSelection;
+   readonly runtimeMode: RuntimeMode;
+   readonly disableT3SystemPrompt?: boolean;
++  readonly promptFilterOptionId?: string | null;
+   readonly interactionMode: ProviderInteractionMode;
+   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+   readonly initialMessage?: ThreadLaunchInitialMessage;
+@@ -1436,6 +1438,9 @@ const make = Effect.gen(function* () {
+                     .message({ threadId: candidateThreadId, ordinal: 1 })
+                     .pipe(Effect.mapError(mapError(input, "dispatch-message", candidateThreadId)))),
+                 text: input.initialMessage.text,
++                ...(input.initialMessage.skipPromptFilter === undefined
++                  ? {}
++                  : { skipPromptFilter: input.initialMessage.skipPromptFilter }),
+                 ...(input.initialMessage.scheduledTaskId === undefined
+                   ? {}
+                   : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+@@ -1456,6 +1461,9 @@ const make = Effect.gen(function* () {
+                 commandId: input.commandId,
+                 threadId: candidateThreadId,
+                 expectedEmpty: true,
++                ...(input.promptFilterOptionId === undefined
++                  ? {}
++                  : { promptFilterOptionId: input.promptFilterOptionId }),
+               })
+             : threads.dispatch({
+                 type: "thread.create",
+@@ -1467,6 +1475,9 @@ const make = Effect.gen(function* () {
+                 modelSelection: input.modelSelection,
+                 runtimeMode: input.runtimeMode,
+                 ...(input.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++                ...(input.promptFilterOptionId == null
++                  ? {}
++                  : { promptFilterOptionId: input.promptFilterOptionId }),
+                 interactionMode: input.interactionMode,
+                 branch: initialBranch,
+                 worktreePath: initialWorktreePath,
+diff --git a/apps/server/src/orchestration-v2/ThreadManagementService.ts b/apps/server/src/orchestration-v2/ThreadManagementService.ts
+index bc8e518c..cba6f57e 100644
+--- a/apps/server/src/orchestration-v2/ThreadManagementService.ts
++++ b/apps/server/src/orchestration-v2/ThreadManagementService.ts
+@@ -150,6 +150,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
+ >;
+ 
+ export interface ThreadManagementSendInput {
++  readonly skipPromptFilter?: boolean;
+   readonly projectId: ProjectId;
+   readonly commandId: CommandId;
+   readonly threadId: ThreadId;
+@@ -975,6 +976,7 @@ const make = Effect.gen(function* () {
+       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
+       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+       text: input.text,
++      ...(input.skipPromptFilter === undefined ? {} : { skipPromptFilter: input.skipPromptFilter }),
+       attachments: input.attachments,
+       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+       ...(input.freshContext ? { freshContext: true } : {}),
+diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
+index 81fc5615..07faa654 100644
+--- a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
++++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
+@@ -15,6 +15,9 @@ import {
+   ThreadId,
+   TurnItemId,
+   type OrchestrationV2Command,
++  type PromptFilterApplyRequest,
++  ProjectId,
++  ProviderInstanceId,
+   type OrchestrationV2ServerCommand,
+   type OrchestrationV2StoredEvent,
+   type UserInputAttachments,
+@@ -29,6 +32,8 @@ import {
+ } from "../attachmentStore.ts";
+ import * as ServerConfig from "../config.ts";
+ import * as ServerSettings from "../serverSettings.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
++import * as ThreadLaunch from "./ThreadLaunchService.ts";
+ import {
+   OrchestratorCommandPreviouslyRejectedError,
+   OrchestratorDispatchError,
+@@ -545,3 +550,231 @@ it.effect("a queued /logout edit without provider management must keep an attach
+     expect(captured[2]).not.toHaveProperty("attachments");
+   }).pipe(Effect.provide(layerIntakeTest)),
+ );
++
++const filterModel = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
++const filterThreadId = ThreadId.make("thread:prompt-filter");
++const filterSnapshot = {
++  schemaVersion: 1,
++  snapshotSequence: 1,
++  projection: {
++    thread: {
++      title: "Existing thread",
++      modelSelection: filterModel,
++      promptFilterOptionId: "hydrogen",
++    },
++    messages: [
++      { role: "user", text: "Earlier prompt" },
++      { role: "system", text: "Hidden" },
++      { role: "assistant", text: "Earlier answer" },
++      { role: "user", text: " " },
++    ],
++  },
++} as unknown as Effect.Success<
++  ReturnType<ThreadManagementService.ThreadManagementServiceShape["getThreadSnapshotWindow"]>
++>;
++
++function filterLayer(requests: PromptFilterApplyRequest[]) {
++  return Layer.succeed(PromptFilter.PromptFilterService, {
++    manifest: Effect.succeed({
++      available: true,
++      options: [
++        { id: "hydrogen", label: "Hydrogen" },
++        { id: "neon", label: "Neon" },
++      ],
++    }),
++    apply: (request) =>
++      Effect.suspend(() => {
++        requests.push(request);
++        return request.text === "fail"
++          ? Effect.fail(
++              new PromptFilter.PromptFilterError({ detail: "Could not rewrite this prompt." }),
++            )
++          : Effect.succeed({ text: request.optionId + ": " + request.text, changed: true });
++      }),
++  });
++}
++
++function messageCommand(commandId: string, text: string) {
++  return {
++    type: "message.dispatch",
++    commandId: CommandId.make(commandId),
++    threadId: filterThreadId,
++    messageId: MessageId.make(commandId),
++    text,
++    attachments: [],
++    dispatchMode: { type: "queue_after_active" },
++    createdBy: "user",
++    creationSource: "mobile",
++  } as const satisfies OrchestrationV2Command;
++}
++
++it.effect("rewrites human dispatches and replays receipts without filtering again", () => {
++  const requests: PromptFilterApplyRequest[] = [];
++  const captured: OrchestrationV2ServerCommand[] = [];
++  const receipts = new Set<CommandId>();
++  const threadLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
++    hasReceipt: (id) => Effect.succeed(receipts.has(id)),
++    getThreadSnapshotWindow: () => Effect.succeed(filterSnapshot),
++    dispatch: (command) =>
++      Effect.sync(() => {
++        captured.push(command);
++        const replayed = receipts.has(command.commandId);
++        receipts.add(command.commandId);
++        return {
++          sequence: captured.length,
++          storedEvents: [],
++          ...(replayed ? { replayed: true as const } : {}),
++        };
++      }),
++  });
++  return Effect.gen(function* () {
++    const first = messageCommand("first", "hello");
++    yield* dispatchCommand(first);
++    const replay = yield* dispatchCommand(first);
++    expect(replay.replayed).toBe(true);
++    yield* dispatchCommand({
++      ...messageCommand("preview", "already rewritten"),
++      skipPromptFilter: true,
++    });
++    yield* dispatchCommand({ ...messageCommand("agent", "/filter off"), createdBy: "agent" });
++    yield* dispatchCommand(messageCommand("bridge", "[T3 Code: the agent sent this]"));
++    yield* dispatchCommand({
++      ...messageCommand("scheduled", "Scheduled task"),
++      messageId: MessageId.make("scheduled-task-message:42"),
++    });
++    yield* dispatchCommand(messageCommand("switch", "/filter NEON\nfollow-up"));
++    const off = messageCommand("off", "/filter off");
++    yield* dispatchCommand(off);
++    const standaloneReplay = yield* dispatchCommand(off);
++    expect(standaloneReplay.replayed).toBe(true);
++
++    expect(requests).toEqual([
++      {
++        optionId: "hydrogen",
++        text: "hello",
++        context: {
++          threadTitle: "Existing thread",
++          targetModel: "test-model",
++          recentMessages: [
++            { role: "user", text: "Earlier prompt" },
++            { role: "assistant", text: "Earlier answer" },
++          ],
++        },
++      },
++      { optionId: "neon", text: "follow-up", context: expect.anything() },
++    ]);
++    expect(
++      captured.filter((command) => command.type === "message.dispatch").map(({ text }) => text),
++    ).toEqual([
++      "hydrogen: hello",
++      "hello",
++      "already rewritten",
++      "/filter off",
++      "[T3 Code: the agent sent this]",
++      "Scheduled task",
++      "neon: follow-up",
++    ]);
++    expect(captured.filter((command) => command.type === "thread.metadata.update")).toEqual([
++      {
++        type: "thread.metadata.update",
++        commandId: "switch:prompt-filter",
++        threadId: filterThreadId,
++        promptFilterOptionId: "neon",
++      },
++      {
++        type: "thread.metadata.update",
++        commandId: "off:prompt-filter",
++        threadId: filterThreadId,
++        promptFilterOptionId: null,
++      },
++      { type: "thread.metadata.update", commandId: "off:prompt-filter", threadId: filterThreadId },
++    ]);
++
++    const failure = yield* dispatchCommand(messageCommand("fail", "fail")).pipe(Effect.flip);
++    expect(failure.message).toBe("Could not rewrite this prompt.");
++    expect(receipts.has(CommandId.make("fail"))).toBe(false);
++
++    const unauthorized = yield* dispatchCommand(messageCommand("sign-out", "/filter off /logout"), {
++      managesProviders: false,
++    }).pipe(Effect.flip);
++    expect(unauthorized._tag).toBe("EnvironmentAuthorizationError");
++    expect(receipts.has(CommandId.make("sign-out:prompt-filter"))).toBe(false);
++  }).pipe(Effect.provide(Layer.mergeAll(layerIntakeTest, threadLayer, filterLayer(requests))));
++});
++
++it.effect(
++  "rewrites initial messages once and launches standalone directives without a turn",
++  () => {
++    const requests: PromptFilterApplyRequest[] = [];
++    const launched: ThreadLaunch.ThreadLaunchInput[] = [];
++    const launchLayer = Layer.mock(ThreadLaunch.ThreadLaunchService)({
++      launch: (input) =>
++        Effect.sync(() => {
++          launched.push(input);
++          return {
++            threadId: filterThreadId,
++            projection: filterSnapshot.projection,
++            resumed: false,
++          };
++        }),
++    });
++    const threadLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
++      hasReceipt: () => Effect.succeed(false),
++    });
++    return Effect.gen(function* () {
++      const base = {
++        threadId: filterThreadId,
++        projectId: ProjectId.make("project:prompt-filter"),
++        title: "Fresh thread",
++        modelSelection: filterModel,
++        runtimeMode: "auto",
++        interactionMode: "default",
++        workspaceStrategy: { type: "root" },
++        createdBy: "user",
++        creationSource: "mobile",
++      } as const;
++      const launch = (id: string, text: string, skipPromptFilter = false) =>
++        ThreadMessageIntake.launchThread({
++          ...base,
++          commandId: CommandId.make(id),
++          promptFilterOptionId: "hydrogen",
++          initialMessage: { text, attachments: [], skipPromptFilter },
++        });
++      yield* launch("selected", "hello");
++      yield* launch("override", "/filter neon\nhello");
++      yield* launch("standalone", "/filter neon");
++      yield* launch("clear", "/filter off");
++      yield* launch("preview", "already rewritten", true);
++
++      expect(
++        launched.map((input) => [
++          input.promptFilterOptionId,
++          input.initialMessage?.text,
++          input.initialMessage?.skipPromptFilter,
++        ]),
++      ).toEqual([
++        ["hydrogen", "hydrogen: hello", true],
++        ["neon", "neon: hello", true],
++        ["neon", undefined, undefined],
++        [undefined, undefined, undefined],
++        ["hydrogen", "already rewritten", true],
++      ]);
++      expect(requests).toEqual([
++        {
++          optionId: "hydrogen",
++          text: "hello",
++          context: { threadTitle: "Fresh thread", targetModel: "test-model" },
++        },
++        {
++          optionId: "neon",
++          text: "hello",
++          context: { threadTitle: "Fresh thread", targetModel: "test-model" },
++        },
++      ]);
++    }).pipe(
++      Effect.provide(
++        Layer.mergeAll(layerIntakeTest, launchLayer, threadLayer, filterLayer(requests)),
++      ),
++    );
++  },
++);
+diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
+index 5d9ec263..c84b2672 100644
+--- a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
++++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
+@@ -3,14 +3,23 @@ import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments
+ import {
+   AuthProvidersManageScope,
+   type ChatAttachment,
++  CommandId,
++  matchPromptFilterDirective,
++  type MessageId,
++  type OrchestrationV2Actor,
++  type OrchestrationV2ThreadProjection,
++  type PromptFilterContext,
++  type ThreadId,
+   type OrchestrationV2Command,
+ } from "@t3tools/contracts";
+ import * as Effect from "effect/Effect";
+ import * as FileSystem from "effect/FileSystem";
++import * as Option from "effect/Option";
+ import * as Schema from "effect/Schema";
+ import { resolveAttachmentPath } from "../attachmentStore.ts";
+ import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
+ import * as ServerConfig from "../config.ts";
++import * as PromptFilter from "../promptFilter/PromptFilterService.ts";
+ import * as Orchestrator from "./Orchestrator.ts";
+ 
+ import * as AttachmentClaims from "./AttachmentClaims.ts";
+@@ -43,6 +52,204 @@ function dispatchWasNotAccepted(
+ const isOrchestratorError = Schema.is(Orchestrator.OrchestratorV2Error);
+ const isThreadManagementError = Schema.is(ThreadManagement.ThreadManagementError);
+ 
++type FilterableMessage = {
++  readonly text: string;
++  readonly messageId?: MessageId | undefined;
++  readonly skipPromptFilter?: boolean | undefined;
++  readonly createdBy: OrchestrationV2Actor;
++  readonly attachments: ReadonlyArray<ChatAttachment>;
++};
++
++function isFilterable(message: FilterableMessage) {
++  return (
++    message.skipPromptFilter !== true &&
++    message.createdBy === "user" &&
++    !message.text.startsWith("[T3 Code:") &&
++    !message.messageId?.startsWith("scheduled-task-message:")
++  );
++}
++
++function canFilterText(text: string) {
++  const trimmed = text.trim();
++  return trimmed.length > 0 && !trimmed.startsWith("/");
++}
++
++function filterContext(projection: OrchestrationV2ThreadProjection): PromptFilterContext {
++  return {
++    targetModel: projection.thread.modelSelection.model,
++    threadTitle: projection.thread.title,
++    recentMessages: projection.messages
++      .flatMap(({ role, text }) => (role === "system" || !text.trim() ? [] : [{ role, text }]))
++      .slice(-4),
++  };
++}
++
++function filterFailure(cause: PromptFilter.PromptFilterError) {
++  return new AttachmentClaims.AttachmentClaimError({ message: cause.detail });
++}
++
++const resolveFilterDirective = Effect.fn("ThreadMessageIntake.resolveFilterDirective")(function* (
++  filter: PromptFilter.PromptFilterService["Service"],
++  directive: NonNullable<ReturnType<typeof matchPromptFilterDirective>>,
++) {
++  const manifest = yield* filter.manifest;
++  return yield* PromptFilter.parsePromptFilterDirective(directive, manifest.options).pipe(
++    Effect.mapError(filterFailure),
++  );
++});
++
++const checkTransformedText = Effect.fn("ThreadMessageIntake.checkTransformedText")(function* (
++  message: FilterableMessage,
++  text: string,
++  managesProviders: boolean,
++) {
++  if (
++    text !== message.text &&
++    !managesProviders &&
++    isProviderSignOutPrompt({ text, attachments: message.attachments })
++  ) {
++    return yield* rpcAuthorizationError(AuthProvidersManageScope);
++  }
++});
++
++export const prepareThreadMessage = Effect.fn("ThreadMessageIntake.prepareThreadMessage")(
++  function* (
++    message: FilterableMessage & { readonly commandId: CommandId; readonly threadId: ThreadId },
++    managesProviders: boolean,
++  ) {
++    if (!isFilterable(message)) return { text: message.text };
++    const service = yield* Effect.serviceOption(PromptFilter.PromptFilterService);
++    if (Option.isNone(service)) return { text: message.text };
++    const filter = service.value;
++    const threads = yield* ThreadManagement.ThreadManagementService;
++    if (yield* threads.hasReceipt(message.commandId)) return { text: message.text };
++
++    const match = matchPromptFilterDirective(message.text);
++    if (match === undefined && !canFilterText(message.text)) return { text: message.text };
++
++    const update =
++      match === undefined
++        ? undefined
++        : {
++            type: "thread.metadata.update" as const,
++            commandId: CommandId.make(`${message.commandId}:prompt-filter`),
++            threadId: message.threadId,
++          };
++    if (
++      update !== undefined &&
++      match !== undefined &&
++      !match.remainder.trim() &&
++      (yield* threads.hasReceipt(update.commandId))
++    ) {
++      // The metadata command owns the receipt for a standalone directive.
++      return { filterUpdate: yield* threads.dispatch(update), text: undefined };
++    }
++
++    const directive =
++      match === undefined ? undefined : yield* resolveFilterDirective(filter, match);
++    const text = directive?.remainder ?? message.text;
++    if (update !== undefined && directive !== undefined) {
++      yield* checkTransformedText(message, text, managesProviders);
++      const result = yield* threads.dispatch({
++        ...update,
++        promptFilterOptionId: directive.optionId,
++      });
++      if (!text.trim()) return { filterUpdate: result, text: undefined };
++    }
++    if (directive?.optionId === null || !canFilterText(text)) return { text };
++
++    const { projection } = yield* threads.getThreadSnapshotWindow(message.threadId, {
++      rowLimit: 8,
++    });
++    const optionId = directive?.optionId ?? projection.thread.promptFilterOptionId;
++    if (optionId === undefined) return { text };
++
++    const filtered = yield* filter
++      .apply({ optionId, text, context: filterContext(projection) })
++      .pipe(Effect.mapError(filterFailure));
++    yield* checkTransformedText(message, filtered.text, managesProviders);
++    return { text: filtered.text };
++  },
++);
++
++const prepareLaunch = Effect.fn("ThreadMessageIntake.prepareLaunch")(function* (
++  input: ThreadLaunch.ThreadLaunchInput,
++  managesProviders: boolean,
++) {
++  const initialMessage = input.initialMessage;
++  if (initialMessage === undefined) return input;
++  const message = { ...initialMessage, createdBy: input.createdBy };
++  if (!isFilterable(message)) return input;
++  const service = yield* Effect.serviceOption(PromptFilter.PromptFilterService);
++  if (Option.isNone(service)) return input;
++  const filter = service.value;
++  const match = matchPromptFilterDirective(message.text);
++  if (match === undefined && !canFilterText(message.text)) return input;
++
++  const threads = yield* ThreadManagement.ThreadManagementService;
++  const reusedThreadId = input.reuseExistingThread === true ? input.threadId : undefined;
++  const standalone = match?.token !== undefined && !match.remainder.trim();
++  const receiptId =
++    reusedThreadId !== undefined && !standalone
++      ? CommandId.make(`${input.commandId}:initial-message`)
++      : input.commandId;
++  if (yield* threads.hasReceipt(receiptId)) {
++    if (!standalone) return input;
++    const { initialMessage: _initialMessage, ...launch } = input;
++    return launch;
++  }
++
++  const directive = match === undefined ? undefined : yield* resolveFilterDirective(filter, match);
++  let effectiveInput = input;
++  let text = initialMessage.text;
++  if (directive !== undefined) {
++    const { initialMessage: _initialMessage, promptFilterOptionId: _optionId, ...launch } = input;
++    effectiveInput = {
++      ...launch,
++      ...(directive.optionId === null && reusedThreadId === undefined
++        ? {}
++        : { promptFilterOptionId: directive.optionId }),
++    };
++    text = directive.remainder;
++    if (!text.trim()) return effectiveInput;
++  }
++  const projection =
++    reusedThreadId !== undefined &&
++    effectiveInput.promptFilterOptionId === undefined &&
++    canFilterText(text)
++      ? (yield* threads.getThreadSnapshotWindow(reusedThreadId, { rowLimit: 8 })).projection
++      : undefined;
++  const optionId =
++    effectiveInput.promptFilterOptionId === undefined
++      ? projection?.thread.promptFilterOptionId
++      : effectiveInput.promptFilterOptionId;
++  const filtered =
++    optionId != null && canFilterText(text)
++      ? yield* filter
++          .apply({
++            optionId,
++            text,
++            context: {
++              ...(projection === undefined
++                ? { threadTitle: input.title }
++                : filterContext(projection)),
++              targetModel: input.modelSelection.model,
++            },
++          })
++          .pipe(Effect.mapError(filterFailure))
++      : undefined;
++  const effectiveText = filtered?.text ?? text;
++  yield* checkTransformedText(message, effectiveText, managesProviders);
++  return {
++    ...effectiveInput,
++    initialMessage: {
++      ...initialMessage,
++      text: effectiveText,
++      ...(filtered === undefined ? {} : { skipPromptFilter: true }),
++    },
++  };
++});
++
+ const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")(function* (
+   claimedPaths: ReadonlyArray<string>,
+   accepted: ReadonlyArray<ChatAttachment>,
+@@ -131,13 +338,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
+   incoming: OrchestrationV2Command,
+   sender: { readonly managesProviders: boolean },
+ ) {
+-  const command =
++  const baseCommand =
+     incoming.type === "message.dispatch"
+       ? yield* withGuestAttachments(incoming)
+       : incoming.type === "queued-run.edit" && !sender.managesProviders
+         ? yield* withQueuedAttachmentsOnSignOutText(incoming)
+         : incoming;
+   const threads = yield* ThreadManagement.ThreadManagementService;
++  let effectiveCommand = baseCommand;
++  if (baseCommand.type === "message.dispatch" && baseCommand.guestMessageId === undefined) {
++    const prepared = yield* prepareThreadMessage(baseCommand, sender.managesProviders);
++    if (prepared.filterUpdate !== undefined) return prepared.filterUpdate;
++    effectiveCommand = { ...baseCommand, text: prepared.text };
++  }
++  const command = effectiveCommand;
+   if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
+     const config = yield* ServerConfig.ServerConfig;
+     const incomingByQuestionId = command.attachmentsByQuestionId;
+@@ -264,20 +478,45 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
+   input: ThreadManagement.ThreadManagementSendInput,
+ ) {
+   const threads = yield* ThreadManagement.ThreadManagementService;
+-  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
+-  return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
+-    Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
+-    Effect.tapError((error) =>
+-      dispatchWasNotAccepted(error)
+-        ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
+-        : Effect.void,
+-    ),
++  const prepared = yield* prepareThreadMessage(input, true).pipe(
++    Effect.catchTag("EnvironmentAuthorizationError", Effect.die),
+   );
++  if (prepared.filterUpdate !== undefined) {
++    return { delivery: "filter-updated" as const, dispatch: prepared.filterUpdate };
++  }
++  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
++  return yield* threads
++    .sendToThread({ ...input, text: prepared.text, attachments: claimed.attachments })
++    .pipe(
++      Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
++      Effect.tapError((error) =>
++        dispatchWasNotAccepted(error)
++          ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
++          : Effect.void,
++      ),
++    );
+ });
+ 
+ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
+-  input: ThreadLaunch.ThreadLaunchInput,
++  request: ThreadLaunch.ThreadLaunchInput,
++  sender = { managesProviders: true },
+ ) {
++  const input: ThreadLaunch.ThreadLaunchInput = yield* prepareLaunch(
++    request,
++    sender.managesProviders,
++  ).pipe(
++    Effect.catchTag("EnvironmentAuthorizationError", (cause) =>
++      Effect.fail(new AttachmentClaims.AttachmentClaimError({ message: cause.message })),
++    ),
++    Effect.mapError((cause) =>
++      cause._tag === "AttachmentClaimError"
++        ? cause
++        : new AttachmentClaims.AttachmentClaimError({
++            message: "Failed to read the thread for prompt filtering.",
++            cause,
++          }),
++    ),
++  );
+   const launches = yield* ThreadLaunch.ThreadLaunchService;
+   yield* AttachmentClaims.validateAttachmentLimits(input.initialMessage?.attachments ?? []);
+   if (!input.initialMessage?.attachments.some(AttachmentClaims.attachmentIsPendingUpload)) {
 diff --git a/apps/server/src/promptFilter/PromptFilterService.test.ts b/apps/server/src/promptFilter/PromptFilterService.test.ts
 new file mode 100644
-index 00000000..83e0d85b
+index 00000000..02a69494
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.test.ts
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,131 @@
 +// @effect-diagnostics nodeBuiltinImport:off - The fixture writes and replaces a real executable.
 +import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 +import { tmpdir } from "node:os";
 +import { join } from "node:path";
 +
++import { matchPromptFilterDirective } from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 +
-+import { apply, manifest } from "./PromptFilterService.ts";
++import { apply, manifest, parsePromptFilterDirective } from "./PromptFilterService.ts";
 +
 +const unavailable = { available: false, options: [] };
 +let root: string | undefined;
@@ -100,12 +1041,46 @@ index 00000000..83e0d85b
 +    });
 +  });
 +});
++
++const filterOptions = [
++  { id: "hydrogen", label: "Hydrogen" },
++  { id: "Neon", label: "Neon" },
++];
++
++it.each([
++  [" /FILTER HYDROGEN hello there", "hydrogen", "hello there"],
++  ["/filter\tneon \r\nline one\nline two", "Neon", "line one\nline two"],
++  ["/filter hydrogen", "hydrogen", ""],
++  ["/filter off", null, ""],
++  ["/filter NONE /compact", null, "/compact"],
++])("parses %j", async (text, optionId, remainder) => {
++  const directive = matchPromptFilterDirective(text);
++  expect(directive).toBeDefined();
++  await expect(
++    Effect.runPromise(parsePromptFilterDirective(directive!, filterOptions)),
++  ).resolves.toEqual({ optionId, remainder });
++});
++
++it("ignores other commands and reports supported options for malformed directives", async () => {
++  expect(matchPromptFilterDirective("/filtering hello")).toBeUndefined();
++  expect(matchPromptFilterDirective("hello /filter off")).toBeUndefined();
++  for (const [text, detail] of [
++    ["/filter", "Specify a filter option: /filter off | hydrogen | Neon"],
++    ["/filter fake", 'Unknown prompt filter option "fake". Use /filter off | hydrogen | Neon.'],
++  ] as const) {
++    await expect(
++      Effect.runPromise(
++        parsePromptFilterDirective(matchPromptFilterDirective(text)!, filterOptions),
++      ),
++    ).rejects.toMatchObject({ detail });
++  }
++});
 diff --git a/apps/server/src/promptFilter/PromptFilterService.ts b/apps/server/src/promptFilter/PromptFilterService.ts
 new file mode 100644
-index 00000000..8991b8c4
+index 00000000..6d4ef10f
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,210 @@
 +// @effect-diagnostics nodeBuiltinImport:off - Plugin discovery uses the local executable bit and the protocol uses Node child-process streams.
 +import { spawn } from "node:child_process";
 +import * as fs from "node:fs";
@@ -113,13 +1088,16 @@ index 00000000..8991b8c4
 +import { join } from "node:path";
 +
 +import {
++  type matchPromptFilterDirective,
 +  PromptFilterApplyRequest,
 +  PromptFilterApplyResult,
 +  type PromptFilterManifest,
 +  PromptFilterOption,
 +} from "@t3tools/contracts";
 +import * as Clock from "effect/Clock";
++import * as Context from "effect/Context";
 +import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
 +import * as Schema from "effect/Schema";
 +
 +const DEFAULT_PROMPT_FILTER_COMMAND = "";
@@ -130,6 +1108,34 @@ index 00000000..8991b8c4
 +  PromptFilterError,
 +  { readonly brand: unique symbol }
 +>()("PromptFilterError", { detail: Schema.String }) {}
++
++export const parsePromptFilterDirective = Effect.fn("PromptFilterService.parseDirective")(
++  function* (
++    directive: NonNullable<ReturnType<typeof matchPromptFilterDirective>>,
++    options: ReadonlyArray<PromptFilterOption>,
++  ): Effect.fn.Return<
++    { readonly optionId: string | null; readonly remainder: string },
++    PromptFilterError
++  > {
++    const token = directive.token?.toLowerCase();
++    const available = ["off", ...options.map(({ id }) => id)].join(" | ");
++    if (token === undefined) {
++      return yield* new PromptFilterError({
++        detail: `Specify a filter option: /filter ${available}`,
++      });
++    }
++    if (token === "off" || token === "none") {
++      return { optionId: null, remainder: directive.remainder };
++    }
++    const option = options.find(({ id }) => id.toLowerCase() === token);
++    if (option === undefined) {
++      return yield* new PromptFilterError({
++        detail: `Unknown prompt filter option "${directive.token}". Use /filter ${available}.`,
++      });
++    }
++    return { optionId: option.id, remainder: directive.remainder };
++  },
++);
 +
 +const PluginManifest = Schema.Struct({
 +  name: Schema.optionalKey(Schema.String),
@@ -278,12 +1284,19 @@ index 00000000..8991b8c4
 +  );
 +  return yield* runPlugin(command, "apply", 60_000, decodeApplyResult, input);
 +});
++
++export class PromptFilterService extends Context.Service<
++  PromptFilterService,
++  { readonly manifest: typeof manifest; readonly apply: typeof apply }
++>()("t3/promptFilter/PromptFilterService") {}
++
++export const layer = Layer.succeed(PromptFilterService, { manifest, apply });
 diff --git a/apps/server/src/promptFilter/http.ts b/apps/server/src/promptFilter/http.ts
 new file mode 100644
-index 00000000..6d3295ea
+index 00000000..3fff8d30
 --- /dev/null
 +++ b/apps/server/src/promptFilter/http.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,45 @@
 +import {
 +  AuthOrchestrationOperateScope,
 +  AuthOrchestrationReadScope,
@@ -309,7 +1322,8 @@ index 00000000..6d3295ea
 +        Effect.fn("environment.promptFilter.manifest")(function* ({ endpoint }) {
 +          yield* annotateEnvironmentRequest(endpoint.name);
 +          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-+          return yield* PromptFilterService.manifest;
++          const filter = yield* PromptFilterService.PromptFilterService;
++          return yield* filter.manifest;
 +        }),
 +      )
 +      .handle(
@@ -317,25 +1331,39 @@ index 00000000..6d3295ea
 +        Effect.fn("environment.promptFilter.apply")(function* ({ endpoint, payload }) {
 +          yield* annotateEnvironmentRequest(endpoint.name);
 +          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-+          return yield* PromptFilterService.apply(payload).pipe(
-+            Effect.catch((error) => failEnvironmentInternal("internal_error", error, error.detail)),
-+          );
++          const filter = yield* PromptFilterService.PromptFilterService;
++          return yield* filter
++            .apply(payload)
++            .pipe(
++              Effect.catch((error) =>
++                failEnvironmentInternal("internal_error", error, error.detail),
++              ),
++            );
 +        }),
 +      ),
 +);
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index d06186be..8e3c30a6 100644
+index d06186be..26ec9540 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -53,6 +53,7 @@ import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
+@@ -53,6 +53,8 @@ import * as SpeechModelStore from "./speech/SpeechModelStore.ts";
  import * as SpeechService from "./speech/SpeechService.ts";
  import * as CloudSpeech from "./speech/CloudSpeech.ts";
  import { speechHttpApiLayer } from "./speech/http.ts";
 +import { promptFilterHttpApiLayer } from "./promptFilter/http.ts";
++import * as PromptFilterService from "./promptFilter/PromptFilterService.ts";
  import { speechStreamRouteLayer } from "./speech/stream.ts";
  import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
  import * as PullRequestService from "./pullRequest/PullRequestService.ts";
-@@ -879,6 +880,7 @@ const layerMakeRoutes = Layer.mergeAll(
+@@ -760,6 +762,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
+ ).pipe(
+   Layer.provideMerge(layerOrchestrationApplication),
++  Layer.provideMerge(PromptFilterService.layer),
+   Layer.provideMerge(layerTaskFolders),
+   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
+   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
+@@ -879,6 +882,7 @@ const layerMakeRoutes = Layer.mergeAll(
        Layer.provide(PullRequestHttp.layer),
        Layer.provide(ProjectHttp.layer),
        Layer.provide(speechHttpApiLayer),
@@ -343,11 +1371,114 @@ index d06186be..8e3c30a6 100644
        Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
        Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
        Layer.provide(AuthHttp.layerAuthenticatedAuth),
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index d9e9c72f..8e5597d2 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -2217,41 +2217,55 @@ export const layerWsRpc = (
+                     })
+                     .pipe(
+                       Effect.andThen(
+-                        ThreadMessageIntake.launchThread({
+-                          commandId: input.commandId,
+-                          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+-                          ...(input.reuseExistingThread === undefined
+-                            ? {}
+-                            : { reuseExistingThread: input.reuseExistingThread }),
+-                          projectId: input.projectId,
+-                          title: input.title,
+-                          ...(input.generateTitle === undefined
+-                            ? {}
+-                            : { generateTitle: input.generateTitle }),
+-                          modelSelection: input.modelSelection,
+-                          runtimeMode: input.runtimeMode,
+-                          interactionMode: input.interactionMode,
+-                          workspaceStrategy: input.workspaceStrategy,
+-                          ...(input.disableT3SystemPrompt === true
+-                            ? { disableT3SystemPrompt: true }
+-                            : {}),
+-                          ...(input.initialMessage === undefined
+-                            ? {}
+-                            : {
+-                                initialMessage: {
+-                                  ...(input.initialMessage.messageId === undefined
+-                                    ? {}
+-                                    : { messageId: input.initialMessage.messageId }),
+-                                  text: input.initialMessage.text,
+-                                  attachments: input.initialMessage.attachments,
+-                                  ...(input.initialMessage.context === undefined
+-                                    ? {}
+-                                    : { context: input.initialMessage.context }),
+-                                },
+-                              }),
+-                          createdBy: "user",
+-                          creationSource: input.creationSource ?? "web",
+-                        }),
++                        ThreadMessageIntake.launchThread(
++                          {
++                            commandId: input.commandId,
++                            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
++                            ...(input.reuseExistingThread === undefined
++                              ? {}
++                              : { reuseExistingThread: input.reuseExistingThread }),
++                            projectId: input.projectId,
++                            title: input.title,
++                            ...(input.generateTitle === undefined
++                              ? {}
++                              : { generateTitle: input.generateTitle }),
++                            modelSelection: input.modelSelection,
++                            runtimeMode: input.runtimeMode,
++                            interactionMode: input.interactionMode,
++                            workspaceStrategy: input.workspaceStrategy,
++                            ...(input.promptFilterOptionId === undefined
++                              ? {}
++                              : { promptFilterOptionId: input.promptFilterOptionId }),
++                            ...(input.disableT3SystemPrompt === true
++                              ? { disableT3SystemPrompt: true }
++                              : {}),
++                            ...(input.initialMessage === undefined
++                              ? {}
++                              : {
++                                  initialMessage: {
++                                    ...(input.initialMessage.messageId === undefined
++                                      ? {}
++                                      : { messageId: input.initialMessage.messageId }),
++                                    text: input.initialMessage.text,
++                                    ...(input.initialMessage.skipPromptFilter === undefined
++                                      ? {}
++                                      : {
++                                          skipPromptFilter: input.initialMessage.skipPromptFilter,
++                                        }),
++                                    attachments: input.initialMessage.attachments,
++                                    ...(input.initialMessage.context === undefined
++                                      ? {}
++                                      : { context: input.initialMessage.context }),
++                                  },
++                                }),
++                            createdBy: "user",
++                            creationSource: input.creationSource ?? "web",
++                          },
++                          {
++                            managesProviders:
++                              currentSession.scopes.includes(AuthProvidersManageScope),
++                          },
++                        ),
+                       ),
+                       Effect.provide(intakeContext),
+                     ),
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index f0da4279..3a1558f6 100644
+index f0da4279..e334baf7 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -36,6 +36,7 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
+@@ -15,6 +15,7 @@ import {
+   isDetailBehindShell,
+ } from "@t3tools/client-runtime/state/thread-activity-announcement";
+ import {
++  chatActionErrorMessage,
+   deriveAvailableRevertTurnCounts,
+   deriveThreadPendingBackgroundTasks,
+   presentThreadShellFromProjection,
+@@ -36,6 +37,7 @@ import { useThreadLifecycle } from "./chat/useThreadLifecycle";
  import { useRightPanelActions } from "./chat/useRightPanelActions";
  import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
  import { useComposerSend } from "./chat/useComposerSend";
@@ -355,28 +1486,49 @@ index f0da4279..3a1558f6 100644
  import { useComposerResume } from "./chat/useComposerResume";
  import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
  import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
-@@ -3080,7 +3081,20 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3080,7 +3082,41 @@ export default function ChatView(props: ChatViewProps) {
      scrollToEnd,
      setThreadError,
    });
-+  const promptFilter = usePromptFilter(environmentId, {
-+    ...(activeThread ? { threadTitle: activeThread.title } : {}),
-+    ...(serverProjection
-+      ? {
-+          recentMessages: serverProjection.messages
-+            .flatMap(({ role, text }) =>
-+              role === "system" || !text.trim() ? [] : [{ role, text }],
-+            )
-+            .slice(-4),
-+        }
-+      : {}),
-+  });
++  const promptFilter = usePromptFilter(
++    environmentId,
++    {
++      ...(activeThread ? { threadTitle: activeThread.title } : {}),
++      ...(serverProjection
++        ? {
++            recentMessages: serverProjection.messages
++              .flatMap(({ role, text }) =>
++                role === "system" || !text.trim() ? [] : [{ role, text }],
++              )
++              .slice(-4),
++          }
++        : {}),
++    },
++    isServerThread
++      ? (serverThread?.promptFilterOptionId ?? null)
++      : (draftThread?.promptFilterOptionId ?? null),
++    (promptFilterOptionId) => {
++      if (!canOperateThread) return;
++      if (isServerThread && serverThread) {
++        void updateThreadMetadata({
++          environmentId,
++          input: { threadId: serverThread.id, promptFilterOptionId },
++        }).then((result) => {
++          if (result._tag === "Failure") {
++            setThreadError(serverThread.id, chatActionErrorMessage(result.cause));
++          }
++        });
++      } else if (draftThread) {
++        setDraftThreadContext(composerDraftTarget, { promptFilterOptionId });
++      }
++    },
++  );
    const { onSend, captureDetachedSend } = useComposerSend({
 +    promptFilter,
      environmentId,
      routeThreadKey,
      currentRouteThreadKeyRef,
-@@ -3798,6 +3812,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3798,6 +3834,7 @@ export default function ChatView(props: ChatViewProps) {
                              ) : null}
                              {!composerMounted ? null : (
                                <ChatComposer
@@ -384,7 +1536,7 @@ index f0da4279..3a1558f6 100644
                                  canOperateThread={canOperateThread}
                                  reportedModelSelection={reportedModelSelection}
                                  multipleModelSelections={multipleModelSelections}
-@@ -3834,6 +3849,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3834,6 +3871,7 @@ export default function ChatView(props: ChatViewProps) {
                                    (setupQueueSendThreadKey !== null &&
                                      setupQueueSendThreadKey === activeThreadKey) ||
                                    queuedRunEdit.isSaving ||
@@ -393,7 +1545,7 @@ index f0da4279..3a1558f6 100644
                                  }
                                  canResume={canResume}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 85a7f617..0e3565ac 100644
+index 85a7f617..70c333f7 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
@@ -421,7 +1573,7 @@ index 85a7f617..0e3565ac 100644
      composerDraftTarget,
      environmentId,
      canOperateThread,
-@@ -2009,6 +2013,41 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2009,6 +2013,42 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      },
    });
    const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
@@ -449,6 +1601,7 @@ index 85a7f617..0e3565ac 100644
 +      if (applyPromptReplacement(0, draftText.length, text, { expectedText: draftText })) {
 +        promptFilter.lastPreviewFilteredTextRef.current = {
 +          draftKey: composerDraftTargetKey,
++          optionId: promptFilter.selectedOptionId,
 +          text: text.trim(),
 +        };
 +      }
@@ -463,13 +1616,14 @@ index 85a7f617..0e3565ac 100644
    // A compact footer gives the dictation capsule the whole row beside the send button.
    const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
    const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
-@@ -4107,6 +4146,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4107,6 +4147,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      keepFullHistory={props.keepFullHistory}
                      onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                    >
 +                    <ComposerPromptFilterButton
 +                      promptFilter={promptFilter}
-+                      compact={isComposerPrimaryActionsCompact}
++                      compact={isComposerPrimaryActionsCompact || isMobileViewport}
++                      disabled={!canOperateThread}
 +                      canRewrite={canRewritePrompt}
 +                      onRewrite={() => void rewritePrompt()}
 +                    />
@@ -478,10 +1632,10 @@ index 85a7f617..0e3565ac 100644
                          <ComposerSpeechRecordingPill
 diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
 new file mode 100644
-index 00000000..d91ff87f
+index 00000000..53fe04d5
 --- /dev/null
 +++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +import { useGT } from "gt-react";
 +import { SparklesIcon } from "lucide-react";
 +
@@ -504,11 +1658,13 @@ index 00000000..d91ff87f
 +export function ComposerPromptFilterButton({
 +  promptFilter,
 +  compact,
++  disabled,
 +  canRewrite,
 +  onRewrite,
 +}: {
 +  promptFilter: PromptFilter;
 +  compact: boolean;
++  disabled: boolean;
 +  canRewrite: boolean;
 +  onRewrite: () => void;
 +}) {
@@ -523,7 +1679,7 @@ index 00000000..d91ff87f
 +        <TooltipTrigger
 +          render={
 +            <MenuTrigger
-+              disabled={isFiltering}
++              disabled={disabled || isFiltering}
 +              render={
 +                <ComposerControl
 +                  aria-label={title}
@@ -535,9 +1691,8 @@ index 00000000..d91ff87f
 +              }
 +            >
 +              {isFiltering ? <Spinner size="xs" /> : <SparklesIcon aria-hidden />}
-+              {isFiltering
-+                ? gt("Filtering...")
-+                : (selectedOption?.label ?? (!compact && gt("Filter")))}
++              {!compact &&
++                (isFiltering ? gt("Filtering...") : (selectedOption?.label ?? gt("Filter")))}
 +            </MenuTrigger>
 +          }
 +        />
@@ -575,10 +1730,18 @@ index 00000000..d91ff87f
 +  );
 +}
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
-index 1a233947..f02fc8cc 100644
+index 1a233947..6fdf6d8e 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
-@@ -109,6 +109,7 @@ import {
+@@ -23,6 +23,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+ import {
+   AuthOrchestrationOperateScope,
+   DEFAULT_MODEL,
++  matchPromptFilterDirective,
+   type EnvironmentId,
+   type ModelSelection,
+   type PreviewAnnotationPayload,
+@@ -109,6 +110,7 @@ import {
    referencedThreadContexts,
  } from "./composerSend.logic";
  import { useMultipleModelSend } from "./useMultipleModelSend";
@@ -586,7 +1749,7 @@ index 1a233947..f02fc8cc 100644
  import type { SideChatMessage } from "./useSideChat";
  import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
  import {
-@@ -199,6 +200,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
+@@ -199,6 +201,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
  type TimelineFollow = ReturnType<typeof useTimelineFollow>;
  
  interface ComposerSendInput {
@@ -594,7 +1757,7 @@ index 1a233947..f02fc8cc 100644
    readonly environmentId: EnvironmentId;
    readonly routeThreadKey: string;
    readonly currentRouteThreadKeyRef: { readonly current: string | null };
-@@ -302,6 +304,7 @@ interface ComposerSendInput {
+@@ -302,6 +305,7 @@ interface ComposerSendInput {
   */
  export function useComposerSend(input: ComposerSendInput) {
    const {
@@ -602,7 +1765,15 @@ index 1a233947..f02fc8cc 100644
      environmentId,
      routeThreadKey,
      currentRouteThreadKeyRef,
-@@ -429,6 +432,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -398,6 +402,7 @@ export function useComposerSend(input: ComposerSendInput) {
+     promptRef,
+     runtimeMode,
+     disableT3SystemPrompt: draftThread?.disableT3SystemPrompt === true,
++    promptFilterOptionId: draftThread?.promptFilterOptionId ?? null,
+     startFromOrigin,
+     worktreeRepositories,
+     resetLocalDispatch,
+@@ -429,6 +434,7 @@ export function useComposerSend(input: ComposerSendInput) {
      },
    ) => {
      e?.preventDefault();
@@ -610,7 +1781,7 @@ index 1a233947..f02fc8cc 100644
      // What the user pressed send on; uploads below can take a while, and a redirect must not
      // decline approvals for a draft that changed meanwhile.
      let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
-@@ -1005,8 +1009,8 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1005,8 +1011,8 @@ export function useComposerSend(input: ComposerSendInput) {
        reviewComments: composerReviewCommentsSnapshot,
        threadContexts: composerThreadContextsSnapshot,
        environmentContexts: composerEnvironmentContextsSnapshot,
@@ -620,7 +1791,7 @@ index 1a233947..f02fc8cc 100644
      const {
        missingWorktreeBaseBranch,
        baseBranchForWorktree,
-@@ -1056,6 +1060,48 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1056,6 +1062,50 @@ export function useComposerSend(input: ComposerSendInput) {
      const outgoingMessageContext = buildOutgoingMessageContext(
        composerAttachmentsSnapshot.map((attachment) => attachment.id),
      );
@@ -637,15 +1808,16 @@ index 1a233947..f02fc8cc 100644
 +    const lastPreview = promptFilter.lastPreviewFilteredTextRef.current;
 +    const sameDraft = lastPreview?.draftKey === composerTargetKey(composerDraftTarget);
 +    if (sameDraft) promptFilter.lastPreviewFilteredTextRef.current = null;
++    let skipPromptFilter =
++      sameDraft &&
++      lastPreview.optionId === promptFilter.selectedOptionId &&
++      (lastPreview.text === messageTextForSend.trim() ||
++        (!directAnnotation && lastPreview.text === promptAtSend.trim()));
 +    if (
 +      promptFilter.selectedOptionId !== null &&
 +      canFilterPrompt(promptAtSend) &&
 +      canFilterPrompt(messageTextForSend) &&
-+      !(
-+        sameDraft &&
-+        (lastPreview.text === messageTextForSend.trim() ||
-+          (!directAnnotation && lastPreview.text === promptAtSend.trim()))
-+      )
++      !skipPromptFilter
 +    ) {
 +      sendInFlightRef.current = true;
 +      try {
@@ -655,6 +1827,7 @@ index 1a233947..f02fc8cc 100644
 +        });
 +        if (draftChangedDuringPreparation()) return;
 +        messageTextForSend = filtered.text;
++        skipPromptFilter = true;
 +      } catch (error) {
 +        toastManager.add({
 +          type: "error",
@@ -669,7 +1842,19 @@ index 1a233947..f02fc8cc 100644
      const messageIdForSend = newMessageId();
      const messageCreatedAt = new Date().toISOString();
      const outgoingMessageText = formatOutgoingPrompt({
-@@ -1093,15 +1139,6 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1065,6 +1115,11 @@ export function useComposerSend(input: ComposerSendInput) {
+       effort: ctxSelectedPromptEffort,
+       text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+     });
++    const filterDirective = skipPromptFilter
++      ? undefined
++      : matchPromptFilterDirective(outgoingMessageText);
++    const standaloneFilterDirective =
++      filterDirective !== undefined && !filterDirective.remainder.trim();
+     if (
+       isCurrentRouteThread() &&
+       composerRef.current?.validateProviderInput(outgoingMessageText) === false
+@@ -1093,15 +1148,6 @@ export function useComposerSend(input: ComposerSendInput) {
        multipleTargets.push(resolved);
      }
  
@@ -685,7 +1870,88 @@ index 1a233947..f02fc8cc 100644
      sendInFlightRef.current = true;
      const sendGeneration = ++composerSendGenerationRef.current;
      const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
-@@ -1760,6 +1797,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1362,6 +1408,7 @@ export function useComposerSend(input: ComposerSendInput) {
+         branch: activeThreadBranch!,
+         selections: multipleModelSelections,
+         targets: multipleTargets,
++        skipPromptFilter,
+         sendSnapshot,
+         createdAt: messageCreatedAt,
+         attachmentsPromise: turnAttachmentsPromise,
+@@ -1374,7 +1421,7 @@ export function useComposerSend(input: ComposerSendInput) {
+       return;
+     }
+     const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
+-    if (!shouldQueueBehindActiveRun) {
++    if (!standaloneFilterDirective && !shouldQueueBehindActiveRun) {
+       anchorNewTurn(
+         scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+         messageIdForSend,
+@@ -1398,12 +1445,14 @@ export function useComposerSend(input: ComposerSendInput) {
+     };
+     // After leaving the thread during an upload, its previews were already released and the
+     // message is never shown, so tracking them would keep them alive past the thread.
+-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
+-      optimisticBlobPreviews.track(optimisticMessage);
+-    } else {
+-      optimisticBlobPreviews.release(optimisticMessage);
++    if (!standaloneFilterDirective) {
++      if (currentRouteThreadKeyRef.current === routeThreadKey) {
++        optimisticBlobPreviews.track(optimisticMessage);
++      } else {
++        optimisticBlobPreviews.release(optimisticMessage);
++      }
++      setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
+     }
+-    setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
+     setThreadError(threadIdForSend, null);
+     if (expiredTerminalContextCount > 0) {
+       const toastCopy = buildExpiredTerminalContextToastCopy(
+@@ -1473,7 +1522,7 @@ export function useComposerSend(input: ComposerSendInput) {
+       failure = turnAttachmentsResult;
+     }
+ 
+-    if (failure === null && compactBeforeSend) {
++    if (failure === null && compactBeforeSend && !standaloneFilterDirective) {
+       const compactResult = await startThreadTurn({
+         environmentId,
+         input: {
+@@ -1507,6 +1556,9 @@ export function useComposerSend(input: ComposerSendInput) {
+                       projectId: activeProject.id,
+                       title,
+                       modelSelection: threadCreateModelSelection,
++                      ...(draftThread?.promptFilterOptionId
++                        ? { promptFilterOptionId: draftThread.promptFilterOptionId }
++                        : {}),
+                       ...(draftThread?.disableT3SystemPrompt === true
+                         ? { disableT3SystemPrompt: true }
+                         : {}),
+@@ -1550,6 +1602,7 @@ export function useComposerSend(input: ComposerSendInput) {
+           message: {
+             messageId: messageIdForSend,
+             role: "user",
++            ...(skipPromptFilter ? { skipPromptFilter: true } : {}),
+             attachments: turnAttachmentsResult.value,
+             ...withMessageContext({
+               text: outgoingMessageText,
+@@ -1602,9 +1655,13 @@ export function useComposerSend(input: ComposerSendInput) {
+             checkoutPullRequestUrl,
+           );
+         }
+-        setKeepFullHistory(routeThreadKey, false);
+-        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
+-        clearUsageLimitsFor(routeThreadKey);
++        if (standaloneFilterDirective) {
++          if (isCurrentRouteThread()) resetLocalDispatch();
++        } else {
++          setKeepFullHistory(routeThreadKey, false);
++          if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
++          clearUsageLimitsFor(routeThreadKey);
++        }
+         if (turnUsesAttachmentUploads) {
+           releaseDraftAttachments(composerAttachmentsSnapshot);
+         }
+@@ -1760,6 +1817,7 @@ export function useComposerSend(input: ComposerSendInput) {
    const onSendLatest = useStableCallback(onSend);
    const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
      args[0]?.preventDefault();
@@ -693,12 +1959,64 @@ index 1a233947..f02fc8cc 100644
      const refresh =
        args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
          ? null
+diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
+index ca0c1cbf..c4e44276 100644
+--- a/apps/web/src/components/chat/useMultipleModelSend.ts
++++ b/apps/web/src/components/chat/useMultipleModelSend.ts
+@@ -55,6 +55,7 @@ interface MultipleModelSendInput {
+   readonly promptRef: { current: string };
+   readonly runtimeMode: RuntimeMode;
+   readonly disableT3SystemPrompt: boolean;
++  readonly promptFilterOptionId: string | null;
+   readonly startFromOrigin: boolean;
+   readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
+   readonly resetLocalDispatch: ReturnType<typeof useLocalDispatchState>["resetLocalDispatch"];
+@@ -77,6 +78,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+     promptRef,
+     runtimeMode,
+     disableT3SystemPrompt,
++    promptFilterOptionId,
+     startFromOrigin,
+     worktreeRepositories,
+     resetLocalDispatch,
+@@ -97,6 +99,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+     branch,
+     selections,
+     targets,
++    skipPromptFilter,
+     sendSnapshot,
+     createdAt,
+     attachmentsPromise,
+@@ -111,6 +114,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+     readonly branch: string;
+     readonly selections: ReadonlyArray<ModelSelection>;
+     readonly targets: ReadonlyArray<MultipleModelTarget>;
++    readonly skipPromptFilter: boolean;
+     readonly sendSnapshot: ComposerSendSnapshot;
+     readonly createdAt: string;
+     readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
+@@ -181,6 +185,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+                   message: {
+                     messageId: newMessageId(),
+                     role: "user",
++                    ...(skipPromptFilter ? { skipPromptFilter: true } : {}),
+                     attachments,
+                     ...withMessageContext({
+                       text: target.text,
+@@ -197,6 +202,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+                       title,
+                       modelSelection: target.selection,
+                       ...(disableT3SystemPrompt ? { disableT3SystemPrompt: true } : {}),
++                      ...(promptFilterOptionId ? { promptFilterOptionId } : {}),
+                       runtimeMode,
+                       interactionMode: DEFAULT_INTERACTION_MODE,
+                       branch,
 diff --git a/apps/web/src/components/chat/usePromptFilter.ts b/apps/web/src/components/chat/usePromptFilter.ts
 new file mode 100644
-index 00000000..a9660c7c
+index 00000000..b39ac9b4
 --- /dev/null
 +++ b/apps/web/src/components/chat/usePromptFilter.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,109 @@
 +import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 +import {
 +  applyEnvironmentPromptFilter,
@@ -712,57 +2030,13 @@ index 00000000..a9660c7c
 +} from "@t3tools/contracts";
 +import * as Option from "effect/Option";
 +import * as Schema from "effect/Schema";
-+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++import { useEffect, useRef, useState } from "react";
 +
 +import { runEnvironmentSpeech } from "~/speech/runEnvironmentSpeech";
 +import { usePreparedConnection } from "~/state/session";
 +
 +const unavailable: PromptFilterManifest = { available: false, options: [] };
 +const manifestRequests = new WeakMap<PreparedConnection, Promise<PromptFilterManifest>>();
-+const selectionKey = "t3code.promptFilter.optionId";
-+const selectionListeners = new Set<() => void>();
-+let selection: string | null = null;
-+
-+function readSelection() {
-+  try {
-+    return window.localStorage.getItem(selectionKey);
-+  } catch {
-+    return selection;
-+  }
-+}
-+
-+selection = readSelection();
-+
-+function updateSelection(optionId: string | null) {
-+  if (selection === optionId) return;
-+  selection = optionId;
-+  for (const listener of selectionListeners) listener();
-+}
-+
-+function syncSelection(event: StorageEvent) {
-+  if (event.key === selectionKey || event.key === null) updateSelection(readSelection());
-+}
-+
-+function subscribeToSelection(listener: () => void) {
-+  if (selectionListeners.size === 0) window.addEventListener("storage", syncSelection);
-+  selectionListeners.add(listener);
-+  updateSelection(readSelection());
-+  return () => {
-+    selectionListeners.delete(listener);
-+    if (selectionListeners.size === 0) window.removeEventListener("storage", syncSelection);
-+  };
-+}
-+
-+function setSelectedOptionId(optionId: string | null) {
-+  try {
-+    if (optionId === null) window.localStorage.removeItem(selectionKey);
-+    else window.localStorage.setItem(selectionKey, optionId);
-+  } catch {
-+    // The selection still works across composers in this page.
-+  }
-+  updateSelection(optionId);
-+}
-+
 +function getManifest(prepared: PreparedConnection) {
 +  const cached = manifestRequests.get(prepared);
 +  if (cached) return cached;
@@ -788,6 +2062,8 @@ index 00000000..a9660c7c
 +export function usePromptFilter(
 +  environmentId: EnvironmentId,
 +  threadContext: Omit<PromptFilterContext, "targetModel">,
++  selectedOptionId: string | null,
++  onSelectOptionId: (optionId: string | null) => void,
 +) {
 +  const prepared = Option.getOrUndefined(usePreparedConnection(environmentId));
 +  const [resolved, setResolved] = useState<{
@@ -808,14 +2084,12 @@ index 00000000..a9660c7c
 +
 +  const manifest =
 +    resolved !== null && resolved.prepared === prepared ? resolved.manifest : unavailable;
-+  const savedSelection = useSyncExternalStore(
-+    subscribeToSelection,
-+    () => selection,
-+    () => null,
-+  );
-+  const selectedOption = manifest.options.find(({ id }) => id === savedSelection) ?? null;
-+  const selectedOptionId = selectedOption?.id ?? null;
-+  const lastPreviewFilteredTextRef = useRef<{ draftKey: string; text: string } | null>(null);
++  const selectedOption = manifest.options.find(({ id }) => id === selectedOptionId) ?? null;
++  const lastPreviewFilteredTextRef = useRef<{
++    draftKey: string;
++    optionId: string | null;
++    text: string;
++  } | null>(null);
 +  const filteringInFlight = useRef(false);
 +  const [isFiltering, setIsFiltering] = useState(false);
 +
@@ -843,7 +2117,7 @@ index 00000000..a9660c7c
 +    available: manifest.available,
 +    selectedOption,
 +    selectedOptionId,
-+    setSelectedOptionId,
++    setSelectedOptionId: onSelectOptionId,
 +    isFiltering,
 +    isFilterInFlight: () => filteringInFlight.current,
 +    applyFilter,
@@ -852,6 +2126,141 @@ index 00000000..a9660c7c
 +}
 +
 +export type PromptFilter = ReturnType<typeof usePromptFilter>;
+diff --git a/apps/web/src/composerDraftStore.test.ts b/apps/web/src/composerDraftStore.test.ts
+index 84cf9b14..281683d6 100644
+--- a/apps/web/src/composerDraftStore.test.ts
++++ b/apps/web/src/composerDraftStore.test.ts
+@@ -2874,6 +2874,26 @@ describe("composerDraftStore checkout pull request", () => {
+     expect(store().getDraftSession(draftId)?.disableT3SystemPrompt).toBeUndefined();
+   });
+ 
++  it("saves the prompt filter per draft and restores an explicit Off selection", () => {
++    draftOnMain();
++    store().setDraftThreadContext(draftId, { promptFilterOptionId: "hydrogen" });
++    store().setDraftThreadContext(draftId, { branch: "next" });
++    const anotherDraftId = DraftId.make("draft-other-filter");
++    store().setProjectDraftThreadId(otherProjectRef, anotherDraftId, {
++      threadId: ThreadId.make("thread-other-filter"),
++    });
++    const hydrate = () =>
++      useComposerDraftStore.persist.getOptions().merge!(
++        JSON.parse(JSON.stringify(partializeComposerDraftStoreState(store()))),
++        useComposerDraftStore.getInitialState(),
++      );
++
++    expect(hydrate().draftThreadsByThreadKey[draftId]?.promptFilterOptionId).toBe("hydrogen");
++    expect(hydrate().draftThreadsByThreadKey[anotherDraftId]?.promptFilterOptionId).toBeUndefined();
++    store().setDraftThreadContext(draftId, { promptFilterOptionId: null });
++    expect(hydrate().draftThreadsByThreadKey[draftId]?.promptFilterOptionId).toBeNull();
++  });
++
+   // GitActionsControl's live branch sync writes the git status branch onto the draft. The status
+   // refresh after a checkout is forked server-side, so the prepare response lands first and the
+   // sync replays the stale pre-checkout branch before the fresh status corrects it.
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index 8bb1b31b..0955da8f 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -30,6 +30,7 @@ import {
+   type ScopedThreadRef,
+   ThreadId,
+   SnapShotSource,
++  TrimmedNonEmptyString,
+ } from "@t3tools/contracts";
+ import {
+   parseScopedProjectKey,
+@@ -417,6 +418,7 @@ const PersistedDraftThreadState = Schema.Struct({
+   worktreePath: Schema.NullOr(Schema.String),
+   envMode: DraftThreadEnvModeSchema,
+   disableT3SystemPrompt: Schema.optionalKey(Schema.Boolean),
++  promptFilterOptionId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+   startFromOrigin: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+   checkoutPullRequest: Schema.optionalKey(
+     Schema.Struct({ url: Schema.String, branch: Schema.String }),
+@@ -519,6 +521,7 @@ export interface DraftSessionState {
+   envMode: DraftThreadEnvMode;
+   startFromOrigin: boolean;
+   disableT3SystemPrompt?: boolean;
++  promptFilterOptionId?: string | null;
+   /** Linked to the thread when the draft is sent on this branch. */
+   checkoutPullRequest?: DraftCheckoutPullRequest;
+   /**
+@@ -634,6 +637,7 @@ interface ComposerDraftStoreState {
+       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+       worktreeRepositories?: ReadonlyArray<string> | null;
+       disableT3SystemPrompt?: boolean;
++      promptFilterOptionId?: string | null;
+     },
+   ) => void;
+   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
+@@ -1791,6 +1795,9 @@ function createDraftThreadState(
+       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
+     startFromOrigin: nextStartFromOrigin,
+     ...(existingThread?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++    ...(existingThread?.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: existingThread.promptFilterOptionId }),
+     ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
+     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
+       ? { worktreeRepositories: existingThread.worktreeRepositories }
+@@ -1856,6 +1863,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
+     left.envMode === right.envMode &&
+     left.startFromOrigin === right.startFromOrigin &&
+     left.disableT3SystemPrompt === right.disableT3SystemPrompt &&
++    left.promptFilterOptionId === right.promptFilterOptionId &&
+     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
+     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
+     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
+@@ -2020,6 +2028,12 @@ function normalizePersistedDraftThreads(
+         worktreePath: normalizedWorktreePath,
+         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
+         startFromOrigin,
++        ...(candidateDraftThread.promptFilterOptionId === null
++          ? { promptFilterOptionId: null }
++          : typeof candidateDraftThread.promptFilterOptionId === "string" &&
++              candidateDraftThread.promptFilterOptionId.trim()
++            ? { promptFilterOptionId: candidateDraftThread.promptFilterOptionId.trim() }
++            : {}),
+         ...(candidateDraftThread.disableT3SystemPrompt === true
+           ? { disableT3SystemPrompt: true }
+           : {}),
+@@ -2813,6 +2827,9 @@ function toHydratedDraftThreadState(
+     envMode: persistedDraftThread.envMode,
+     startFromOrigin: persistedDraftThread.startFromOrigin,
+     ...(persistedDraftThread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++    ...(persistedDraftThread.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: persistedDraftThread.promptFilterOptionId }),
+     ...(persistedDraftThread.environmentSelection
+       ? { environmentSelection: persistedDraftThread.environmentSelection }
+       : {}),
+@@ -3098,6 +3115,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+                   ? undefined
+                   : existing.worktreeRepositories
+                 : (options.worktreeRepositories ?? undefined);
++            const promptFilterOptionId =
++              options.promptFilterOptionId === undefined
++                ? existing.promptFilterOptionId
++                : options.promptFilterOptionId;
+             const nextDraftThread: DraftThreadState = {
+               threadId: existing.threadId,
+               environmentId: nextProjectRef.environmentId,
+@@ -3121,6 +3142,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               envMode:
+                 options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
+               startFromOrigin: nextStartFromOrigin,
++              ...(promptFilterOptionId === undefined ? {} : { promptFilterOptionId }),
+               ...((options.disableT3SystemPrompt ?? existing.disableT3SystemPrompt) === true
+                 ? { disableT3SystemPrompt: true }
+                 : {}),
+@@ -3142,6 +3164,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               nextDraftThread.envMode === existing.envMode &&
+               nextDraftThread.startFromOrigin === existing.startFromOrigin &&
+               nextDraftThread.disableT3SystemPrompt === existing.disableT3SystemPrompt &&
++              nextDraftThread.promptFilterOptionId === existing.promptFilterOptionId &&
+               checkoutPullRequestsEqual(
+                 nextDraftThread.checkoutPullRequest,
+                 existing.checkoutPullRequest,
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
 index c9aebc46..fbceb240 100644
 --- a/apps/web/src/i18n/translations/de.json
@@ -1037,6 +2446,116 @@ index 92fad6b5..e95e3ee5 100644
      "./voice-input": {
        "types": "./src/voice-input/index.ts",
        "default": "./src/voice-input/index.ts"
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index 6cc3706a..18a1c23e 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -91,6 +91,7 @@ export interface DeleteProjectInput extends CommandMetadata {
+ }
+ 
+ export interface CreateThreadInput extends CommandMetadata {
++  readonly promptFilterOptionId?: string;
+   readonly threadId: ThreadId;
+   readonly projectId: ProjectId;
+   readonly title: string;
+@@ -149,6 +150,7 @@ export interface VisitThreadInput extends ThreadCommandInput {
+ export type MarkThreadUnreadInput = ThreadCommandInput;
+ 
+ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
++  readonly promptFilterOptionId?: string | null;
+   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
+   readonly title?: string;
+   readonly modelSelection?: ModelSelection;
+@@ -177,6 +179,7 @@ interface StartThreadBootstrap {
+     readonly branch: string | null;
+     readonly worktreePath: string | null;
+     readonly disableT3SystemPrompt?: boolean;
++    readonly promptFilterOptionId?: string;
+     readonly createdAt: string;
+   };
+   readonly prepareWorktree?: {
+@@ -199,6 +202,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
+     readonly text: string;
+     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
+     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
++    readonly skipPromptFilter?: boolean;
+     readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
+   };
+   readonly modelSelection?: ModelSelection;
+@@ -509,6 +513,9 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
+     threadId: input.threadId,
+     projectId: input.projectId,
+     title: input.title,
++    ...(input.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: input.promptFilterOptionId }),
+     modelSelection: input.modelSelection,
+     runtimeMode: input.runtimeMode,
+     interactionMode: input.interactionMode,
+@@ -724,11 +731,15 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
+       input.worktreePath !== undefined ||
+       input.regenerateTitle !== undefined ||
+       input.linkedPullRequest !== undefined ||
+-      input.limitRecovery !== undefined
++      input.limitRecovery !== undefined ||
++      input.promptFilterOptionId !== undefined
+     ) {
+       result = yield* dispatch({
+         type: "thread.metadata.update",
+         ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
++        ...(input.promptFilterOptionId === undefined
++          ? {}
++          : { promptFilterOptionId: input.promptFilterOptionId }),
+         commandId,
+         threadId: input.threadId,
+         ...(input.title === undefined ? {} : { title: input.title }),
+@@ -831,6 +842,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+       threadId: input.threadId,
+       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+       ...(bootstrap?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
++      ...(bootstrap?.promptFilterOptionId === undefined
++        ? {}
++        : { promptFilterOptionId: bootstrap.promptFilterOptionId }),
+       projectId: thread.projectId,
+       title: input.titleSeed ?? thread.title,
+       generateTitle: input.titleSeed !== undefined,
+@@ -839,6 +853,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+       interactionMode: input.interactionMode,
+       workspaceStrategy,
+       initialMessage: {
++        ...(input.message.skipPromptFilter === undefined
++          ? {}
++          : { skipPromptFilter: input.message.skipPromptFilter }),
+         messageId: input.message.messageId,
+         text: input.message.text,
+         ...(context ? { context } : {}),
+@@ -849,6 +866,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+   }
+ 
+   const requestedMode = input.dispatchMode ?? "auto";
++  const skipFilter =
++    input.message.skipPromptFilter === undefined
++      ? {}
++      : { skipPromptFilter: input.message.skipPromptFilter };
+   if (requestedMode === "start") {
+     return yield* dispatchMessage(
+       {
+@@ -858,6 +879,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+         creationSource: input.creationSource ?? "web",
+         threadId: input.threadId,
+         messageId: input.message.messageId,
++        ...skipFilter,
+         ...(input.manualContinuationOfRunId === undefined
+           ? {}
+           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
+@@ -895,6 +917,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+       creationSource: input.creationSource ?? "web",
+       threadId: input.threadId,
+       messageId: input.message.messageId,
++      ...skipFilter,
+       text: input.message.text,
+       ...(context ? { context } : {}),
+       ...(input.message.idleCompaction === undefined
 diff --git a/packages/client-runtime/src/prompt-filter/environment.ts b/packages/client-runtime/src/prompt-filter/environment.ts
 new file mode 100644
 index 00000000..dcb3f955
@@ -1095,6 +2614,28 @@ index 00000000..931703d9
 +++ b/packages/client-runtime/src/prompt-filter/index.ts
 @@ -0,0 +1 @@
 +export { applyEnvironmentPromptFilter, getEnvironmentPromptFilterManifest } from "./environment.ts";
+diff --git a/packages/client-runtime/src/state/models.ts b/packages/client-runtime/src/state/models.ts
+index 37c1057b..50832151 100644
+--- a/packages/client-runtime/src/state/models.ts
++++ b/packages/client-runtime/src/state/models.ts
+@@ -147,6 +147,7 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
+ }
+ 
+ export interface EnvironmentThreadShell {
++  readonly promptFilterOptionId?: string;
+   readonly environmentId: EnvironmentId;
+   readonly id: ThreadId;
+   readonly projectId: ProjectId;
+@@ -316,6 +317,9 @@ export function presentThreadShell(
+     linkOrigin: thread.linkOrigin ?? null,
+     delegatedFrom: thread.delegatedFrom ?? null,
+     launchedFrom: thread.launchedFrom ?? null,
++    ...(thread.promptFilterOptionId === undefined
++      ? {}
++      : { promptFilterOptionId: thread.promptFilterOptionId }),
+     activeProviderThreadId: thread.activeProviderThreadId,
+     latestRun,
+     runtime,
 diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
 index 2a6c0dc4..afaa63c8 100644
 --- a/packages/contracts/src/environmentHttp.ts
@@ -1155,12 +2696,107 @@ index d7af4329..8bca69bc 100644
  export * from "./pullRequest.ts";
  export * from "./pullRequestReviewGuide.ts";
  export * from "./issue.ts";
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index dcb373b1..e82e8cf0 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -488,6 +488,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   modelSelection: ModelSelection,
+   runtimeMode: RuntimeMode,
+   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
++  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
+   interactionMode: ProviderInteractionMode,
+   branch: Schema.NullOr(TrimmedNonEmptyString),
+   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+@@ -2361,6 +2362,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+   modelSelection: ModelSelection,
+   runtimeMode: RuntimeMode,
+   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
++  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
+   interactionMode: ProviderInteractionMode,
+   branch: Schema.NullOr(TrimmedNonEmptyString),
+   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+@@ -3267,6 +3269,7 @@ export const OrchestrationV2Command = Schema.Union([
+     modelSelection: ModelSelection,
+     runtimeMode: RuntimeMode,
+     disableT3SystemPrompt: Schema.optional(Schema.Boolean),
++    promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
+     interactionMode: ProviderInteractionMode,
+     branch: Schema.NullOr(TrimmedNonEmptyString),
+     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+@@ -3295,6 +3298,7 @@ export const OrchestrationV2Command = Schema.Union([
+         text: Schema.String,
+         attachments: Schema.Array(ChatAttachment),
+         context: Schema.optional(OrchestrationMessageContext),
++        skipPromptFilter: Schema.optional(Schema.Boolean),
+         titleSeed: Schema.optional(TrimmedNonEmptyString),
+         scheduledTaskId: Schema.optional(ScheduledTaskId),
+         senderThreadId: Schema.optional(ThreadId),
+@@ -3422,6 +3426,7 @@ export const OrchestrationV2Command = Schema.Union([
+     commandId: CommandId,
+     threadId: ThreadId,
+     title: Schema.optional(TrimmedNonEmptyString),
++    promptFilterOptionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+     regenerateTitle: Schema.optional(Schema.Boolean),
+     branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+@@ -3544,6 +3549,7 @@ export const OrchestrationV2Command = Schema.Union([
+   }),
+   Schema.Struct({
+     type: Schema.Literal("message.dispatch"),
++    skipPromptFilter: Schema.optional(Schema.Boolean),
+     notification: Schema.optional(OrchestrationV2Notification),
+     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
+     guestMessageId: Schema.optional(GuestMessageId),
+@@ -4106,12 +4112,14 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+   modelSelection: ModelSelection,
+   runtimeMode: RuntimeMode,
+   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
++  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
+   interactionMode: ProviderInteractionMode,
+   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+   initialMessage: Schema.optional(
+     Schema.Struct({
+       messageId: Schema.optional(MessageId),
+       text: Schema.String,
++      skipPromptFilter: Schema.optional(Schema.Boolean),
+       context: Schema.optional(OrchestrationMessageContext),
+       attachments: Schema.Array(ChatAttachment),
+     }),
+diff --git a/packages/contracts/src/orchestratorMcp.ts b/packages/contracts/src/orchestratorMcp.ts
+index 49595364..07c81da1 100644
+--- a/packages/contracts/src/orchestratorMcp.ts
++++ b/packages/contracts/src/orchestratorMcp.ts
+@@ -571,7 +571,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
+ });
+ export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
+ 
+-export const OrchestratorMcpThreadSendResult = Schema.Struct({
++export const OrchestratorMcpThreadMessageSendResult = Schema.Struct({
+   threadId: ThreadId,
+   link: Schema.optional(Schema.String),
+   messageId: MessageId,
+@@ -580,6 +580,14 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
+   status: OrchestrationV2RunStatus,
+   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+ });
++export const OrchestratorMcpThreadSendResult = Schema.Union([
++  OrchestratorMcpThreadMessageSendResult,
++  Schema.Struct({
++    threadId: ThreadId,
++    link: Schema.optional(Schema.String),
++    delivery: Schema.Literal("filter-updated"),
++  }),
++]);
+ export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
+ 
+ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 diff --git a/packages/contracts/src/promptFilter.ts b/packages/contracts/src/promptFilter.ts
 new file mode 100644
-index 00000000..c160e41f
+index 00000000..60d444ad
 --- /dev/null
 +++ b/packages/contracts/src/promptFilter.ts
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +import * as Schema from "effect/Schema";
 +
 +import { TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -1204,3 +2840,10 @@ index 00000000..c160e41f
 +  changed: Schema.Boolean,
 +});
 +export type PromptFilterApplyResult = typeof PromptFilterApplyResult.Type;
++
++const directivePattern = /^\/filter(?=\s|$)(?:[ \t]+([^\s]+))?(?:[ \t]*\r?\n|[ \t]+)?([\s\S]*)$/i;
++
++export function matchPromptFilterDirective(text: string) {
++  const match = directivePattern.exec(text.trimStart());
++  return match === null ? undefined : { token: match[1], remainder: match[2] ?? "" };
++}
