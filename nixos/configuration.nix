@@ -185,6 +185,11 @@
         disableWhileTyping = true;
       };
     };
+    pipewire.extraConfig.pipewire."10-clock-min-quantum" = {
+      "context.properties" = {
+        "default.clock.min-quantum" = 512;
+      };
+    };
     openssh = {
       enable = true;
       openFirewall = false;
