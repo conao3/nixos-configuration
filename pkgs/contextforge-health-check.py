@@ -25,6 +25,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -68,12 +69,20 @@ def call_tool(full_token: str, name: str, args: dict[str, Any] | None = None, ti
 
 
 def extract_text(rpc_resp: dict[str, Any]) -> tuple[str, bool]:
+    if not isinstance(rpc_resp, dict):
+        return "invalid MCP response", True
     if "error" in rpc_resp:
         return json.dumps(rpc_resp["error"], ensure_ascii=False), True
-    res = rpc_resp.get("result") or {}
-    is_err = bool(res.get("isError"))
-    parts = [c.get("text", "") for c in (res.get("content") or []) if isinstance(c, dict)]
-    return "\n".join(parts).strip(), is_err
+    res = rpc_resp.get("result")
+    if not isinstance(res, dict) or not isinstance(res.get("content"), list):
+        return "invalid MCP result content", True
+    parts = []
+    for item in res["content"]:
+        if isinstance(item, dict) and "text" in item:
+            if not isinstance(item["text"], str):
+                return "invalid MCP text content", True
+            parts.append(item["text"])
+    return "\n".join(parts).strip(), bool(res.get("isError"))
 
 
 def check_probe(full_token: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -105,14 +114,22 @@ def check_probe(full_token: str, spec: dict[str, Any]) -> dict[str, Any]:
                 exp_notes = []
                 warn_exp = False
                 for lk in links:
+                    if not isinstance(lk, dict):
+                        continue
                     exp_s = lk.get("expiresAt")
-                    label = lk.get("label") or lk.get("environmentId")
-                    if exp_s:
+                    if not isinstance(exp_s, str) or not exp_s:
+                        continue
+                    try:
                         dt = datetime.fromisoformat(exp_s.replace("Z", "+00:00"))
-                        days = (dt - now).total_seconds() / 86400.0
-                        exp_notes.append(f"{label}:{lk.get('status')}({days:.1f}d)")
-                        if days <= EXPIRY_WARN_DAYS:
-                            warn_exp = True
+                    except ValueError:
+                        continue
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    label = lk.get("label") or lk.get("environmentId")
+                    days = (dt - now).total_seconds() / 86400.0
+                    exp_notes.append(f"{label}:{lk.get('status')}({days:.1f}d)")
+                    if days <= EXPIRY_WARN_DAYS:
+                        warn_exp = True
                 extra["detail"] = ", ".join(exp_notes) if exp_notes else "ok"
                 if warn_exp:
                     return {"name": name, "status": "warn", "ms": ms, "detail": f"link expiring soon: {extra['detail']}"}
@@ -135,19 +152,18 @@ def check_oauth_db_expiry(db_path: str) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        with closing(sqlite3.connect(f"{p.absolute().as_uri()}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT g.name AS gw, t.expires_at, t.refresh_token IS NOT NULL AS has_refresh
+                FROM oauth_tokens t
+                JOIN gateways g ON g.id = t.gateway_id
+                WHERE g.enabled = 1
+                ORDER BY g.name
+                """
+            ).fetchall()
         now = datetime.now(timezone.utc)
-        rows = conn.execute(
-            """
-            SELECT g.name AS gw, t.expires_at, t.refresh_token IS NOT NULL AS has_refresh
-            FROM oauth_tokens t
-            JOIN gateways g ON g.id = t.gateway_id
-            WHERE g.enabled = 1
-            ORDER BY g.name
-            """
-        ).fetchall()
-        conn.close()
         for r in rows:
             exp_s = r["expires_at"]
             has_rt = bool(r["has_refresh"])
@@ -215,7 +231,9 @@ def main() -> int:
     try:
         gen_tok = read_token(args.general_token_file)
         full_tok = read_token(args.full_token_file)
-    except OSError as exc:
+        if not gen_tok or not full_tok:
+            raise ValueError("one or more token files are empty")
+    except (OSError, ValueError) as exc:
         results.append({"name": "tokens", "status": "fail", "ms": 0, "detail": str(exc)})
         gen_tok = full_tok = ""
 
@@ -233,6 +251,9 @@ def main() -> int:
                     "tools/call",
                     {"name": "list_services", "arguments": {"refresh": True}},
                 )
+                _, is_error = extract_text(svcs_resp)
+                if is_error:
+                    raise ValueError("MCP list_services failed")
                 svcs = json.loads(svcs_resp["result"]["content"][0]["text"])
                 leaked = [s["service"] for s in svcs.get("services", []) if str(s.get("service", "")).startswith("sanmemory")]
                 ok = has_meta and not leaked and svcs.get("total_tools", 0) > 0
