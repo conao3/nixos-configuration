@@ -176,9 +176,9 @@ class = "write"
 provider = "antigravity_agent001"
 launch = "delegate"
 model = "gemini-4-neon"
-status = "available"
-until = ""
-note = ""
+status = "limited"
+until = "2026-12-20T02:56:00Z"
+note = "Individual quota reached"
 
 [[route]]
 id = "proofread-antigravity"
