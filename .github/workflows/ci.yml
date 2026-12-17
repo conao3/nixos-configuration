@@ -35,16 +35,21 @@ jobs:
           printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]-registry.nix
           mkdir -p /tmp/[REDACTED-REPO]-ci/nixos
           printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/nixos/substituters.nix
-          for name in [REDACTED-REPO] [REDACTED-REPO] cwire [REDACTED-APP]; do
+          for name in [REDACTED-REPO] [REDACTED-REPO] cwire [REDACTED-APP] [REDACTED-APP]; do
             mkdir -p "/tmp/[REDACTED-REPO]-ci/$name"
             cat > "/tmp/[REDACTED-REPO]-ci/$name/flake.nix" <<'STUB'
           {
-            outputs = _: {
-              packages.x86_64-linux.default = builtins.derivation {
+            outputs = _: let
+              stub = builtins.derivation {
                 name = "stub";
                 system = "x86_64-linux";
                 builder = "/bin/sh";
                 args = [ "-c" "mkdir $out" ];
+              };
+            in {
+              packages.x86_64-linux = {
+                default = stub;
+                cli = stub;
               };
             };
           }
@@ -56,6 +61,7 @@ jobs:
             --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]
             --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]
             --override-input cwire path:/tmp/[REDACTED-REPO]-ci/cwire
+            --override-input [REDACTED-APP] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-APP]
             --override-input [REDACTED-APP] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-APP]
           )
           nix fmt "${overrides[@]}" -- --fail-on-change .

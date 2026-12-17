@@ -138,6 +138,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    [REDACTED-APP] = {
+      url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     outbound-manifest = {
       url = "github:conao3/rust-outbound-manifest";
       inputs.nixpkgs.follows = "nixpkgs";
