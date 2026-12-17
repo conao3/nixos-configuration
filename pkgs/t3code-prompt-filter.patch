@@ -49,19 +49,15 @@ index a26af21009c05e24f6d808c1d162d8dafb99e0d0..62b3cd047d002212df218c870bd5ce60
        },
        (error: unknown) => {
 diff --git a/apps/server/src/cli/thread.ts b/apps/server/src/cli/thread.ts
-index 10e9a512a4cacb7620a9cbd7a8de31ee0af9ac68..50ba03b3d408fe9aee916a61e4e5ed4004ed2a3b 100644
+index 48d62fb4575b77b9aec8e1090aac1ed427037606..96e6da1f4f29d6bdbc8267c3cdd30ceac3180151 100644
 --- a/apps/server/src/cli/thread.ts
 +++ b/apps/server/src/cli/thread.ts
-@@ -1011,6 +1011,9 @@ const threadSendCommand = Command.make("send", {
-             { threadId, message, mode: flags.mode, ...output },
-             OrchestratorMcpThreadSendResult,
+@@ -985,2 +985,5 @@ const threadSendCommand = Command.make("send", {
            );
 +          if (sent.delivery === "filter-updated") {
 +            return yield* flags.json ? printJson(sent) : Console.log("Prompt filter updated.");
 +          }
            if (flags.wait) {
-             return yield* finishRun(tools, {
-               threadId,
 diff --git a/apps/server/src/mcp/McpInvocationContext.ts b/apps/server/src/mcp/McpInvocationContext.ts
 index 893c17f23311b0d2c2939ed042650af33ab9bc8d..59cf7819e305543660b22a395249ad5860783b64 100644
 --- a/apps/server/src/mcp/McpInvocationContext.ts
@@ -83,7 +79,7 @@ index 893c17f23311b0d2c2939ed042650af33ab9bc8d..59cf7819e305543660b22a395249ad58
    readonly runtimeMode: RuntimeMode;
    readonly interactionMode: ProviderInteractionMode;
 diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
-index fd6729a55d48869acf58cf0f73bb05ee00ed4a36..7c6c0219165983528965324792d000b5f81a4aad 100644
+index 156555c74d6957926a20ff01865b0a49a1448139..73c5c83bf86a7973e003ceb7e247c37529cf5346 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
 @@ -113,6 +113,8 @@ import {
@@ -111,7 +107,7 @@ index fd6729a55d48869acf58cf0f73bb05ee00ed4a36..7c6c0219165983528965324792d000b5
    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
    const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
    const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
-@@ -3679,29 +3683,52 @@ const make = Effect.gen(function* () {
+@@ -3678,29 +3682,52 @@ const make = Effect.gen(function* () {
          requestKey: key,
          operation: "thread-send",
        });
@@ -182,7 +178,7 @@ index fd6729a55d48869acf58cf0f73bb05ee00ed4a36..7c6c0219165983528965324792d000b5
 +        } satisfies OrchestratorMcpThreadSendResult;
 +      }
 +      const result = yield* threadManagement
-+        .sendToThread({ ...send, text: prepared.text })
++        .sendToThread({ ...send, ...prepared })
          .pipe(
            Effect.mapError((error) =>
              isThreadManagementError(error)
@@ -226,10 +222,10 @@ index 25d0ac7fad15dc5dcecc00a58ed90f791081eca7..cac414fe8301c74dc055d62de74ecf47
                threadId: projection.thread.id,
                messageId,
 diff --git a/apps/server/src/mcp/toolkits/project/handlers.ts b/apps/server/src/mcp/toolkits/project/handlers.ts
-index 095fe26dd3e413b49be9ef28bb8c6eea8a6ba366..509ab581232aed108255cd1068face1d5b825778 100644
+index 76f53b43bdfdc29fee41876db43e3000fb7210f5..5daa199318aa46a668104efbb65187f8f20a8edf 100644
 --- a/apps/server/src/mcp/toolkits/project/handlers.ts
 +++ b/apps/server/src/mcp/toolkits/project/handlers.ts
-@@ -460,7 +460,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+@@ -454,7 +454,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                    ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
                  },
                }),
@@ -239,25 +235,29 @@ index 095fe26dd3e413b49be9ef28bb8c6eea8a6ba366..509ab581232aed108255cd1068face1d
            ...(linkOrigin === undefined ? {} : { linkOrigin }),
            // Kept only alongside linkOrigin: thread.create drops it otherwise.
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index f7a83fa43983b9ba43189b6670012a7dcca5dae9..74d51b78d40e925a4b12366eff99b4ddef6eec87 100644
+index e8dfe6df4634d18eb6ac97355846c08e3f5ab6f7..140854979c0bce1b8eb63d9e4aef58db1d7801e4 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -4052,6 +4052,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
-       modelSelection: command.modelSelection,
-       runtimeMode: command.runtimeMode,
-       ...(command.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+@@ -3112,2 +3112,5 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           text: queuedMessage.text,
++          ...(queuedMessage.originalText === undefined
++            ? {}
++            : { originalText: queuedMessage.originalText }),
+           attachments: queuedMessage.attachments,
+@@ -3603,2 +3606,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: message.text,
++        ...(message.originalText === undefined ? {} : { originalText: message.originalText }),
+         ...(message.context ? { context: message.context } : {}),
+@@ -4053,2 +4057,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       branch: command.branch,
 +      ...(command.promptFilterOptionId === undefined
 +        ? {}
 +        : { promptFilterOptionId: command.promptFilterOptionId }),
 +      ...(command.outputFilterOptionId === undefined
 +        ? {}
 +        : { outputFilterOptionId: command.outputFilterOptionId }),
-       interactionMode: command.interactionMode,
-       branch: command.branch,
        worktreePath: command.worktreePath,
-@@ -5110,8 +5116,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
-                     snooze: command.limitRecovery.snooze ?? previousRecovery?.snooze ?? false,
-                     requestId: command.commandId,
+@@ -5108,4 +5118,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                    };
 +          const {
 +            promptFilterOptionId: previousFilter,
@@ -278,8 +278,66 @@ index f7a83fa43983b9ba43189b6670012a7dcca5dae9..74d51b78d40e925a4b12366eff99b4dd
 +            ...(promptFilterOptionId == null ? {} : { promptFilterOptionId }),
 +            ...(outputFilterOptionId == null ? {} : { outputFilterOptionId }),
              ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
-             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
-             ...(command.limitRecovery !== undefined &&
+@@ -6327,2 +6352,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     readonly text: string;
++    readonly originalText?: string | undefined;
+     readonly attachments: ReadonlyArray<ChatAttachment>;
+@@ -6496,2 +6522,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           text: input.text,
++          ...(input.originalText ? { originalText: input.originalText } : {}),
+           attachments: input.attachments,
+@@ -6532,2 +6559,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           text: input.text,
++          ...(input.originalText ? { originalText: input.originalText } : {}),
+           attachments: input.attachments,
+@@ -7778,2 +7806,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
++    const originalText =
++      dispatchText === command.text &&
++      command.guestMessageId === undefined &&
++      command.originalText?.trim() &&
++      command.originalText !== dispatchText
++        ? { originalText: command.originalText }
++        : {};
+     const sourcePlanProjection =
+@@ -7875,2 +7910,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: dispatchText,
++        ...originalText,
+         ...(command.context ? { context: command.context } : {}),
+@@ -8201,2 +8237,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: dispatchText,
++        ...originalText,
+         ...(command.context ? { context: command.context } : {}),
+@@ -8628,2 +8665,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: dispatchText,
++        ...originalText,
+         ...(command.context ? { context: command.context } : {}),
+@@ -8663,2 +8701,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: dispatchText,
++        ...originalText,
+         ...(command.context ? { context: command.context } : {}),
+@@ -9439,2 +9478,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       text: dispatchText,
++      ...originalText,
+       ...(command.context ? { context: command.context } : {}),
+@@ -9474,2 +9514,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       text: dispatchText,
++      ...originalText,
+       ...(command.context ? { context: command.context } : {}),
+@@ -12033,2 +12074,5 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       text: queuedMessage.text,
++      ...(queuedMessage.originalText === undefined
++        ? {}
++        : { originalText: queuedMessage.originalText }),
+       attachments: queuedMessage.attachments,
+@@ -12339,2 +12383,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         text: command.text,
++        ...(command.text === queuedMessage.text ? {} : { originalText: undefined }),
+         ...editedAttachments,
+@@ -12355,2 +12400,3 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           text: command.text,
++          ...(command.text === queuedTurnItem.text ? {} : { originalText: undefined }),
+           ...editedAttachments,
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
 index 8df11001e241ad649dc1247affc6c1a723f33a49..19334606913afdcf310c63b971784f727c93aea9 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
@@ -297,12 +355,10 @@ index 8df11001e241ad649dc1247affc6c1a723f33a49..19334606913afdcf310c63b971784f72
    const narrowReads = [
      {
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 5eb9ff38e4d0c83a4fb336534f4b770a07db039c..bba8c482e2146d3def508bc2908461deb2534231 100644
+index e930fa67e3836ff414a3facc14b9e6072e7f2c47..c7a16a85df33901c6169eccadf04376c1add48ac 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -599,6 +599,11 @@ export interface ProjectionStoreV2Shape {
-     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
-     ProjectionStoreV2Error
+@@ -601,2 +601,7 @@ export interface ProjectionStoreV2Shape {
    >;
 +  readonly getMessagesBefore: (
 +    threadId: ThreadId,
@@ -310,37 +366,25 @@ index 5eb9ff38e4d0c83a4fb336534f4b770a07db039c..bba8c482e2146d3def508bc2908461de
 +    limit: number,
 +  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>, ProjectionStoreV2Error>;
    readonly getThreadRecords: <K extends ProjectionRecordField>(
-     threadId: ThreadId,
-     fields: ReadonlyArray<K>,
-@@ -1961,6 +1966,12 @@ export function threadShellFromProjection(
-       ? {}
-       : { delegatedFrom: projection.thread.delegatedFrom }),
-     ...(projection.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+@@ -1963,2 +1968,8 @@ export function threadShellFromProjection(
+     latestRunId: latestRun?.id ?? null,
 +    ...(projection.thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: projection.thread.promptFilterOptionId }),
 +    ...(projection.thread.outputFilterOptionId === undefined
 +      ? {}
 +      : { outputFilterOptionId: projection.thread.outputFilterOptionId }),
-     ...(projection.thread.launchedFrom === undefined
-       ? {}
-       : { launchedFrom: projection.thread.launchedFrom }),
-@@ -2279,6 +2290,12 @@ function shellFromState(input: {
-       ? {}
-       : { delegatedFrom: input.state.thread.delegatedFrom }),
-     ...(input.state.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+     latestRunRequestedAt: latestRun?.requestedAt ?? null,
+@@ -2277,2 +2288,8 @@ function shellFromState(input: {
+     latestRunId: input.state.latestRunId,
 +    ...(input.state.thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: input.state.thread.promptFilterOptionId }),
 +    ...(input.state.thread.outputFilterOptionId === undefined
 +      ? {}
 +      : { outputFilterOptionId: input.state.thread.outputFilterOptionId }),
-     ...(input.state.thread.launchedFrom === undefined
-       ? {}
-       : { launchedFrom: input.state.thread.launchedFrom }),
-@@ -6996,6 +7013,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
-     );
+     latestRunRequestedAt: input.state.latestRunRequestedAt,
+@@ -6990,2 +7007,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
  
 +    const getMessagesBefore = Effect.fn("ProjectionStore.getMessagesBefore")(
 +      function* (threadId: ThreadId, messageId: MessageId, limit: number) {
@@ -378,17 +422,11 @@ index 5eb9ff38e4d0c83a4fb336534f4b770a07db039c..bba8c482e2146d3def508bc2908461de
 +    );
 +
      const getThreadRecords: ProjectionStoreV2Shape["getThreadRecords"] = (
-       threadId,
-       fields,
-@@ -9897,6 +9949,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
-       getTurnItem: readOnReader(getTurnItem),
+@@ -9891,2 +9943,4 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
        getMessagesById: readOnReader(getMessagesById),
 +      getMessagesBefore: (threadId, messageId, limit) =>
 +        getMessagesBefore(threadId, messageId, limit).pipe(NodeSqliteClient.readOnly),
        getThreadRecords: (threadId, fields, filter) =>
-         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),
-       getRuntimeRequest: readOnReader(getRuntimeRequest),
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
 index 51c38efa8a41a7d0b3fbeb83edda13d9f0341035..36eed4b14d9f7bde403e00decbb2c864df617af8 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
@@ -402,7 +440,7 @@ index 51c38efa8a41a7d0b3fbeb83edda13d9f0341035..36eed4b14d9f7bde403e00decbb2c864
        getRuntimeRequest: () => Effect.die("unused getRuntimeRequest"),
        getRunningTurnContext: () => Effect.die("unused getRunningTurnContext"),
 diff --git a/apps/server/src/orchestration-v2/RunExecutionService.test.ts b/apps/server/src/orchestration-v2/RunExecutionService.test.ts
-index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507dbf9c1391 100644
+index 3667867904ec9864aa1d0928146fbada22e03534..56f6a25fe0538999afdcc91bc9366e9f5a1a4572 100644
 --- a/apps/server/src/orchestration-v2/RunExecutionService.test.ts
 +++ b/apps/server/src/orchestration-v2/RunExecutionService.test.ts
 @@ -9,6 +9,7 @@ import {
@@ -457,11 +495,18 @@ index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507d
          providerSessionId: ProviderSessionId.make(`session:${key}`),
          session: {
            events: Stream.empty,
-@@ -4888,6 +4896,163 @@ function runBackgroundItemScenario(
+@@ -4888,6 +4896,177 @@ function runBackgroundItemScenario(
    });
  }
  
-+for (const scenario of ["changed", "error", "child", "interrupted", "blank"] as const) {
++for (const scenario of [
++  "changed",
++  "error",
++  "child",
++  "interrupted",
++  "blank",
++  "unchanged",
++] as const) {
 +  it.effect(`filters the final root reply during completion (${scenario})`, () =>
 +    Effect.gen(function* () {
 +      const key = `output-filter:${scenario}`;
@@ -551,7 +596,12 @@ index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507d
 +              return scenario === "error"
 +                ? Effect.fail(new PromptFilter.PromptFilterError({ detail: "Plugin timed out" }))
 +                : Effect.succeed({
-+                    text: scenario === "blank" ? " " : "The changes are ready.",
++                    text:
++                      scenario === "blank"
++                        ? " "
++                        : scenario === "unchanged"
++                          ? request.text
++                          : "The changes are ready.",
 +                    changed: true,
 +                  });
 +            }),
@@ -603,11 +653,13 @@ index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507d
 +        assert.deepInclude(finalized[messageIndex]?.payload, {
 +          id: final.id,
 +          text: "The changes are ready.",
++          originalText: final.text,
 +          streaming: false,
 +        });
 +        assert.deepInclude(finalized[itemIndex]?.payload, {
 +          id: item.id,
 +          text: "The changes are ready.",
++          originalText: final.text,
 +          streaming: false,
 +        });
 +      } else {
@@ -622,7 +674,7 @@ index 3667867904ec9864aa1d0928146fbada22e03534..eb904689477f413642f18fe05a80507d
    Effect.gen(function* () {
      const finalized = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
 diff --git a/apps/server/src/orchestration-v2/RunExecutionService.ts b/apps/server/src/orchestration-v2/RunExecutionService.ts
-index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b7397404e8b621e 100644
+index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..2712b5c674845683e3abc4b321d89e8467fe7ff9 100644
 --- a/apps/server/src/orchestration-v2/RunExecutionService.ts
 +++ b/apps/server/src/orchestration-v2/RunExecutionService.ts
 @@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
@@ -650,7 +702,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
  import {
    knownProviderFailureMessage,
    makeProviderFailure,
-@@ -728,6 +730,92 @@ export const layer: Layer.Layer<
+@@ -728,6 +730,98 @@ export const layer: Layer.Layer<
      const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
      const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
      const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -682,7 +734,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
 +          },
 +        );
 +        const message = messages.findLast((message) => message.text.trim().length > 0);
-+        if (message === undefined) return [];
++        if (message === undefined || message.originalText !== undefined) return [];
 +        const recentMessages = (yield* store.getMessagesBefore(
 +          run.threadId,
 +          message.id,
@@ -698,7 +750,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
 +            recentMessages,
 +          },
 +        });
-+        if (!filtered.changed || !filtered.text.trim()) return [];
++        if (filtered.text === message.text || !filtered.text.trim()) return [];
 +        const occurredAt = yield* DateTime.now;
 +        const eventBase = {
 +          threadId: run.threadId,
@@ -706,13 +758,19 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
 +          occurredAt,
 +          providerInstanceId: run.providerInstanceId,
 +        };
++        const filteredMessage = {
++          text: filtered.text,
++          originalText: message.text,
++          streaming: false,
++          updatedAt: occurredAt,
++        };
 +        const events: OrchestrationV2DomainEvent[] = [
 +          {
 +            ...eventBase,
 +            id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
 +            type: "message.updated",
 +            ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
-+            payload: { ...message, text: filtered.text, streaming: false, updatedAt: occurredAt },
++            payload: { ...message, ...filteredMessage },
 +          },
 +        ];
 +        const item = turnItems.findLast(
@@ -724,7 +782,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
 +            id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
 +            type: "turn-item.updated",
 +            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-+            payload: { ...item, text: filtered.text, streaming: false, updatedAt: occurredAt },
++            payload: { ...item, ...filteredMessage },
 +          });
 +        }
 +        return events;
@@ -743,7 +801,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
  
      const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
        function* (input: {
-@@ -749,6 +837,7 @@ export const layer: Layer.Layer<
+@@ -749,6 +843,7 @@ export const layer: Layer.Layer<
          readonly terminal: ProviderTerminalEvent;
          readonly completedAt?: DateTime.Utc;
          readonly failureItemPersisted: boolean;
@@ -751,7 +809,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
          readonly refreshAfterTurn: Effect.Effect<void>;
          readonly writeIfRunCurrent?: {
            readonly activeAttemptId: RunAttemptId;
-@@ -821,6 +910,10 @@ export const layer: Layer.Layer<
+@@ -821,6 +916,10 @@ export const layer: Layer.Layer<
            }
            return false;
          }
@@ -762,7 +820,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
          const reason =
            input.terminal.status === "interrupted"
              ? ((input.loadRunInterruptReason === undefined
-@@ -894,6 +987,7 @@ export const layer: Layer.Layer<
+@@ -894,6 +993,7 @@ export const layer: Layer.Layer<
                  ]
                : [],
            events: [
@@ -770,7 +828,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
              ...cascadedSubagentEvents,
              ...(yield* interruptLostToolCalls({
                run: input.run,
-@@ -1350,6 +1444,9 @@ export const layer: Layer.Layer<
+@@ -1350,6 +1450,9 @@ export const layer: Layer.Layer<
                  ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                  ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                  terminal: settledTerminal,
@@ -781,7 +839,7 @@ index a5eeaa9cb8b956c4da0f472c09bf32281242ae9d..66acff76adbf572b9bc10f551b739740
                  refreshAfterTurn,
                });
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
-index 73eaabdde2016cfbc0ca280afeee32f54e742a50..e383620abaaba12fde9da8ba20e8696e9a226ba8 100644
+index 73eaabdde2016cfbc0ca280afeee32f54e742a50..7934325f5ca4b3d04fa692e47a51a5a925532295 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.test.ts
 @@ -52,6 +52,7 @@ import * as TestClock from "effect/testing/TestClock";
@@ -800,7 +858,7 @@ index 73eaabdde2016cfbc0ca280afeee32f54e742a50..e383620abaaba12fde9da8ba20e8696e
      assert.equal(retry.message.id, first.message.id);
  
      const fresh = yield* ThreadMessageIntake.sendToThread({
-@@ -3751,3 +3753,110 @@ it.effect("replays an accepted send after the project disables the instance", ()
+@@ -3751,3 +3753,142 @@ it.effect("replays an accepted send after the project disables the instance", ()
      }
    }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
  });
@@ -908,43 +966,65 @@ index 73eaabdde2016cfbc0ca280afeee32f54e742a50..e383620abaaba12fde9da8ba20e8696e
 +    const sent = yield* send("command:enable-output-and-send", "/filter out neon-high\nHello");
 +    assert(sent.delivery !== "filter-updated");
 +    assert.equal(sent.message.text, "hydrogen: Hello");
++    assert.equal(sent.message.originalText, "/filter out neon-high\nHello");
++    const stored = (yield* threads.getThreadSnapshot(threadId)).projection;
++    assert.equal(
++      stored.messages.find((message) => message.id === sent.message.id)?.originalText,
++      sent.message.originalText,
++    );
 +    assert.equal((yield* threads.getThreadShell(threadId))?.outputFilterOptionId, "neon-high");
++
++    const firstMessageLaunch = launchInput({
++      command: "command:launch-with-original",
++      thread: "thread:launch-with-original",
++      message: "Filtered first message",
++    });
++    const firstMessage = yield* ThreadMessageIntake.launchThread({
++      ...firstMessageLaunch,
++      promptFilterOptionId: "hydrogen",
++      initialMessage: {
++        ...firstMessageLaunch.initialMessage!,
++        skipPromptFilter: true,
++        originalText: "Raw first message",
++      },
++    });
++    assert.deepInclude(firstMessage.projection.messages[0], {
++      text: "Filtered first message",
++      originalText: "Raw first message",
++    });
++    assert.deepInclude(
++      firstMessage.projection.turnItems.find((item) => item.type === "user_message"),
++      {
++        text: "Filtered first message",
++        originalText: "Raw first message",
++      },
++    );
 +  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, files, filter)));
 +});
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-index 7acd17409535784257818ffae3275e6c0a365079..ce7da66a3076e2d89d633cf8bb634b5ddc466e95 100644
+index 0382415179bfcc0b74345e7353fad90e62beb861..22791dda7b5502aacd5f79413578fb08a115a02d 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-@@ -87,6 +87,7 @@ export type ThreadLaunchWorkspaceStrategy =
-     };
- 
+@@ -88,2 +88,4 @@ export type ThreadLaunchWorkspaceStrategy =
  export interface ThreadLaunchInitialMessage {
 +  readonly skipPromptFilter?: boolean;
++  readonly originalText?: string;
    readonly messageId?: MessageId;
-   readonly scheduledTaskId?: ScheduledTaskId;
-   readonly senderThreadId?: ThreadId;
-@@ -109,6 +110,8 @@ export interface ThreadLaunchInput {
-   readonly modelSelection: ModelSelection;
-   readonly runtimeMode: RuntimeMode;
-   readonly disableT3SystemPrompt?: boolean;
+@@ -110,2 +112,4 @@ export interface ThreadLaunchInput {
+   readonly interactionMode: ProviderInteractionMode;
 +  readonly promptFilterOptionId?: string | null;
 +  readonly outputFilterOptionId?: string | null;
-   readonly interactionMode: ProviderInteractionMode;
    readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
-   readonly initialMessage?: ThreadLaunchInitialMessage;
-@@ -1436,6 +1439,9 @@ const make = Effect.gen(function* () {
-                     .message({ threadId: candidateThreadId, ordinal: 1 })
-                     .pipe(Effect.mapError(mapError(input, "dispatch-message", candidateThreadId)))),
+@@ -1435,2 +1439,8 @@ const make = Effect.gen(function* () {
                  text: input.initialMessage.text,
++                ...(input.initialMessage.originalText === undefined
++                  ? {}
++                  : { originalText: input.initialMessage.originalText }),
 +                ...(input.initialMessage.skipPromptFilter === undefined
 +                  ? {}
 +                  : { skipPromptFilter: input.initialMessage.skipPromptFilter }),
                  ...(input.initialMessage.scheduledTaskId === undefined
-                   ? {}
-                   : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
-@@ -1456,6 +1462,12 @@ const make = Effect.gen(function* () {
-                 commandId: input.commandId,
-                 threadId: candidateThreadId,
+@@ -1455,2 +1465,8 @@ const make = Effect.gen(function* () {
                  expectedEmpty: true,
 +                ...(input.promptFilterOptionId === undefined
 +                  ? {}
@@ -953,43 +1033,39 @@ index 7acd17409535784257818ffae3275e6c0a365079..ce7da66a3076e2d89d633cf8bb634b5d
 +                  ? {}
 +                  : { outputFilterOptionId: input.outputFilterOptionId }),
                })
-             : threads.dispatch({
-                 type: "thread.create",
-@@ -1467,6 +1479,12 @@ const make = Effect.gen(function* () {
-                 modelSelection: input.modelSelection,
-                 runtimeMode: input.runtimeMode,
-                 ...(input.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+@@ -1467,2 +1483,8 @@ const make = Effect.gen(function* () {
+                 branch: initialBranch,
 +                ...(input.promptFilterOptionId == null
 +                  ? {}
 +                  : { promptFilterOptionId: input.promptFilterOptionId }),
 +                ...(input.outputFilterOptionId == null
 +                  ? {}
 +                  : { outputFilterOptionId: input.outputFilterOptionId }),
-                 interactionMode: input.interactionMode,
-                 branch: initialBranch,
                  worktreePath: initialWorktreePath,
 diff --git a/apps/server/src/orchestration-v2/ThreadManagementService.ts b/apps/server/src/orchestration-v2/ThreadManagementService.ts
-index bc8e518c3a210e5871c3d8b1ed034c5d08fd0d96..cba6f57eb4d3737de0c84456b68c80d5cc41e89a 100644
+index 45b5e9effa8cf95190d84f77ba1b2e2ec141966e..0cd2e0080af6d9b1dac6ce5f0d6bc9dc699f7d7a 100644
 --- a/apps/server/src/orchestration-v2/ThreadManagementService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadManagementService.ts
-@@ -150,6 +150,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
+@@ -149,6 +149,8 @@ export type ThreadManagementTerminalRunStatus = Extract<
  >;
  
  export interface ThreadManagementSendInput {
 +  readonly skipPromptFilter?: boolean;
++  readonly originalText?: string;
    readonly projectId: ProjectId;
    readonly commandId: CommandId;
    readonly threadId: ThreadId;
-@@ -975,6 +976,7 @@ const make = Effect.gen(function* () {
+@@ -974,6 +976,8 @@ const make = Effect.gen(function* () {
        ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
        ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
        text: input.text,
 +      ...(input.skipPromptFilter === undefined ? {} : { skipPromptFilter: input.skipPromptFilter }),
++      ...(input.originalText === undefined ? {} : { originalText: input.originalText }),
        attachments: input.attachments,
        ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
        ...(input.freshContext ? { freshContext: true } : {}),
 diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
-index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f34205054d204 100644
+index 81fc56150d7fd7cc36e2074297b07ea800974bd4..ff29ccc6443242e690b0fa101b35ec36396e8edf 100644
 --- a/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
 +++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts
 @@ -15,6 +15,9 @@ import {
@@ -1011,7 +1087,7 @@ index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f3420
  import {
    OrchestratorCommandPreviouslyRejectedError,
    OrchestratorDispatchError,
-@@ -545,3 +550,254 @@ it.effect("a queued /logout edit without provider management must keep an attach
+@@ -545,3 +550,270 @@ it.effect("a queued /logout edit without provider management must keep an attach
      expect(captured[2]).not.toHaveProperty("attachments");
    }).pipe(Effect.provide(layerIntakeTest)),
  );
@@ -1099,6 +1175,7 @@ index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f3420
 +    expect(replay.replayed).toBe(true);
 +    yield* dispatchCommand({
 +      ...messageCommand("preview", "already rewritten"),
++      originalText: "typed draft",
 +      skipPromptFilter: true,
 +    });
 +    yield* dispatchCommand({ ...messageCommand("agent", "/filter off"), createdBy: "agent" });
@@ -1143,6 +1220,20 @@ index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f3420
 +      "Scheduled task",
 +      "neon: follow-up",
 +      "hydrogen: next",
++    ]);
++    expect(
++      captured
++        .filter((command) => command.type === "message.dispatch")
++        .map(({ originalText }) => originalText),
++    ).toEqual([
++      "hello",
++      undefined,
++      "typed draft",
++      undefined,
++      undefined,
++      undefined,
++      "/filter in NEON\nfollow-up",
++      "/filter out neon\nnext",
 +    ]);
 +    expect(captured.filter((command) => command.type === "thread.metadata.update")).toEqual([
 +      {
@@ -1237,13 +1328,14 @@ index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f3420
 +          input.outputFilterOptionId,
 +          input.initialMessage?.text,
 +          input.initialMessage?.skipPromptFilter,
++          input.initialMessage?.originalText,
 +        ]),
 +      ).toEqual([
-+        ["hydrogen", "neon", "hydrogen: hello", true],
-+        ["neon", "neon", "neon: hello", true],
-+        ["hydrogen", "hydrogen", undefined, undefined],
-+        [null, null, undefined, undefined],
-+        ["hydrogen", "neon", "already rewritten", true],
++        ["hydrogen", "neon", "hydrogen: hello", true, "hello"],
++        ["neon", "neon", "neon: hello", true, "/filter both neon\nhello"],
++        ["hydrogen", "hydrogen", undefined, undefined, undefined],
++        [null, null, undefined, undefined, undefined],
++        ["hydrogen", "neon", "already rewritten", true, undefined],
 +      ]);
 +      expect(requests).toEqual([
 +        {
@@ -1267,7 +1359,7 @@ index 81fc56150d7fd7cc36e2074297b07ea800974bd4..05b65c94d8599ad4bb5dfb6a226f3420
 +  },
 +);
 diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
-index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37721bd0cf 100644
+index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..8850af0ba5f356568ad10534eadbd1482c6fbdba 100644
 --- a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
 +++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
 @@ -3,14 +3,23 @@ import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments
@@ -1294,12 +1386,13 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
  import * as Orchestrator from "./Orchestrator.ts";
  
  import * as AttachmentClaims from "./AttachmentClaims.ts";
-@@ -43,6 +52,213 @@ function dispatchWasNotAccepted(
+@@ -43,6 +52,220 @@ function dispatchWasNotAccepted(
  const isOrchestratorError = Schema.is(Orchestrator.OrchestratorV2Error);
  const isThreadManagementError = Schema.is(ThreadManagement.ThreadManagementError);
  
 +type FilterableMessage = {
 +  readonly text: string;
++  readonly originalText?: string | undefined;
 +  readonly messageId?: MessageId | undefined;
 +  readonly skipPromptFilter?: boolean | undefined;
 +  readonly createdBy: OrchestrationV2Actor;
@@ -1419,7 +1512,10 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
 +      .apply({ direction: "input", optionId, text, context: filterContext(projection) })
 +      .pipe(Effect.mapError(filterFailure));
 +    yield* checkTransformedText(message, filtered.text, managesProviders);
-+    return { text: filtered.text };
++    return {
++      text: filtered.text,
++      ...(filtered.text === text ? {} : { originalText: message.originalText || message.text }),
++    };
 +  },
 +);
 +
@@ -1500,6 +1596,9 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
 +    initialMessage: {
 +      ...initialMessage,
 +      text: effectiveText,
++      ...(filtered === undefined || filtered.text === text
++        ? {}
++        : { originalText: initialMessage.originalText || initialMessage.text }),
 +      ...(filtered === undefined ? {} : { skipPromptFilter: true }),
 +    },
 +  };
@@ -1508,7 +1607,7 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
  const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")(function* (
    claimedPaths: ReadonlyArray<string>,
    accepted: ReadonlyArray<ChatAttachment>,
-@@ -131,13 +347,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
+@@ -131,13 +354,20 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
    incoming: OrchestrationV2Command,
    sender: { readonly managesProviders: boolean },
  ) {
@@ -1524,13 +1623,13 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
 +  if (baseCommand.type === "message.dispatch" && baseCommand.guestMessageId === undefined) {
 +    const prepared = yield* prepareThreadMessage(baseCommand, sender.managesProviders);
 +    if (prepared.filterUpdate !== undefined) return prepared.filterUpdate;
-+    effectiveCommand = { ...baseCommand, text: prepared.text };
++    effectiveCommand = { ...baseCommand, ...prepared };
 +  }
 +  const command = effectiveCommand;
    if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
      const config = yield* ServerConfig.ServerConfig;
      const incomingByQuestionId = command.attachmentsByQuestionId;
-@@ -264,20 +487,45 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
+@@ -264,20 +494,45 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
    input: ThreadManagement.ThreadManagementSendInput,
  ) {
    const threads = yield* ThreadManagement.ThreadManagementService;
@@ -1550,7 +1649,7 @@ index 5d9ec263b0b0df50bcd5c859b6bd6f6886ef7a07..5d93ef165ca5846daae07864c85bea37
 +  }
 +  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
 +  return yield* threads
-+    .sendToThread({ ...input, text: prepared.text, attachments: claimed.attachments })
++    .sendToThread({ ...input, ...prepared, attachments: claimed.attachments })
 +    .pipe(
 +      Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
 +      Effect.tapError((error) =>
@@ -2105,105 +2204,129 @@ index d06186beb198813683cf12e9a276d32c2aa39ecf..26ec9540df7e2b18ab8f886c8c1626be
        Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
        Layer.provide(AuthHttp.layerAuthenticatedAuth),
 diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
-index d9e9c72f2d1d1b84f89e3e7687decb339828ad76..96c05fdd916ffc02467e90ce766d806bfccc7a95 100644
+index b5faaaa16f97c38469686d7d8c958ef52e3915f8..1860201e28929a8a6745176bbe95e890e3ff61fe 100644
 --- a/apps/server/src/ws.ts
 +++ b/apps/server/src/ws.ts
-@@ -2217,41 +2217,58 @@ export const layerWsRpc = (
-                     })
-                     .pipe(
+@@ -1450,2 +1450,8 @@ export const layerWsRpc = (
+       const currentSessionId = currentSession.sessionId;
++      const launchThreadWithSession = (
++        input: Parameters<typeof ThreadMessageIntake.launchThread>[0],
++      ) =>
++        ThreadMessageIntake.launchThread(input, {
++          managesProviders: currentSession.scopes.includes(AuthProvidersManageScope),
++        });
+       const sql = yield* SqlClient.SqlClient;
+@@ -2219,3 +2225,3 @@ export const layerWsRpc = (
                        Effect.andThen(
 -                        ThreadMessageIntake.launchThread({
--                          commandId: input.commandId,
--                          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
--                          ...(input.reuseExistingThread === undefined
--                            ? {}
--                            : { reuseExistingThread: input.reuseExistingThread }),
--                          projectId: input.projectId,
--                          title: input.title,
--                          ...(input.generateTitle === undefined
--                            ? {}
--                            : { generateTitle: input.generateTitle }),
--                          modelSelection: input.modelSelection,
--                          runtimeMode: input.runtimeMode,
--                          interactionMode: input.interactionMode,
--                          workspaceStrategy: input.workspaceStrategy,
--                          ...(input.disableT3SystemPrompt === true
--                            ? { disableT3SystemPrompt: true }
--                            : {}),
--                          ...(input.initialMessage === undefined
--                            ? {}
--                            : {
--                                initialMessage: {
--                                  ...(input.initialMessage.messageId === undefined
--                                    ? {}
--                                    : { messageId: input.initialMessage.messageId }),
--                                  text: input.initialMessage.text,
--                                  attachments: input.initialMessage.attachments,
--                                  ...(input.initialMessage.context === undefined
--                                    ? {}
--                                    : { context: input.initialMessage.context }),
--                                },
--                              }),
--                          createdBy: "user",
--                          creationSource: input.creationSource ?? "web",
--                        }),
-+                        ThreadMessageIntake.launchThread(
-+                          {
-+                            commandId: input.commandId,
-+                            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-+                            ...(input.reuseExistingThread === undefined
-+                              ? {}
-+                              : { reuseExistingThread: input.reuseExistingThread }),
-+                            projectId: input.projectId,
-+                            title: input.title,
-+                            ...(input.generateTitle === undefined
-+                              ? {}
-+                              : { generateTitle: input.generateTitle }),
-+                            modelSelection: input.modelSelection,
-+                            runtimeMode: input.runtimeMode,
-+                            interactionMode: input.interactionMode,
-+                            workspaceStrategy: input.workspaceStrategy,
-+                            ...(input.promptFilterOptionId === undefined
-+                              ? {}
-+                              : { promptFilterOptionId: input.promptFilterOptionId }),
-+                            ...(input.outputFilterOptionId === undefined
-+                              ? {}
-+                              : { outputFilterOptionId: input.outputFilterOptionId }),
-+                            ...(input.disableT3SystemPrompt === true
-+                              ? { disableT3SystemPrompt: true }
-+                              : {}),
-+                            ...(input.initialMessage === undefined
-+                              ? {}
-+                              : {
-+                                  initialMessage: {
-+                                    ...(input.initialMessage.messageId === undefined
-+                                      ? {}
-+                                      : { messageId: input.initialMessage.messageId }),
-+                                    text: input.initialMessage.text,
-+                                    ...(input.initialMessage.skipPromptFilter === undefined
-+                                      ? {}
-+                                      : {
-+                                          skipPromptFilter: input.initialMessage.skipPromptFilter,
-+                                        }),
-+                                    attachments: input.initialMessage.attachments,
-+                                    ...(input.initialMessage.context === undefined
-+                                      ? {}
-+                                      : { context: input.initialMessage.context }),
-+                                  },
-+                                }),
-+                            createdBy: "user",
-+                            creationSource: input.creationSource ?? "web",
-+                          },
-+                          {
-+                            managesProviders:
-+                              currentSession.scopes.includes(AuthProvidersManageScope),
-+                          },
-+                        ),
-                       ),
-                       Effect.provide(intakeContext),
-                     ),
++                        launchThreadWithSession({
+                           commandId: input.commandId,
+@@ -2232,2 +2238,8 @@ export const layerWsRpc = (
+                           runtimeMode: input.runtimeMode,
++                          ...(input.promptFilterOptionId === undefined
++                            ? {}
++                            : { promptFilterOptionId: input.promptFilterOptionId }),
++                          ...(input.outputFilterOptionId === undefined
++                            ? {}
++                            : { outputFilterOptionId: input.outputFilterOptionId }),
+                           interactionMode: input.interactionMode,
+@@ -2242,2 +2254,8 @@ export const layerWsRpc = (
+                                   text: input.initialMessage.text,
++                                  ...(input.initialMessage.originalText === undefined
++                                    ? {}
++                                    : { originalText: input.initialMessage.originalText }),
++                                  ...(input.initialMessage.skipPromptFilter === undefined
++                                    ? {}
++                                    : { skipPromptFilter: input.initialMessage.skipPromptFilter }),
+                                   attachments: input.initialMessage.attachments,
+diff --git a/apps/web/src/components/ChatView.browser.test.tsx b/apps/web/src/components/ChatView.browser.test.tsx
+index 60c3c24ce5c2dcf92af5aa66a28c5c4c8ce2a863..8b599ba7ea2c4b566a2ad56c949e791c6ed86022 100644
+--- a/apps/web/src/components/ChatView.browser.test.tsx
++++ b/apps/web/src/components/ChatView.browser.test.tsx
+@@ -409,6 +409,81 @@ it("a new draft does not load its reserved thread before the server lists it", a
+   expect(threadRequests).toEqual([]);
+ });
+ 
++it.each(["automatic", "manual", "manual then edited"] as const)(
++  "sends the composer original and filtered prompt (%s)",
++  async (mode) => {
++    using _environment = installFakeEnvironment([]);
++    __setClientSettingsForTests({
++      ...DEFAULT_CLIENT_SETTINGS,
++      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
++      sendShortcut: "enter",
++    });
++    const envFetch = globalThis.fetch;
++    const requested: string[] = [];
++    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
++      const url = new URL(
++        input instanceof Request ? input.url : String(input),
++        window.location.href,
++      );
++      if (url.pathname === "/api/prompt-filter/manifest") {
++        return Response.json({
++          available: true,
++          options: [{ id: "rewrite", label: "Rewrite" }],
++        });
++      }
++      if (url.pathname === "/api/prompt-filter/apply") {
++        const request = input instanceof Request ? input : new Request(url, init);
++        const { text } = await request.json();
++        requested.push(text);
++        return Response.json({ text: "Filtered " + text, changed: true });
++      }
++      return envFetch(input, init);
++    });
++    const testId = mode.replaceAll(" ", "-");
++    const draftId = DraftId.make("draft-original-text-" + testId);
++    const drafts = useComposerDraftStore.getState();
++    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
++      threadId: ThreadId.make("thread-original-text-" + testId),
++    });
++    drafts.setDraftThreadContext(draftId, { promptFilterOptionId: "rewrite" });
++    drafts.setPrompt(draftId, "raw prompt");
++    using launch = holdRpc(
++      ORCHESTRATION_V2_WS_METHODS.launchThread,
++      Effect.fail(new LaunchRefused()),
++    );
++    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
++    await router.load();
++    await using _app = await render(<AppRoot router={router} />, { router: false });
++    const editor = page.getByTestId("composer-editor");
++    const filterButton = page.getByRole("button", { name: "In: Rewrite" });
++    await expect.element(filterButton).toBeVisible();
++    await expect.element(editor).toHaveTextContent("raw prompt");
++    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
++    if (mode !== "automatic") {
++      await filterButton.click();
++      await page.getByRole("menuitem", { name: "Rewrite draft now" }).click();
++      await expect.element(editor).toHaveTextContent("Filtered raw prompt");
++    }
++    if (mode === "manual then edited") {
++      await editor.click();
++      await userEvent.keyboard("{End}");
++      await insertText(" edited");
++    }
++    const originalText =
++      mode === "manual then edited" ? "Filtered raw prompt edited" : "raw prompt";
++    await editor.click();
++    await userEvent.keyboard("{Enter}");
++    await vi.waitFor(() => expect(launch.calls).toHaveLength(1), { timeout: 3000 });
++    expect(launch.calls[0]).toMatchObject({
++      initialMessage: { originalText, text: "Filtered " + originalText, skipPromptFilter: true },
++    });
++    expect(requested).toEqual(
++      mode === "manual then edited" ? ["raw prompt", originalText] : ["raw prompt"],
++    );
++    launch.release();
++  },
++);
++
+ it("a failed image-only first send of a new thread keeps the new draft", async () => {
+   using _environment = installFakeEnvironment([]);
+   __setClientSettingsForTests({
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea318356d2 100644
+index 229ac99e3a756abd7beca111d54a984ccc26f183..53d7ebd6781e44140332f722826937ad91955374 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -15,6 +15,7 @@ import {
@@ -2222,7 +2345,7 @@ index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea
  import { useComposerResume } from "./chat/useComposerResume";
  import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
  import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
-@@ -3080,7 +3082,48 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3078,7 +3080,48 @@ export default function ChatView(props: ChatViewProps) {
      scrollToEnd,
      setThreadError,
    });
@@ -2271,7 +2394,7 @@ index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea
      environmentId,
      routeThreadKey,
      currentRouteThreadKeyRef,
-@@ -3798,6 +3841,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3796,6 +3839,7 @@ export default function ChatView(props: ChatViewProps) {
                              ) : null}
                              {!composerMounted ? null : (
                                <ChatComposer
@@ -2279,7 +2402,7 @@ index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea
                                  canOperateThread={canOperateThread}
                                  reportedModelSelection={reportedModelSelection}
                                  multipleModelSelections={multipleModelSelections}
-@@ -3834,6 +3878,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3832,6 +3876,7 @@ export default function ChatView(props: ChatViewProps) {
                                    (setupQueueSendThreadKey !== null &&
                                      setupQueueSendThreadKey === activeThreadKey) ||
                                    queuedRunEdit.isSaving ||
@@ -2288,7 +2411,7 @@ index f0da4279d7a5802e329138149d7e97510cbf41d0..d285733a08154e366a12f8fa605341ea
                                  }
                                  canResume={canResume}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fef00117af 100644
+index 85a7f6173bf9642eb037a2c769aa435935cf1f26..814ea74f06ebe1878f23e5d91dfc6514e0ff3350 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
@@ -2316,7 +2439,7 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fe
      composerDraftTarget,
      environmentId,
      canOperateThread,
-@@ -2009,6 +2013,42 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -2009,6 +2013,60 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
      },
    });
    const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
@@ -2326,6 +2449,19 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fe
 +    !voiceInputActive &&
 +    !activePendingProgress &&
 +    canFilterPrompt(prompt);
++
++  const { lastPreviewFilteredTextRef } = promptFilter;
++  useLayoutEffect(() => {
++    return useComposerDraftStore.subscribe((state) => {
++      const preview = lastPreviewFilteredTextRef.current;
++      if (
++        preview?.draftKey === composerDraftTargetKey &&
++        state.getComposerDraft(composerDraftTarget)?.prompt !== preview.text
++      ) {
++        lastPreviewFilteredTextRef.current = null;
++      }
++    });
++  }, [composerDraftTarget, composerDraftTargetKey, lastPreviewFilteredTextRef]);
 +
 +  const rewritePrompt = async () => {
 +    const draftText = promptRef.current;
@@ -2341,11 +2477,16 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fe
 +        promptRef.current !== draftText
 +      )
 +        return;
++      const preview = lastPreviewFilteredTextRef.current;
++      const originalText =
++        preview?.draftKey === composerDraftTargetKey && preview.text === draftText
++          ? preview.originalText
++          : draftText;
 +      if (applyPromptReplacement(0, draftText.length, text, { expectedText: draftText })) {
-+        promptFilter.lastPreviewFilteredTextRef.current = {
++        lastPreviewFilteredTextRef.current = {
 +          draftKey: composerDraftTargetKey,
-+          optionId: promptFilter.selectedInputOptionId,
-+          text: text.trim(),
++          originalText,
++          text: promptRef.current,
 +        };
 +      }
 +    } catch (error) {
@@ -2359,7 +2500,7 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..500e4641eda4e9cfd1b12074434cb5fe
    // A compact footer gives the dictation capsule the whole row beside the send button.
    const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
    const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
-@@ -4107,6 +4147,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4107,6 +4165,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      keepFullHistory={props.keepFullHistory}
                      onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                    >
@@ -2519,72 +2660,233 @@ index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190
 +    </MenuGroup>
 +  );
 +}
+diff --git a/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx b/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
+index d15a26ca43db033dfd9b2b95bd6bb063d3389411..aec9947f8a667261759ce8f350e1dfff4a4e2817 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
+@@ -229,6 +229,30 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
+ const TASK_ID = ScheduledTaskId.make("task-1");
+ const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
+ 
++it("toggles filtered user and assistant messages independently", async () => {
++  await using screen = await renderTimeline([
++    message("Filtered prompt", { originalText: "Raw prompt" }, "filtered-user"),
++    message(
++      "Filtered reply",
++      { role: "assistant", originalText: "Raw reply" },
++      "filtered-assistant",
++    ),
++  ]);
++  expect(screen.text()).toContain("Filtered prompt");
++  expect(screen.text()).toContain("Filtered reply");
++  const [userToggle, assistantToggle] = screen.buttons("Show original");
++  await click(userToggle!);
++  expect(screen.text()).toContain("Raw prompt");
++  expect(screen.text()).toContain("Filtered reply");
++  await click(assistantToggle!);
++  expect(screen.text()).toContain("Raw reply");
++  const [showFilteredUser, showFilteredAssistant] = screen.buttons("Show filtered");
++  await click(showFilteredUser!);
++  await click(showFilteredAssistant!);
++  expect(screen.text()).toContain("Filtered prompt");
++  expect(screen.text()).toContain("Filtered reply");
++});
++
+ describe("MessagesTimeline work rows", () => {
+   it("keeps a tall HTML preview in place when its last accordion opens at the bottom", async () => {
+     const props = baseProps();
+diff --git a/apps/web/src/components/chat/MessagesTimeline.logic.ts b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+index 2d920ad81627712f1e6386d887afd6e539bd5520..d49e9d7ae9bc76f64a25cdc0a7869395974b38be 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.logic.ts
++++ b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+@@ -1328,6 +1328,8 @@ function attachTrailingToolGroupsToAssistant(
+       row.kind !== "message" ||
+       row.message.role !== "assistant" ||
+       !row.showAssistantMeta ||
++      // Keep the toggle and copy actions with the message whose display they control.
++      (row.message.originalText && row.message.originalText !== row.message.text) ||
+       runId === null
+     ) {
+       continue;
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index 72fcf79013e87d58682de982521c9e2e43e5fb43..dc6c069393d450490eb6af6f649a93919207e0f3 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -9,7 +9,7 @@ import ChatMarkdown from "../ChatMarkdown";
+ import { GitForkIcon, ReplyIcon } from "lucide-react";
+ import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+ import { responseContextRecord } from "~/lib/composerContextRecords";
+-import { Button } from "../ui/button";
++import { Button, InlineButton } from "../ui/button";
+ import { ProposedPlanCard } from "./ProposedPlanCard";
+ import { HtmlRenderFrame } from "./HtmlRenderFrame";
+ import { McpAppFrame } from "./McpAppFrame";
+@@ -52,7 +52,11 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+     row.message.streaming ? ctx.threadRef : null,
+     row.projectedItem?.item.id,
+   );
+-  const text = liveText ?? row.message.text;
++  const [showOriginal, setShowOriginal] = useState(false);
++  const originalText = row.message.originalText;
++  const canShowOriginal =
++    !row.message.streaming && originalText && originalText !== row.message.text;
++  const text = showOriginal && canShowOriginal ? originalText : (liveText ?? row.message.text);
+   const messageText =
+     text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
+ 
+@@ -101,13 +105,21 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+             <AssistantStatusBadge status="interrupted" />
+           </div>
+         ) : null}
+-        {row.showAssistantMeta ? (
++        {row.showAssistantMeta || canShowOriginal ? (
+           <AssistantMessageMeta
+             className="mt-1.5"
+             projectedItem={row.projectedItem}
+             message={row.message}
+-            showCopyButton={row.showAssistantCopyButton}
++            showCopyButton={row.showAssistantCopyButton || Boolean(canShowOriginal)}
+             copyStreaming={row.assistantCopyStreaming}
++            {...(canShowOriginal
++              ? {
++                  alwaysVisible: true,
++                  displayedText: text,
++                  showOriginal,
++                  onToggleOriginal: () => setShowOriginal((current) => !current),
++                }
++              : {})}
+           />
+         ) : null}
+       </div>
+@@ -226,6 +238,9 @@ function AssistantMessageMeta({
+   showCopyButton,
+   copyStreaming,
+   alwaysVisible = false,
++  displayedText,
++  showOriginal,
++  onToggleOriginal,
+ }: {
+   className?: string;
+   projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
+@@ -233,9 +248,13 @@ function AssistantMessageMeta({
+   showCopyButton: boolean;
+   copyStreaming: boolean;
+   alwaysVisible?: boolean;
++  displayedText?: string;
++  showOriginal?: boolean;
++  onToggleOriginal?: () => void;
+ }) {
+   const ctx = use(TimelineRowCtx);
+   const m = useMessages();
++  const gt = useGT();
+ 
+   return (
+     <div
+@@ -251,10 +270,15 @@ function AssistantMessageMeta({
+         <AssistantStatusBadge status={projectedItem.item.status} />
+       ) : null}
+       <AssistantCopyButton
+-        message={message}
++        message={displayedText === undefined ? message : { ...message, text: displayedText }}
+         showCopyButton={showCopyButton}
+         streaming={copyStreaming}
+       />
++      {onToggleOriginal && (
++        <InlineButton tone="muted" onClick={onToggleOriginal}>
++          {showOriginal ? gt("Show filtered") : gt("Show original")}
++        </InlineButton>
++      )}
+       {projectedItem?.item.type === "assistant_message" ? (
+         <AssistantForkButton projectedItem={projectedItem} />
+       ) : null}
+diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+index cd99aad44d0807f90f60340ae70eccedd8d9cbf3..1a761a8eb92c21138ed8814e93d4bfacc86b9e98 100644
+--- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
++++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+@@ -507,7 +507,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+   const canOpenSender =
+     senderRef !== null &&
+     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
+-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
++  const [showOriginal, setShowOriginal] = useState(false);
++  const originalText =
++    row.message.originalText !== row.message.text ? row.message.originalText : undefined;
++  const displayedText = showOriginal && originalText ? originalText : userMessage.text;
++  const resolvedContext = resolveUserMessageContext({ ...row.message, text: displayedText });
+   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
+   const revertTurnCount = row.revertTurnCount;
+   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
+@@ -842,7 +846,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+ 
+   // Touch shows actions all the time, and narrow lanes have no room beside the
+   // bubble, so both keep the actions on their own line.
+-  const floatActions = row.groupedWithNext === true && !coarsePointer;
++  const floatActions = !originalText && row.groupedWithNext === true && !coarsePointer;
+   const messageActions = (
+     <div
+       className={cn(
+@@ -872,6 +876,16 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+           {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}
+         </TooltipPopup>
+       </Tooltip>
++      {originalText && (
++        <>
++          <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
++            {showOriginal ? gt("Original") : gt("Filtered")}
++          </span>
++          <InlineButton tone="muted" onClick={() => setShowOriginal((current) => !current)}>
++            {showOriginal ? gt("Show filtered") : gt("Show original")}
++          </InlineButton>
++        </>
++      )}
+       <div className={cn("flex items-center gap-0.5", floatActions && "flex-wrap justify-end")}>
+         {typeof revertTurnCount === "number" && (
+           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+@@ -1125,7 +1139,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message"
+           className={cn(
+             "flex w-full max-w-[80%] justify-end pe-1",
+             floatActions && "@min-[37rem]:hidden",
+-            ACTIONS_REVEAL_CLASS_NAME,
++            !originalText && ACTIONS_REVEAL_CLASS_NAME,
+           )}
+         >
+           {messageActions}
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
-index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd47b8d138 100644
+index bc38e5001dde1782e00c207d39b1d334b84deac4..64defe2ce4a741eb22e8c6631284a777694324bf 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
-@@ -23,6 +23,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
- import {
-   AuthOrchestrationOperateScope,
+@@ -25,2 +25,3 @@ import {
    DEFAULT_MODEL,
 +  matchPromptFilterDirective,
    type EnvironmentId,
-   type ModelSelection,
-   type PreviewAnnotationPayload,
-@@ -109,6 +110,7 @@ import {
-   referencedThreadContexts,
- } from "./composerSend.logic";
+@@ -111,2 +112,3 @@ import {
  import { useMultipleModelSend } from "./useMultipleModelSend";
 +import { canFilterPrompt, promptFilterErrorDetail, type PromptFilter } from "./usePromptFilter";
  import type { SideChatMessage } from "./useSideChat";
- import { type ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
- import {
-@@ -199,6 +201,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
- type TimelineFollow = ReturnType<typeof useTimelineFollow>;
- 
+@@ -201,2 +203,3 @@ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
  interface ComposerSendInput {
 +  readonly promptFilter: PromptFilter;
    readonly environmentId: EnvironmentId;
-   readonly routeThreadKey: string;
-   readonly currentRouteThreadKeyRef: { readonly current: string | null };
-@@ -302,6 +305,7 @@ interface ComposerSendInput {
-  */
- export function useComposerSend(input: ComposerSendInput) {
+@@ -304,2 +307,3 @@ export function useComposerSend(input: ComposerSendInput) {
    const {
 +    promptFilter,
      environmentId,
-     routeThreadKey,
-     currentRouteThreadKeyRef,
-@@ -398,6 +402,8 @@ export function useComposerSend(input: ComposerSendInput) {
-     promptRef,
-     runtimeMode,
-     disableT3SystemPrompt: draftThread?.disableT3SystemPrompt === true,
+@@ -401,2 +405,4 @@ export function useComposerSend(input: ComposerSendInput) {
+     worktreeRepositories,
 +    promptFilterOptionId: draftThread?.promptFilterOptionId ?? null,
 +    outputFilterOptionId: draftThread?.outputFilterOptionId ?? null,
-     startFromOrigin,
-     worktreeRepositories,
      resetLocalDispatch,
-@@ -429,6 +435,7 @@ export function useComposerSend(input: ComposerSendInput) {
-     },
-   ) => {
+@@ -430,2 +436,3 @@ export function useComposerSend(input: ComposerSendInput) {
      e?.preventDefault();
 +    if (promptFilter.isFilterInFlight()) return;
      // What the user pressed send on; uploads below can take a while, and a redirect must not
-     // decline approvals for a draft that changed meanwhile.
-     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
-@@ -1005,8 +1012,8 @@ export function useComposerSend(input: ComposerSendInput) {
-       reviewComments: composerReviewCommentsSnapshot,
-       threadContexts: composerThreadContextsSnapshot,
+@@ -1006,4 +1013,4 @@ export function useComposerSend(input: ComposerSendInput) {
        environmentContexts: composerEnvironmentContextsSnapshot,
 -      messageText: messageTextForSend,
      } = sendSnapshot;
 +    let messageTextForSend = sendSnapshot.messageText;
      const {
-       missingWorktreeBaseBranch,
-       baseBranchForWorktree,
-@@ -1056,6 +1063,50 @@ export function useComposerSend(input: ComposerSendInput) {
-     const outgoingMessageContext = buildOutgoingMessageContext(
-       composerAttachmentsSnapshot.map((attachment) => attachment.id),
+@@ -1057,2 +1064,49 @@ export function useComposerSend(input: ComposerSendInput) {
      );
 +    const draftBeforePreparation = useComposerDraftStore
 +      .getState()
@@ -2597,13 +2899,15 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 +    };
 +    if (sendInFlightRef.current || promptFilter.isFilterInFlight()) return;
 +    const lastPreview = promptFilter.lastPreviewFilteredTextRef.current;
-+    const sameDraft = lastPreview?.draftKey === composerTargetKey(composerDraftTarget);
-+    if (sameDraft) promptFilter.lastPreviewFilteredTextRef.current = null;
-+    let skipPromptFilter =
-+      sameDraft &&
-+      lastPreview.optionId === promptFilter.selectedInputOptionId &&
-+      (lastPreview.text === messageTextForSend.trim() ||
-+        (!directAnnotation && lastPreview.text === promptAtSend.trim()));
++    const usedPreview =
++      lastPreview?.draftKey === composerTargetKey(composerDraftTarget) &&
++      lastPreview.text === promptAtSend &&
++      (!directAnnotation || lastPreview.text.trim() === messageTextForSend.trim());
++    let skipPromptFilter = usedPreview;
++    let originalText =
++      usedPreview && lastPreview.originalText !== lastPreview.text
++        ? lastPreview.originalText
++        : undefined;
 +    if (
 +      promptFilter.selectedInputOptionId !== null &&
 +      canFilterPrompt(promptAtSend) &&
@@ -2617,6 +2921,7 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 +          targetModel: ctxSelectedModel,
 +        });
 +        if (draftChangedDuringPreparation()) return;
++        if (filtered.text !== messageTextForSend) originalText = messageTextForSend;
 +        messageTextForSend = filtered.text;
 +        skipPromptFilter = true;
 +      } catch (error) {
@@ -2631,11 +2936,7 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 +      }
 +    }
      const messageIdForSend = newMessageId();
-     const messageCreatedAt = new Date().toISOString();
-     const outgoingMessageText = formatOutgoingPrompt({
-@@ -1065,6 +1116,11 @@ export function useComposerSend(input: ComposerSendInput) {
-       effort: ctxSelectedPromptEffort,
-       text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+@@ -1066,2 +1120,7 @@ export function useComposerSend(input: ComposerSendInput) {
      });
 +    const filterDirective = skipPromptFilter
 +      ? undefined
@@ -2643,11 +2944,7 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 +    const standaloneFilterDirective =
 +      filterDirective !== undefined && !filterDirective.remainder.trim();
      if (
-       isCurrentRouteThread() &&
-       composerRef.current?.validateProviderInput(outgoingMessageText) === false
-@@ -1093,15 +1149,6 @@ export function useComposerSend(input: ComposerSendInput) {
-       multipleTargets.push(resolved);
-     }
+@@ -1094,11 +1153,2 @@ export function useComposerSend(input: ComposerSendInput) {
  
 -    const draftBeforePreparation = useComposerDraftStore
 -      .getState()
@@ -2659,28 +2956,21 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 -      return composerDraftContentChanged(draftBeforePreparation, draft);
 -    };
      sendInFlightRef.current = true;
-     const sendGeneration = ++composerSendGenerationRef.current;
-     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
-@@ -1362,6 +1409,7 @@ export function useComposerSend(input: ComposerSendInput) {
-         branch: activeThreadBranch!,
-         selections: multipleModelSelections,
+@@ -1363,2 +1413,4 @@ export function useComposerSend(input: ComposerSendInput) {
          targets: multipleTargets,
 +        skipPromptFilter,
++        originalText,
          sendSnapshot,
-         createdAt: messageCreatedAt,
-         attachmentsPromise: turnAttachmentsPromise,
-@@ -1374,7 +1422,7 @@ export function useComposerSend(input: ComposerSendInput) {
-       return;
-     }
+@@ -1375,3 +1427,3 @@ export function useComposerSend(input: ComposerSendInput) {
      const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
 -    if (!shouldQueueBehindActiveRun) {
 +    if (!standaloneFilterDirective && !shouldQueueBehindActiveRun) {
        anchorNewTurn(
-         scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
-         messageIdForSend,
-@@ -1398,12 +1446,14 @@ export function useComposerSend(input: ComposerSendInput) {
-     };
-     // After leaving the thread during an upload, its previews were already released and the
+@@ -1385,2 +1437,3 @@ export function useComposerSend(input: ComposerSendInput) {
+       text: outgoingMessageText,
++      ...(originalText === undefined ? {} : { originalText }),
+       ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
+@@ -1399,8 +1452,10 @@ export function useComposerSend(input: ComposerSendInput) {
      // message is never shown, so tracking them would keep them alive past the thread.
 -    if (currentRouteThreadKeyRef.current === routeThreadKey) {
 -      optimisticBlobPreviews.track(optimisticMessage);
@@ -2696,41 +2986,26 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
      }
 -    setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
      setThreadError(threadIdForSend, null);
-     if (expiredTerminalContextCount > 0) {
-       const toastCopy = buildExpiredTerminalContextToastCopy(
-@@ -1473,7 +1523,7 @@ export function useComposerSend(input: ComposerSendInput) {
-       failure = turnAttachmentsResult;
-     }
+@@ -1474,3 +1529,3 @@ export function useComposerSend(input: ComposerSendInput) {
  
 -    if (failure === null && compactBeforeSend) {
 +    if (failure === null && compactBeforeSend && !standaloneFilterDirective) {
        const compactResult = await startThreadTurn({
-         environmentId,
-         input: {
-@@ -1507,6 +1557,12 @@ export function useComposerSend(input: ComposerSendInput) {
-                       projectId: activeProject.id,
+@@ -1507,2 +1562,8 @@ export function useComposerSend(input: ComposerSendInput) {
                        title,
-                       modelSelection: threadCreateModelSelection,
 +                      ...(draftThread?.promptFilterOptionId
 +                        ? { promptFilterOptionId: draftThread.promptFilterOptionId }
 +                        : {}),
 +                      ...(draftThread?.outputFilterOptionId
 +                        ? { outputFilterOptionId: draftThread.outputFilterOptionId }
 +                        : {}),
-                       ...(draftThread?.disableT3SystemPrompt === true
-                         ? { disableT3SystemPrompt: true }
-                         : {}),
-@@ -1550,6 +1606,7 @@ export function useComposerSend(input: ComposerSendInput) {
-           message: {
-             messageId: messageIdForSend,
+                       modelSelection: threadCreateModelSelection,
+@@ -1548,2 +1609,4 @@ export function useComposerSend(input: ComposerSendInput) {
              role: "user",
 +            ...(skipPromptFilter ? { skipPromptFilter: true } : {}),
++            ...(originalText === undefined ? {} : { originalText }),
              attachments: turnAttachmentsResult.value,
-             ...withMessageContext({
-               text: outgoingMessageText,
-@@ -1602,9 +1659,13 @@ export function useComposerSend(input: ComposerSendInput) {
-             checkoutPullRequestUrl,
-           );
+@@ -1600,5 +1663,9 @@ export function useComposerSend(input: ComposerSendInput) {
          }
 -        setKeepFullHistory(routeThreadKey, false);
 -        if (freshArm !== undefined) disarmFreshSession(routeThreadKey, freshArm);
@@ -2743,74 +3018,47 @@ index 1a2339479422b2a6ac31dce9fab28be23481960b..8a79d11b1e02c4bd94fb19b01204f6cd
 +          clearUsageLimitsFor(routeThreadKey);
 +        }
          if (turnUsesAttachmentUploads) {
-           releaseDraftAttachments(composerAttachmentsSnapshot);
-         }
-@@ -1760,6 +1821,7 @@ export function useComposerSend(input: ComposerSendInput) {
-   const onSendLatest = useStableCallback(onSend);
-   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
+@@ -1758,2 +1825,3 @@ export function useComposerSend(input: ComposerSendInput) {
      args[0]?.preventDefault();
 +    if (promptFilter.isFilterInFlight()) return;
      const refresh =
-       args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
-         ? null
 diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
-index ca0c1cbfd1bfeb7b1fe18ed09f1e179d563259e1..6e83ad18924a74fa18c1f7d0d995d9dcbb93e178 100644
+index cbfcac768656c35ba87031831e931335fc13bfd9..3e5a88ed48db701bd82b5524d702363e0d47c04a 100644
 --- a/apps/web/src/components/chat/useMultipleModelSend.ts
 +++ b/apps/web/src/components/chat/useMultipleModelSend.ts
-@@ -55,6 +55,8 @@ interface MultipleModelSendInput {
-   readonly promptRef: { current: string };
-   readonly runtimeMode: RuntimeMode;
-   readonly disableT3SystemPrompt: boolean;
+@@ -57,2 +57,4 @@ interface MultipleModelSendInput {
+   readonly startFromOrigin: boolean;
 +  readonly promptFilterOptionId: string | null;
 +  readonly outputFilterOptionId: string | null;
-   readonly startFromOrigin: boolean;
    readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
-   readonly resetLocalDispatch: ReturnType<typeof useLocalDispatchState>["resetLocalDispatch"];
-@@ -77,6 +79,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
-     promptRef,
-     runtimeMode,
-     disableT3SystemPrompt,
+@@ -78,2 +80,4 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+     startFromOrigin,
 +    promptFilterOptionId,
 +    outputFilterOptionId,
-     startFromOrigin,
      worktreeRepositories,
-     resetLocalDispatch,
-@@ -97,6 +101,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
-     branch,
-     selections,
+@@ -97,2 +101,4 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      targets,
 +    skipPromptFilter,
++    originalText,
      sendSnapshot,
-     createdAt,
-     attachmentsPromise,
-@@ -111,6 +116,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
-     readonly branch: string;
-     readonly selections: ReadonlyArray<ModelSelection>;
+@@ -111,2 +117,4 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      readonly targets: ReadonlyArray<MultipleModelTarget>;
 +    readonly skipPromptFilter: boolean;
++    readonly originalText: string | undefined;
      readonly sendSnapshot: ComposerSendSnapshot;
-     readonly createdAt: string;
-     readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
-@@ -181,6 +187,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
-                   message: {
-                     messageId: newMessageId(),
+@@ -181,2 +189,4 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                      role: "user",
 +                    ...(skipPromptFilter ? { skipPromptFilter: true } : {}),
++                    ...(originalText === undefined ? {} : { originalText }),
                      attachments,
-                     ...withMessageContext({
-                       text: target.text,
-@@ -197,6 +204,8 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -195,2 +205,4 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                        title,
-                       modelSelection: target.selection,
-                       ...(disableT3SystemPrompt ? { disableT3SystemPrompt: true } : {}),
 +                      ...(promptFilterOptionId ? { promptFilterOptionId } : {}),
 +                      ...(outputFilterOptionId ? { outputFilterOptionId } : {}),
-                       runtimeMode,
-                       interactionMode: DEFAULT_INTERACTION_MODE,
-                       branch,
+                       modelSelection: target.selection,
 diff --git a/apps/web/src/components/chat/usePromptFilter.ts b/apps/web/src/components/chat/usePromptFilter.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ff539e99ab336ce4556e26cf7310b2cd16fa9f02
+index 0000000000000000000000000000000000000000..5b3eae1d1651fe842ef8e7c43645109659091d43
 --- /dev/null
 +++ b/apps/web/src/components/chat/usePromptFilter.ts
 @@ -0,0 +1,125 @@
@@ -2893,7 +3141,7 @@ index 0000000000000000000000000000000000000000..ff539e99ab336ce4556e26cf7310b2cd
 +    outputOptions.find(({ id }) => id === selection.outputOptionId) ?? null;
 +  const lastPreviewFilteredTextRef = useRef<{
 +    draftKey: string;
-+    optionId: string | null;
++    originalText: string;
 +    text: string;
 +  } | null>(null);
 +  const filteringInFlight = useRef(false);
@@ -2940,12 +3188,10 @@ index 0000000000000000000000000000000000000000..ff539e99ab336ce4556e26cf7310b2cd
 +
 +export type PromptFilter = ReturnType<typeof usePromptFilter>;
 diff --git a/apps/web/src/composerDraftStore.test.ts b/apps/web/src/composerDraftStore.test.ts
-index 84cf9b14d1f084b945d00c4e1051380c6c39bda4..9b1842e2b6e829317593101fe5507991f19ce72d 100644
+index c6942b7e01c889475d7867c93cfb17bac08c74fb..259ceb9e373a09e631b98335bba32e52916000f9 100644
 --- a/apps/web/src/composerDraftStore.test.ts
 +++ b/apps/web/src/composerDraftStore.test.ts
-@@ -2874,6 +2874,33 @@ describe("composerDraftStore checkout pull request", () => {
-     expect(store().getDraftSession(draftId)?.disableT3SystemPrompt).toBeUndefined();
-   });
+@@ -2854,2 +2854,29 @@ describe("composerDraftStore checkout pull request", () => {
  
 +  it("saves both prompt filters per draft and restores independent Off selections", () => {
 +    draftOnMain();
@@ -2975,73 +3221,45 @@ index 84cf9b14d1f084b945d00c4e1051380c6c39bda4..9b1842e2b6e829317593101fe5507991
 +  });
 +
    // GitActionsControl's live branch sync writes the git status branch onto the draft. The status
-   // refresh after a checkout is forked server-side, so the prepare response lands first and the
-   // sync replays the stale pre-checkout branch before the fresh status corrects it.
 diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
-index 8bb1b31bbd31167e0cc63d13116736f09ba7f801..999b78d13d6ee47909563afbb8780a42b63fca00 100644
+index 07eca76db05f3bacf8b747c9e6cab2a55dd7ee39..33502273e79f74e24854ada3b74cb96149bfd8cf 100644
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
-@@ -30,6 +30,7 @@ import {
-   type ScopedThreadRef,
-   ThreadId,
+@@ -32,2 +32,3 @@ import {
    SnapShotSource,
 +  TrimmedNonEmptyString,
  } from "@t3tools/contracts";
- import {
-   parseScopedProjectKey,
-@@ -417,6 +418,8 @@ const PersistedDraftThreadState = Schema.Struct({
-   worktreePath: Schema.NullOr(Schema.String),
-   envMode: DraftThreadEnvModeSchema,
-   disableT3SystemPrompt: Schema.optionalKey(Schema.Boolean),
+@@ -406,2 +407,4 @@ type LegacyPersistedComposerDraftStoreState = PersistedComposerDraftStoreState &
+ const PersistedDraftThreadState = Schema.Struct({
 +  promptFilterOptionId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
 +  outputFilterOptionId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
-   startFromOrigin: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-   checkoutPullRequest: Schema.optionalKey(
-     Schema.Struct({ url: Schema.String, branch: Schema.String }),
-@@ -519,6 +522,8 @@ export interface DraftSessionState {
-   envMode: DraftThreadEnvMode;
-   startFromOrigin: boolean;
-   disableT3SystemPrompt?: boolean;
+   threadId: ThreadId,
+@@ -506,2 +509,4 @@ export function composerDraftHasUserContent(
+ export interface DraftSessionState {
 +  promptFilterOptionId?: string | null;
 +  outputFilterOptionId?: string | null;
-   /** Linked to the thread when the draft is sent on this branch. */
-   checkoutPullRequest?: DraftCheckoutPullRequest;
-   /**
-@@ -634,6 +639,8 @@ interface ComposerDraftStoreState {
-       checkoutPullRequest?: DraftCheckoutPullRequest | null;
-       worktreeRepositories?: ReadonlyArray<string> | null;
-       disableT3SystemPrompt?: boolean;
+   threadId: ThreadId;
+@@ -621,2 +626,4 @@ interface ComposerDraftStoreState {
+     options: {
 +      promptFilterOptionId?: string | null;
 +      outputFilterOptionId?: string | null;
-     },
-   ) => void;
-   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
-@@ -1791,6 +1798,12 @@ function createDraftThreadState(
-       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
-     startFromOrigin: nextStartFromOrigin,
-     ...(existingThread?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+       branch?: string | null;
+@@ -1785,2 +1792,8 @@ function createDraftThreadState(
+     branch: nextBranch,
 +    ...(existingThread?.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: existingThread.promptFilterOptionId }),
 +    ...(existingThread?.outputFilterOptionId === undefined
 +      ? {}
 +      : { outputFilterOptionId: existingThread.outputFilterOptionId }),
-     ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
-     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
-       ? { worktreeRepositories: existingThread.worktreeRepositories }
-@@ -1856,6 +1869,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
-     left.envMode === right.envMode &&
-     left.startFromOrigin === right.startFromOrigin &&
-     left.disableT3SystemPrompt === right.disableT3SystemPrompt &&
+     worktreePath: nextWorktreePath,
+@@ -1850,2 +1863,4 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
+     left.branch === right.branch &&
 +    left.promptFilterOptionId === right.promptFilterOptionId &&
 +    left.outputFilterOptionId === right.outputFilterOptionId &&
-     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
-     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
-     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
-@@ -2020,6 +2035,18 @@ function normalizePersistedDraftThreads(
+     left.worktreePath === right.worktreePath &&
+@@ -2015,2 +2030,14 @@ function normalizePersistedDraftThreads(
          worktreePath: normalizedWorktreePath,
-         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
-         startFromOrigin,
 +        ...(candidateDraftThread.promptFilterOptionId === null
 +          ? { promptFilterOptionId: null }
 +          : typeof candidateDraftThread.promptFilterOptionId === "string" &&
@@ -3054,25 +3272,17 @@ index 8bb1b31bbd31167e0cc63d13116736f09ba7f801..999b78d13d6ee47909563afbb8780a42
 +              candidateDraftThread.outputFilterOptionId.trim()
 +            ? { outputFilterOptionId: candidateDraftThread.outputFilterOptionId.trim() }
 +            : {}),
-         ...(candidateDraftThread.disableT3SystemPrompt === true
-           ? { disableT3SystemPrompt: true }
-           : {}),
-@@ -2813,6 +2840,12 @@ function toHydratedDraftThreadState(
-     envMode: persistedDraftThread.envMode,
-     startFromOrigin: persistedDraftThread.startFromOrigin,
-     ...(persistedDraftThread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
+@@ -2804,2 +2831,8 @@ function toHydratedDraftThreadState(
+     worktreePath: persistedDraftThread.worktreePath,
 +    ...(persistedDraftThread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: persistedDraftThread.promptFilterOptionId }),
 +    ...(persistedDraftThread.outputFilterOptionId === undefined
 +      ? {}
 +      : { outputFilterOptionId: persistedDraftThread.outputFilterOptionId }),
-     ...(persistedDraftThread.environmentSelection
-       ? { environmentSelection: persistedDraftThread.environmentSelection }
-       : {}),
-@@ -3098,6 +3131,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
-                   ? undefined
-                   : existing.worktreeRepositories
+     envMode: persistedDraftThread.envMode,
+@@ -3091,2 +3124,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                  : (options.worktreeRepositories ?? undefined);
 +            const promptFilterOptionId =
 +              options.promptFilterOptionId === undefined
@@ -3083,31 +3293,39 @@ index 8bb1b31bbd31167e0cc63d13116736f09ba7f801..999b78d13d6ee47909563afbb8780a42
 +                ? existing.outputFilterOptionId
 +                : options.outputFilterOptionId;
              const nextDraftThread: DraftThreadState = {
-               threadId: existing.threadId,
-               environmentId: nextProjectRef.environmentId,
-@@ -3121,6 +3162,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
-               envMode:
-                 options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
-               startFromOrigin: nextStartFromOrigin,
+@@ -3111,2 +3152,4 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               worktreePath: nextWorktreePath,
 +              ...(promptFilterOptionId === undefined ? {} : { promptFilterOptionId }),
 +              ...(outputFilterOptionId === undefined ? {} : { outputFilterOptionId }),
-               ...((options.disableT3SystemPrompt ?? existing.disableT3SystemPrompt) === true
-                 ? { disableT3SystemPrompt: true }
-                 : {}),
-@@ -3142,6 +3185,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
-               nextDraftThread.envMode === existing.envMode &&
-               nextDraftThread.startFromOrigin === existing.startFromOrigin &&
-               nextDraftThread.disableT3SystemPrompt === existing.disableT3SystemPrompt &&
+               envMode:
+@@ -3129,2 +3172,4 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               nextDraftThread.worktreePath === existing.worktreePath &&
 +              nextDraftThread.promptFilterOptionId === existing.promptFilterOptionId &&
 +              nextDraftThread.outputFilterOptionId === existing.outputFilterOptionId &&
-               checkoutPullRequestsEqual(
-                 nextDraftThread.checkoutPullRequest,
-                 existing.checkoutPullRequest,
+               nextDraftThread.envMode === existing.envMode &&
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index c9aebc46cd49df4563c4cd9b121b111404a6c56b..9f3c2c99b00023e53d8d5aae2db47852758c9743 100644
+index c9aebc46cd49df4563c4cd9b121b111404a6c56b..273cef1e282abed8f9c01d477052154d4a7d1305 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -12462,5 +12462,14 @@
+@@ -4347,6 +4347,8 @@
+   "3c7763243445b28d": "Server stoppen",
+   "991cc9fb37606c91": "(leere Antwort)",
+   "36e4b8d2db087296": "Ab dieser Antwort forken",
++  "de053a3466b634e3": "Gefilterten Text anzeigen",
++  "14dcb154bb508a28": "Original anzeigen",
+   "c92a0bab54261695": "Auf diese Antwort antworten",
+   "405a3e88ee6e62b3": "Die Änderungen dieser Runde in diesem Repository können nicht aufgelistet werden.",
+   "f6958f38dc87c712": "Ab dieser Antwort forken",
+@@ -4377,6 +4379,8 @@
+   "d4864819331ed9fc": "{label} herunterladen",
+   "f8dfafaf42c3a957": "Agent",
+   "0647cef26e3b1fa5": "Der Snapshot ist zu groß zum Kopieren.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Gefiltert",
+   "c036ab3d20c54b5b": "Du",
+   "6b2294cfd43aee15": "{name} (Gast)",
+   "d1d1fed744318218": "Umlenkung · wartet darauf, gelesen zu werden",
+@@ -12462,5 +12466,14 @@
    "27d76249d09eb69f": "Review-Leitfaden bereit",
    "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
    "b7df38b7d8792d78": "Leitfaden öffnen",
@@ -3124,10 +3342,28 @@ index c9aebc46cd49df4563c4cd9b121b111404a6c56b..9f3c2c99b00023e53d8d5aae2db47852
 +  "a52b0dae540c483c": "Ausgabefilter (Agent → Du)"
  }
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 0808df7eab79b97fcc37051c14044f27023ffc61..52b027e110547a1653a673dd04e0361fcd8b017b 100644
+index 0808df7eab79b97fcc37051c14044f27023ffc61..ad456d2e27e00ca48dce531cb1dadebf5bffe1a0 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -12471,5 +12471,14 @@
+@@ -4346,6 +4346,8 @@
+   "3c7763243445b28d": "Stop server",
+   "991cc9fb37606c91": "(empty response)",
+   "36e4b8d2db087296": "Fork from this response",
++  "de053a3466b634e3": "Show filtered",
++  "14dcb154bb508a28": "Show original",
+   "c92a0bab54261695": "Reply to this response",
+   "405a3e88ee6e62b3": "This turn's changes in this repository cannot be listed.",
+   "f6958f38dc87c712": "Fork from this response",
+@@ -4376,6 +4378,8 @@
+   "d4864819331ed9fc": "Download {label}",
+   "f8dfafaf42c3a957": "Agent",
+   "0647cef26e3b1fa5": "The snapshot is too large to copy.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Filtered",
+   "c036ab3d20c54b5b": "You",
+   "6b2294cfd43aee15": "{name} (guest)",
+   "d1d1fed744318218": "Steer · waiting to be read",
+@@ -12471,5 +12475,14 @@
    "27d76249d09eb69f": "Review guide ready",
    "faa3bb26abb39c93": "Review guide failed",
    "b7df38b7d8792d78": "Open guide",
@@ -3144,10 +3380,28 @@ index 0808df7eab79b97fcc37051c14044f27023ffc61..52b027e110547a1653a673dd04e0361f
 +  "a52b0dae540c483c": "Output filter (Agent → You)"
  }
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 88f660710fce2d392cb5925b78c2ee00890b9d71..1c88c5297e2b392fc712d9434b838dda6a6d8bc6 100644
+index 88f660710fce2d392cb5925b78c2ee00890b9d71..525c242b8851087346403ce5ff8514537436cf91 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -12457,5 +12457,14 @@
+@@ -4344,6 +4344,8 @@
+   "3c7763243445b28d": "Detener servidor",
+   "991cc9fb37606c91": "(respuesta vacía)",
+   "36e4b8d2db087296": "Bifurcar desde esta respuesta",
++  "de053a3466b634e3": "Mostrar texto filtrado",
++  "14dcb154bb508a28": "Mostrar original",
+   "c92a0bab54261695": "Responder a esta respuesta",
+   "405a3e88ee6e62b3": "No se pueden listar los cambios de este turno en este repositorio.",
+   "f6958f38dc87c712": "Bifurcar desde esta respuesta",
+@@ -4374,6 +4376,8 @@
+   "d4864819331ed9fc": "Descargar {label}",
+   "f8dfafaf42c3a957": "Agente",
+   "0647cef26e3b1fa5": "La instantánea es demasiado grande para copiarla.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Filtrado",
+   "c036ab3d20c54b5b": "Tú",
+   "6b2294cfd43aee15": "{name} (invitado)",
+   "d1d1fed744318218": "Redirección · esperando a que se lea",
+@@ -12457,5 +12461,14 @@
    "27d76249d09eb69f": "Guía de revisión lista",
    "faa3bb26abb39c93": "Falló la guía de revisión",
    "b7df38b7d8792d78": "Abrir guía",
@@ -3164,10 +3418,28 @@ index 88f660710fce2d392cb5925b78c2ee00890b9d71..1c88c5297e2b392fc712d9434b838dda
 +  "a52b0dae540c483c": "Filtro de salida (Agente → Tú)"
  }
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index 114dd21e96fd425800da1edd083f306c95fffc8e..f9dae4ed11b770eff521571b4fd3248be9b4c918 100644
+index 114dd21e96fd425800da1edd083f306c95fffc8e..53674f8a9fc36464e1c8df44ae97064aa4704b92 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -12462,5 +12462,14 @@
+@@ -4345,6 +4345,8 @@
+   "3c7763243445b28d": "Arrêter le serveur",
+   "991cc9fb37606c91": "(réponse vide)",
+   "36e4b8d2db087296": "Créer un fork depuis cette réponse",
++  "de053a3466b634e3": "Afficher le texte filtré",
++  "14dcb154bb508a28": "Afficher l’original",
+   "c92a0bab54261695": "Répondre à cette réponse",
+   "405a3e88ee6e62b3": "Impossible de lister les modifications de ce tour dans ce dépôt.",
+   "f6958f38dc87c712": "Créer un fork depuis cette réponse",
+@@ -4375,6 +4377,8 @@
+   "d4864819331ed9fc": "Télécharger {label}",
+   "f8dfafaf42c3a957": "Agent",
+   "0647cef26e3b1fa5": "L’instantané est trop volumineux pour être copié.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Filtré",
+   "c036ab3d20c54b5b": "Vous",
+   "6b2294cfd43aee15": "{name} (invité)",
+   "d1d1fed744318218": "Réorientation · en attente de lecture",
+@@ -12462,5 +12466,14 @@
    "27d76249d09eb69f": "Guide de revue prêt",
    "faa3bb26abb39c93": "Échec du guide de revue",
    "b7df38b7d8792d78": "Ouvrir le guide",
@@ -3184,10 +3456,28 @@ index 114dd21e96fd425800da1edd083f306c95fffc8e..f9dae4ed11b770eff521571b4fd3248b
 +  "a52b0dae540c483c": "Filtre de sortie (Agent → Vous)"
  }
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index e207333046ee318ac4f44dce0606d0573b91d83e..3891123759dbf6d31fce83643eff4bf8943ad891 100644
+index e207333046ee318ac4f44dce0606d0573b91d83e..6db66ebf90180acbe6b12c470397c1fd581d57f6 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -12411,5 +12411,14 @@
+@@ -4335,6 +4335,8 @@
+   "3c7763243445b28d": "サーバーを停止",
+   "991cc9fb37606c91": "(空のレスポンス)",
+   "36e4b8d2db087296": "この応答からフォーク",
++  "de053a3466b634e3": "フィルター後を表示",
++  "14dcb154bb508a28": "原文を表示",
+   "c92a0bab54261695": "この応答に返信",
+   "405a3e88ee6e62b3": "このリポジトリでのこのターンの変更は一覧表示できません。",
+   "f6958f38dc87c712": "この応答からフォーク",
+@@ -4365,6 +4367,8 @@
+   "d4864819331ed9fc": "{label} をダウンロード",
+   "f8dfafaf42c3a957": "エージェント",
+   "0647cef26e3b1fa5": "スナップショットが大きすぎてコピーできません。",
++  "e831414dd1710fe8": "原文",
++  "325983308d093e2d": "フィルター済み",
+   "c036ab3d20c54b5b": "あなた",
+   "6b2294cfd43aee15": "{name} (ゲスト)",
+   "d1d1fed744318218": "軌道修正 · 読み取り待ち",
+@@ -12411,5 +12415,14 @@
    "27d76249d09eb69f": "レビューガイドの準備ができました",
    "faa3bb26abb39c93": "レビューガイドの作成に失敗しました",
    "b7df38b7d8792d78": "ガイドを開く",
@@ -3204,10 +3494,28 @@ index e207333046ee318ac4f44dce0606d0573b91d83e..3891123759dbf6d31fce83643eff4bf8
 +  "a52b0dae540c483c": "出力フィルター（エージェント → あなた）"
  }
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index d0c34a39635f77886206e31719f3152371b654f5..0da766b3675bee344291d008bc4537f1e3eef3b8 100644
+index d0c34a39635f77886206e31719f3152371b654f5..db29b9b4a6c484f65a7058c7d8e3b22214fcdec9 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -12406,5 +12406,14 @@
+@@ -4332,6 +4332,8 @@
+   "3c7763243445b28d": "서버 중지",
+   "991cc9fb37606c91": "(빈 응답)",
+   "36e4b8d2db087296": "이 응답에서 포크",
++  "de053a3466b634e3": "필터링된 텍스트 보기",
++  "14dcb154bb508a28": "원문 보기",
+   "c92a0bab54261695": "이 응답에 답장",
+   "405a3e88ee6e62b3": "이 저장소에서 이 턴의 변경 사항을 나열할 수 없습니다.",
+   "f6958f38dc87c712": "이 응답에서 포크",
+@@ -4362,6 +4364,8 @@
+   "d4864819331ed9fc": "{label} 다운로드",
+   "f8dfafaf42c3a957": "에이전트",
+   "0647cef26e3b1fa5": "스냅샷이 너무 커서 복사할 수 없습니다.",
++  "e831414dd1710fe8": "원문",
++  "325983308d093e2d": "필터링됨",
+   "c036ab3d20c54b5b": "나",
+   "6b2294cfd43aee15": "{name}(게스트)",
+   "d1d1fed744318218": "방향 조정 · 읽기 대기 중",
+@@ -12406,5 +12410,14 @@
    "27d76249d09eb69f": "검토 가이드 준비됨",
    "faa3bb26abb39c93": "검토 가이드 실패",
    "b7df38b7d8792d78": "가이드 열기",
@@ -3224,10 +3532,28 @@ index d0c34a39635f77886206e31719f3152371b654f5..0da766b3675bee344291d008bc4537f1
 +  "a52b0dae540c483c": "출력 필터 (에이전트 → 나)"
  }
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index d32f4d0a45121a7e284bb470e43259dbec7d0540..d4da3fae87383d316b18b680b5e9caebfc5ec2db 100644
+index d32f4d0a45121a7e284bb470e43259dbec7d0540..b3810a1832fc2e3fac8d5d70da8cefceeca9f0cd 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -12462,5 +12462,14 @@
+@@ -4344,6 +4344,8 @@
+   "3c7763243445b28d": "Parar servidor",
+   "991cc9fb37606c91": "(resposta vazia)",
+   "36e4b8d2db087296": "Criar fork a partir desta resposta",
++  "de053a3466b634e3": "Mostrar texto filtrado",
++  "14dcb154bb508a28": "Mostrar original",
+   "c92a0bab54261695": "Responder a esta resposta",
+   "405a3e88ee6e62b3": "Não é possível listar as alterações deste turno neste repositório.",
+   "f6958f38dc87c712": "Criar fork a partir desta resposta",
+@@ -4374,6 +4376,8 @@
+   "d4864819331ed9fc": "Baixar {label}",
+   "f8dfafaf42c3a957": "Agente",
+   "0647cef26e3b1fa5": "O snapshot é grande demais para copiar.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Filtrado",
+   "c036ab3d20c54b5b": "Você",
+   "6b2294cfd43aee15": "{name} (convidado)",
+   "d1d1fed744318218": "Direcionamento · aguardando leitura",
+@@ -12462,5 +12466,14 @@
    "27d76249d09eb69f": "Guia de revisão pronto",
    "faa3bb26abb39c93": "O guia de revisão falhou",
    "b7df38b7d8792d78": "Abrir guia",
@@ -3244,10 +3570,28 @@ index d32f4d0a45121a7e284bb470e43259dbec7d0540..d4da3fae87383d316b18b680b5e9caeb
 +  "a52b0dae540c483c": "Filtro de saída (Agente → Você)"
  }
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index c000355e830818a378edb9289f87ca679a073337..595131ff39b1c14c209b8c6578863a0d6279d838 100644
+index c000355e830818a378edb9289f87ca679a073337..8577c774f8703ad70f5a259e5fdd20d8f67fa368 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -12462,5 +12462,14 @@
+@@ -4344,6 +4344,8 @@
+   "3c7763243445b28d": "Остановить сервер",
+   "991cc9fb37606c91": "(пустой ответ)",
+   "36e4b8d2db087296": "Ответвить от этого ответа",
++  "de053a3466b634e3": "Показать отфильтрованный текст",
++  "14dcb154bb508a28": "Показать оригинал",
+   "c92a0bab54261695": "Ответить на этот ответ",
+   "405a3e88ee6e62b3": "Не удаётся показать изменения этого хода в этом репозитории.",
+   "f6958f38dc87c712": "Ответвить от этого ответа",
+@@ -4374,6 +4376,8 @@
+   "d4864819331ed9fc": "Скачать {label}",
+   "f8dfafaf42c3a957": "Агент",
+   "0647cef26e3b1fa5": "Снимок слишком большой для копирования.",
++  "e831414dd1710fe8": "Оригинал",
++  "325983308d093e2d": "Отфильтровано",
+   "c036ab3d20c54b5b": "Вы",
+   "6b2294cfd43aee15": "{name} (гость)",
+   "d1d1fed744318218": "Корректировка · ждёт прочтения",
+@@ -12462,5 +12466,14 @@
    "27d76249d09eb69f": "Гид по ревью готов",
    "faa3bb26abb39c93": "Не удалось создать гид по ревью",
    "b7df38b7d8792d78": "Открыть гид",
@@ -3264,10 +3608,28 @@ index c000355e830818a378edb9289f87ca679a073337..595131ff39b1c14c209b8c6578863a0d
 +  "a52b0dae540c483c": "Фильтр вывода (Агент → Вы)"
  }
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index a9bfc4cecbe7e5357e2c93e23a5b9a9ac6f42232..741d22f239a8347fff2b5993db4e4c2a281c811f 100644
+index a9bfc4cecbe7e5357e2c93e23a5b9a9ac6f42232..bdc0873d184fa124ee6f2874c608cc84216167e6 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -12469,5 +12469,14 @@
+@@ -4345,6 +4345,8 @@
+   "3c7763243445b28d": "Stoppa server",
+   "991cc9fb37606c91": "(tomt svar)",
+   "36e4b8d2db087296": "Forka från det här svaret",
++  "de053a3466b634e3": "Visa filtrerad text",
++  "14dcb154bb508a28": "Visa original",
+   "c92a0bab54261695": "Svara på det här svaret",
+   "405a3e88ee6e62b3": "Den här omgångens ändringar i det här repot kan inte listas.",
+   "f6958f38dc87c712": "Forka från det här svaret",
+@@ -4375,6 +4377,8 @@
+   "d4864819331ed9fc": "Ladda ned {label}",
+   "f8dfafaf42c3a957": "Agent",
+   "0647cef26e3b1fa5": "Ögonblicksbilden är för stor för att kopieras.",
++  "e831414dd1710fe8": "Original",
++  "325983308d093e2d": "Filtrerad",
+   "c036ab3d20c54b5b": "Du",
+   "6b2294cfd43aee15": "{name} (gäst)",
+   "d1d1fed744318218": "Omstyrning · väntar på att läsas",
+@@ -12469,5 +12473,14 @@
    "27d76249d09eb69f": "Granskningsguiden är klar",
    "faa3bb26abb39c93": "Granskningsguiden misslyckades",
    "b7df38b7d8792d78": "Öppna guiden",
@@ -3284,10 +3646,28 @@ index a9bfc4cecbe7e5357e2c93e23a5b9a9ac6f42232..741d22f239a8347fff2b5993db4e4c2a
 +  "a52b0dae540c483c": "Utmatningsfilter (Agent → Du)"
  }
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 2169040ad1c515a68a0077f562882a043d626227..9e806d6447ec6de058acb29d8821244e9a4f7cfb 100644
+index 2169040ad1c515a68a0077f562882a043d626227..a75e3be74b8cd3db520fe90b2bf7eafb8f4036a6 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -12488,5 +12488,14 @@
+@@ -4351,6 +4351,8 @@
+   "3c7763243445b28d": "停止服务器",
+   "991cc9fb37606c91": "（空响应）",
+   "36e4b8d2db087296": "从这条回复分叉",
++  "de053a3466b634e3": "显示过滤后的文本",
++  "14dcb154bb508a28": "显示原文",
+   "c92a0bab54261695": "回复这条回答",
+   "405a3e88ee6e62b3": "无法列出此轮次在该仓库中的改动。",
+   "f6958f38dc87c712": "从这条回复分叉",
+@@ -4381,6 +4383,8 @@
+   "d4864819331ed9fc": "下载 {label}",
+   "f8dfafaf42c3a957": "智能体",
+   "0647cef26e3b1fa5": "快照过大，无法复制。",
++  "e831414dd1710fe8": "原文",
++  "325983308d093e2d": "已过滤",
+   "c036ab3d20c54b5b": "你",
+   "6b2294cfd43aee15": "{name}（访客）",
+   "d1d1fed744318218": "引导 · 等待读取",
+@@ -12488,5 +12492,14 @@
    "27d76249d09eb69f": "审查导览已就绪",
    "faa3bb26abb39c93": "审查导览生成失败",
    "b7df38b7d8792d78": "打开导览",
@@ -3303,6 +3683,56 @@ index 2169040ad1c515a68a0077f562882a043d626227..9e806d6447ec6de058acb29d8821244e
 +  "7f4be22375f2d349": "输入过滤器（你 → 智能体）",
 +  "a52b0dae540c483c": "输出过滤器（智能体 → 你）"
  }
+diff --git a/apps/web/src/session-logic.test.ts b/apps/web/src/session-logic.test.ts
+index 2155fedaa83c152bbba89cee139a1fb66b05d4c0..b38764f6720915ad52bb6eadd0a81245115187b9 100644
+--- a/apps/web/src/session-logic.test.ts
++++ b/apps/web/src/session-logic.test.ts
+@@ -66,6 +66,21 @@ function streamingPlanArtifact(
+ }
+ 
+ describe("V2 session presentation", () => {
++  it("projects the original text of filtered user and assistant messages into timeline rows", () => {
++    const fixture = makeStreamingTimelineFixture();
++    const visibleTurnItems = fixture.visibleTurnItems.flatMap((row) => {
++      if (row.item.type !== "user_message" && row.item.type !== "assistant_message") return [];
++      return [{ ...row, item: { ...row.item, originalText: "Raw " + row.item.type } }];
++    });
++    const entries = deriveTimelineEntriesFromVisibleTurnItems({
++      visibleTurnItems,
++      optimisticMessages: [],
++    });
++    expect(
++      entries.flatMap((entry) => (entry.kind === "message" ? [entry.message.originalText] : [])),
++    ).toEqual(visibleTurnItems.map(({ item }) => "Raw " + item.type));
++  });
++
+   it("uses run status as the settlement boundary", () => {
+     const runId = RunId.make("run-1");
+     expect(
+diff --git a/apps/web/src/session-logic.ts b/apps/web/src/session-logic.ts
+index 5196ee43458d86cf687586c8822ffb1a8ea9ffd9..bca84cb50154b2807ffccf714f516c92b9b57f93 100644
+--- a/apps/web/src/session-logic.ts
++++ b/apps/web/src/session-logic.ts
+@@ -632,6 +632,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
+         id: item.messageId,
+         role: item.type === "user_message" ? "user" : "assistant",
+         text: item.text,
++        ...(item.originalText === undefined ? {} : { originalText: item.originalText }),
+         ...(item.type === "user_message" && item.context ? { context: item.context } : {}),
+         ...((item.attachments?.length ?? 0) > 0
+           ? {
+diff --git a/apps/web/src/types.ts b/apps/web/src/types.ts
+index 2f61b38b9b18252fc6e5f160ea51a2af453cd074..39ed58fc1590484019c3d437bfaa0b6cdd4d9e8e 100644
+--- a/apps/web/src/types.ts
++++ b/apps/web/src/types.ts
+@@ -77,6 +77,7 @@ export interface ChatMessage {
+   readonly id: MessageId;
+   readonly role: "user" | "assistant" | "system";
+   readonly text: string;
++  readonly originalText?: string;
+   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+   readonly runId: RunId | null;
+   readonly streaming: boolean;
 diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
 index 92fad6b57ac9dea32f3501bf2b48b22d27451e36..e95e3ee5e7b76e2c3836b538125bce691aab587d 100644
 --- a/packages/client-runtime/package.json
@@ -3318,48 +3748,75 @@ index 92fad6b57ac9dea32f3501bf2b48b22d27451e36..e95e3ee5e7b76e2c3836b538125bce69
      "./voice-input": {
        "types": "./src/voice-input/index.ts",
        "default": "./src/voice-input/index.ts"
+diff --git a/packages/client-runtime/src/operations/commands.test.ts b/packages/client-runtime/src/operations/commands.test.ts
+index 941fdcd9b389ec0566afae58ad9bb2fb4f2ec95c..fe355f71b8620f895e50db6b855bc176a75f6cc4 100644
+--- a/packages/client-runtime/src/operations/commands.test.ts
++++ b/packages/client-runtime/src/operations/commands.test.ts
+@@ -275,6 +275,8 @@ describe("V2 environment commands", () => {
+           messageId: MessageId.make("message-existing-worktree"),
+           role: "user",
+           text: "Continue here",
++          originalText: "Raw first prompt",
++          skipPromptFilter: true,
+           attachments: [],
+         },
+         runtimeMode: "full-access",
+@@ -298,6 +300,11 @@ describe("V2 environment commands", () => {
+         threadId: v2ThreadId,
+         title: "Continue here",
+         generateTitle: true,
++        initialMessage: {
++          text: "Continue here",
++          originalText: "Raw first prompt",
++          skipPromptFilter: true,
++        },
+         workspaceStrategy: {
+           type: "existing_worktree",
+           worktreePath: "/workspace/project-worktrees/feature",
+@@ -326,6 +333,8 @@ describe("V2 environment commands", () => {
+             messageId: MessageId.make(`message-${mode}`),
+             role: "user",
+             text: mode,
++            originalText: "Raw prompt",
++            skipPromptFilter: true,
+             attachments: [],
+           },
+           runtimeMode: "full-access",
+@@ -335,6 +344,9 @@ describe("V2 environment commands", () => {
+ 
+         expect(commands.at(-1)).toMatchObject({
+           type: "message.dispatch",
++          text: mode,
++          originalText: "Raw prompt",
++          skipPromptFilter: true,
+           dispatchMode: { type: expectedType },
+           ...(mode === "queue" ? {} : { deliveryIntent: mode }),
+         });
 diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
-index 6cc3706ad03d696ea949db34028b2b21281b943f..1552886fbf30b8db4a7c8d32cc8f2108f20b8470 100644
+index 0ea95420460a7b63382281af30af17b6bb9f902b..32d7d6fe4cff1a2eff4eb0624689f2f6b5741fb3 100644
 --- a/packages/client-runtime/src/operations/commands.ts
 +++ b/packages/client-runtime/src/operations/commands.ts
-@@ -91,6 +91,8 @@ export interface DeleteProjectInput extends CommandMetadata {
- }
- 
+@@ -93,2 +93,4 @@ export interface DeleteProjectInput extends CommandMetadata {
  export interface CreateThreadInput extends CommandMetadata {
 +  readonly promptFilterOptionId?: string;
 +  readonly outputFilterOptionId?: string;
    readonly threadId: ThreadId;
-   readonly projectId: ProjectId;
-   readonly title: string;
-@@ -149,6 +151,8 @@ export interface VisitThreadInput extends ThreadCommandInput {
- export type MarkThreadUnreadInput = ThreadCommandInput;
- 
+@@ -151,2 +153,4 @@ export type MarkThreadUnreadInput = ThreadCommandInput;
  export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 +  readonly promptFilterOptionId?: string | null;
 +  readonly outputFilterOptionId?: string | null;
    readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
-   readonly title?: string;
-   readonly modelSelection?: ModelSelection;
-@@ -177,6 +181,8 @@ interface StartThreadBootstrap {
-     readonly branch: string | null;
-     readonly worktreePath: string | null;
-     readonly disableT3SystemPrompt?: boolean;
+@@ -171,2 +175,4 @@ interface StartThreadBootstrap {
+   readonly createThread?: {
 +    readonly promptFilterOptionId?: string;
 +    readonly outputFilterOptionId?: string;
-     readonly createdAt: string;
-   };
-   readonly prepareWorktree?: {
-@@ -199,6 +205,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
-     readonly text: string;
-     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
+     readonly projectId: ProjectId;
+@@ -200,2 +206,4 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
      readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
 +    readonly skipPromptFilter?: boolean;
++    readonly originalText?: string;
      readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
-   };
-   readonly modelSelection?: ModelSelection;
-@@ -509,6 +516,12 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
-     threadId: input.threadId,
-     projectId: input.projectId,
+@@ -510,2 +518,8 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
      title: input.title,
 +    ...(input.promptFilterOptionId === undefined
 +      ? {}
@@ -3368,19 +3825,14 @@ index 6cc3706ad03d696ea949db34028b2b21281b943f..1552886fbf30b8db4a7c8d32cc8f2108
 +      ? {}
 +      : { outputFilterOptionId: input.outputFilterOptionId }),
      modelSelection: input.modelSelection,
-     runtimeMode: input.runtimeMode,
-     interactionMode: input.interactionMode,
-@@ -724,11 +737,19 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
-       input.worktreePath !== undefined ||
-       input.regenerateTitle !== undefined ||
+@@ -725,3 +739,5 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
        input.linkedPullRequest !== undefined ||
 -      input.limitRecovery !== undefined
 +      input.limitRecovery !== undefined ||
 +      input.promptFilterOptionId !== undefined ||
 +      input.outputFilterOptionId !== undefined
      ) {
-       result = yield* dispatch({
-         type: "thread.metadata.update",
+@@ -730,2 +746,8 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
          ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
 +        ...(input.promptFilterOptionId === undefined
 +          ? {}
@@ -3389,58 +3841,38 @@ index 6cc3706ad03d696ea949db34028b2b21281b943f..1552886fbf30b8db4a7c8d32cc8f2108
 +          ? {}
 +          : { outputFilterOptionId: input.outputFilterOptionId }),
          commandId,
-         threadId: input.threadId,
-         ...(input.title === undefined ? {} : { title: input.title }),
-@@ -831,6 +852,12 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
-       threadId: input.threadId,
-       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-       ...(bootstrap?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+@@ -797,2 +819,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+   const prepareWorktree = input.bootstrap?.prepareWorktree;
++  const filterFields = {
++    ...(input.message.skipPromptFilter === undefined
++      ? {}
++      : { skipPromptFilter: input.message.skipPromptFilter }),
++    ...(input.message.originalText === undefined
++      ? {}
++      : { originalText: input.message.originalText }),
++  };
+   if (bootstrap !== undefined || prepareWorktree !== undefined) {
+@@ -832,2 +862,8 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+       projectId: thread.projectId,
 +      ...(bootstrap?.promptFilterOptionId === undefined
 +        ? {}
 +        : { promptFilterOptionId: bootstrap.promptFilterOptionId }),
 +      ...(bootstrap?.outputFilterOptionId === undefined
 +        ? {}
 +        : { outputFilterOptionId: bootstrap.outputFilterOptionId }),
-       projectId: thread.projectId,
        title: input.titleSeed ?? thread.title,
-       generateTitle: input.titleSeed !== undefined,
-@@ -839,6 +866,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
-       interactionMode: input.interactionMode,
-       workspaceStrategy,
+@@ -839,2 +875,3 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        initialMessage: {
-+        ...(input.message.skipPromptFilter === undefined
-+          ? {}
-+          : { skipPromptFilter: input.message.skipPromptFilter }),
++        ...filterFields,
          messageId: input.message.messageId,
-         text: input.message.text,
-         ...(context ? { context } : {}),
-@@ -849,6 +879,10 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
-   }
- 
-   const requestedMode = input.dispatchMode ?? "auto";
-+  const skipFilter =
-+    input.message.skipPromptFilter === undefined
-+      ? {}
-+      : { skipPromptFilter: input.message.skipPromptFilter };
-   if (requestedMode === "start") {
-     return yield* dispatchMessage(
-       {
-@@ -858,6 +892,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
-         creationSource: input.creationSource ?? "web",
-         threadId: input.threadId,
+@@ -858,2 +895,3 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
          messageId: input.message.messageId,
-+        ...skipFilter,
++        ...filterFields,
          ...(input.manualContinuationOfRunId === undefined
-           ? {}
-           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
-@@ -895,6 +930,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
-       creationSource: input.creationSource ?? "web",
-       threadId: input.threadId,
+@@ -895,2 +933,3 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        messageId: input.message.messageId,
-+      ...skipFilter,
++      ...filterFields,
        text: input.message.text,
-       ...(context ? { context } : {}),
-       ...(input.message.idleCompaction === undefined
 diff --git a/packages/client-runtime/src/prompt-filter/environment.ts b/packages/client-runtime/src/prompt-filter/environment.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..dcb3f955b156fa9768efa2d5b98242cfb1008594
@@ -3500,31 +3932,60 @@ index 0000000000000000000000000000000000000000..931703d94513f32f581fafcc1bbddd4d
 @@ -0,0 +1 @@
 +export { applyEnvironmentPromptFilter, getEnvironmentPromptFilterManifest } from "./environment.ts";
 diff --git a/packages/client-runtime/src/state/models.ts b/packages/client-runtime/src/state/models.ts
-index 37c1057bc0d758ce7c7db103236c606d217a930e..06962b5b4978440c14f69bc65975bdc2a77b7c70 100644
+index 4401f90e898c327c2cd969c1a871c7055314e332..b9ba27dcab1191d9619bee842d58fc35fafa431b 100644
 --- a/packages/client-runtime/src/state/models.ts
 +++ b/packages/client-runtime/src/state/models.ts
-@@ -147,6 +147,8 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
- }
- 
+@@ -149,2 +149,4 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
  export interface EnvironmentThreadShell {
 +  readonly promptFilterOptionId?: string;
 +  readonly outputFilterOptionId?: string;
    readonly environmentId: EnvironmentId;
-   readonly id: ThreadId;
-   readonly projectId: ProjectId;
-@@ -316,6 +318,12 @@ export function presentThreadShell(
-     linkOrigin: thread.linkOrigin ?? null,
-     delegatedFrom: thread.delegatedFrom ?? null,
-     launchedFrom: thread.launchedFrom ?? null,
+@@ -318,2 +320,8 @@ export function presentThreadShell(
+     latestRun,
 +    ...(thread.promptFilterOptionId === undefined
 +      ? {}
 +      : { promptFilterOptionId: thread.promptFilterOptionId }),
 +    ...(thread.outputFilterOptionId === undefined
 +      ? {}
 +      : { outputFilterOptionId: thread.outputFilterOptionId }),
-     activeProviderThreadId: thread.activeProviderThreadId,
-     latestRun,
      runtime,
+diff --git a/packages/client-runtime/src/state/threadDetail.test.ts b/packages/client-runtime/src/state/threadDetail.test.ts
+index e32d70215e202cdae7f455b8548718a1e9ceb19b..2170c0b7f4a61c17f517df369957c5603bf129b7 100644
+--- a/packages/client-runtime/src/state/threadDetail.test.ts
++++ b/packages/client-runtime/src/state/threadDetail.test.ts
+@@ -271,6 +271,32 @@ describe("timelineVisibleTurnItemsAtom", () => {
+   });
+ });
+ 
++it("preserves original assistant text in the completed message and timeline row", () => {
++  const before = withItem(assistant);
++  const fields = {
++    text: "Filtered reply",
++    originalText: "Raw reply",
++    streaming: false,
++    updatedAt: later,
++  };
++  const event = { threadId: v2ThreadId, occurredAt: later };
++  const withMessage = applyOrchestrationV2ProjectionEvent(before, {
++    ...event,
++    id: EventId.make("filtered-message"),
++    type: "message.updated",
++    payload: { ...assistantMessage, ...fields },
++  });
++  const completed = applyOrchestrationV2ProjectionEvent(withMessage!, {
++    ...event,
++    id: EventId.make("filtered-item"),
++    type: "turn-item.updated",
++    payload: { ...assistant, ...fields, status: "completed", completedAt: later },
++  });
++  expect(completed?.messages[0]).toMatchObject(fields);
++  expect(completed?.visibleTurnItems[0]?.item).toMatchObject(fields);
++  expect(sameThreadStructure(before, completed!)).toBe(false);
++});
++
+ it("only compares replaced entries in a streamed reducer delta", () => {
+   const size = 100;
+   let slotReads = 0;
 diff --git a/packages/contracts/src/environmentHttp.ts b/packages/contracts/src/environmentHttp.ts
 index 2a6c0dc43d50c83126e71d74f489a833538615cc..afaa63c8e850b8c371ea658afb20bbea37b57d9c 100644
 --- a/packages/contracts/src/environmentHttp.ts
@@ -3585,46 +4046,157 @@ index d7af43291a061899d49dfbd1a43a53538b5477c2..8bca69bc8d5ab4aa2429fd04dc9aecd0
  export * from "./pullRequest.ts";
  export * from "./pullRequestReviewGuide.ts";
  export * from "./issue.ts";
+diff --git a/packages/contracts/src/orchestrationV2.test.ts b/packages/contracts/src/orchestrationV2.test.ts
+index 5e16fb4a545ad44fe26b332d9a994ac139c9d815..060a9e4a6e8616fced5f8172dd7ca257dbe74172 100644
+--- a/packages/contracts/src/orchestrationV2.test.ts
++++ b/packages/contracts/src/orchestrationV2.test.ts
+@@ -14,6 +14,7 @@ import {
+ import {
+   latestProviderTurnForAttempt,
+   OrchestrationV2CheckpointFileSummary,
++  OrchestrationV2ConversationMessageJson,
+   repositoryRewindCheckpoint,
+   OrchestrationV2ProviderCapabilities,
+   OrchestrationV2ProviderThread,
+@@ -508,6 +509,57 @@ describe("thread open stats", () => {
+   });
+ });
+ 
++it("round-trips original message text while decoding legacy messages without it", () => {
++  const updatedAt = DateTime.formatIso(now);
++  const item = {
++    id: "reply-item",
++    threadId: "thread",
++    runId: null,
++    nodeId: null,
++    providerThreadId: null,
++    providerTurnId: null,
++    nativeItemRef: null,
++    parentItemId: null,
++    ordinal: 1,
++    status: "completed",
++    title: null,
++    startedAt: null,
++    completedAt: null,
++    updatedAt,
++    type: "assistant_message",
++    messageId: "reply",
++    text: "Filtered reply",
++    streaming: false,
++  };
++  const message = {
++    id: "reply",
++    threadId: "thread",
++    runId: null,
++    nodeId: null,
++    role: "assistant",
++    createdBy: "agent",
++    creationSource: "provider",
++    text: "Filtered reply",
++    streaming: false,
++    attachments: [],
++    createdAt: updatedAt,
++    updatedAt,
++  };
++  const originalText = "  Raw reply\n";
++  const decodeMessage = Schema.decodeUnknownSync(OrchestrationV2ConversationMessageJson);
++  const encodeMessage = Schema.encodeSync(OrchestrationV2ConversationMessageJson);
++  expect(encodeMessage(decodeMessage({ ...message, originalText }))).toEqual({
++    ...message,
++    originalText,
++  });
++  expect(decodeMessage(message).originalText).toBeUndefined();
++  const persisted = decodeOrchestrationV2TurnItemJson({ ...item, originalText });
++  expect(encodeOrchestrationV2TurnItemJson(persisted)).toEqual({ ...item, originalText });
++  expect(decodeOrchestrationV2TurnItemJson(item)).not.toHaveProperty("originalText");
++  const wire = Schema.toCodecJson(OrchestrationV2TurnItem);
++  expect(Schema.decodeSync(wire)(Schema.encodeSync(wire)(persisted))).toEqual(persisted);
++});
++
+ describe("background work kinds from older or newer servers", () => {
+   const storedNotification = (source: unknown) => ({
+     id: "notification",
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index dcb373b1fc642a32ced4433de92af12c83af25ef..e06d4d7acbdccbc8b31e367cff96ff9e29afec01 100644
+index 8b05c12e17871ae9b75442b8438e2bbab60de915..99438013c3e6b15f0a7afcd66f74a3aa5e0dfc9d 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -488,6 +488,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
-   modelSelection: ModelSelection,
-   runtimeMode: RuntimeMode,
-   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
+@@ -473,6 +473,8 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
+ });
+ 
+ export const OrchestrationV2AppThread = Schema.Struct({
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
 +  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
-   interactionMode: ProviderInteractionMode,
-   branch: Schema.NullOr(TrimmedNonEmptyString),
-   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -2361,6 +2363,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
-   modelSelection: ModelSelection,
-   runtimeMode: RuntimeMode,
-   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
+   ...OrchestrationV2CreationFields,
+   id: ThreadId,
+   projectId: ProjectId,
+@@ -1505,6 +1507,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
+   nodeId: Schema.NullOr(NodeId),
+   role: Schema.Literals(["user", "assistant", "system"]),
+   text: Schema.String,
++  originalText: Schema.optional(Schema.String),
+   context: Schema.optional(OrchestrationMessageContext),
+   attachments: Schema.Array(ChatAttachment),
+   streaming: Schema.Boolean,
+@@ -1865,6 +1868,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
+     freshContext: OrchestrationV2Run.fields.freshContext,
+     inputIntent: OrchestrationV2UserMessageInputIntent,
+     text: Schema.String,
++    originalText: Schema.optional(Schema.String),
+     /** Same as the text of message `messageId`. */
+     textOmitted: DedupedBodyMarker,
+     context: Schema.optional(OrchestrationMessageContext),
+@@ -1877,6 +1881,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
+     phase: Schema.optional(AssistantMessagePhase),
+     messageId: MessageId,
+     text: Schema.String,
++    originalText: Schema.optional(Schema.String),
+     textOmitted: DedupedBodyMarker,
+     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+     streaming: Schema.Boolean,
+@@ -2344,6 +2349,8 @@ export type OrchestrationV2LatestVisibleMessageSummary =
+   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
+ 
+ export const OrchestrationV2ThreadShell = Schema.Struct({
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
 +  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
-   interactionMode: ProviderInteractionMode,
-   branch: Schema.NullOr(TrimmedNonEmptyString),
-   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -3267,6 +3271,8 @@ export const OrchestrationV2Command = Schema.Union([
-     modelSelection: ModelSelection,
-     runtimeMode: RuntimeMode,
-     disableT3SystemPrompt: Schema.optional(Schema.Boolean),
+   ...OrchestrationV2CreationFields,
+   id: ThreadId,
+   projectId: ProjectId,
+@@ -2762,6 +2769,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
+     freshContext: OrchestrationV2Run.fields.freshContext,
+     inputIntent: OrchestrationV2UserMessageInputIntent,
+     text: Schema.String,
++    originalText: Schema.optional(Schema.String),
+     context: Schema.optional(OrchestrationMessageContext),
+     attachments: Schema.Array(ChatAttachment),
+     modelSwitch: Schema.optional(OrchestrationV2ModelSwitch),
+@@ -2772,6 +2780,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
+     phase: Schema.optional(AssistantMessagePhase),
+     messageId: MessageId,
+     text: Schema.String,
++    originalText: Schema.optional(Schema.String),
+     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+     streaming: Schema.Boolean,
+   }),
+@@ -3247,6 +3256,8 @@ export const OrchestrationV2Command = Schema.Union([
+   }),
+   Schema.Struct({
+     type: Schema.Literal("thread.create"),
 +    promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
 +    outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
-     interactionMode: ProviderInteractionMode,
-     branch: Schema.NullOr(TrimmedNonEmptyString),
-     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -3295,6 +3301,7 @@ export const OrchestrationV2Command = Schema.Union([
+     ...OrchestrationV2CreationFields,
+     commandId: CommandId,
+     threadId: ThreadId,
+@@ -3280,6 +3291,8 @@ export const OrchestrationV2Command = Schema.Union([
+       Schema.Struct({
+         messageId: MessageId,
          text: Schema.String,
++        originalText: Schema.optional(Schema.String),
++        skipPromptFilter: Schema.optional(Schema.Boolean),
          attachments: Schema.Array(ChatAttachment),
          context: Schema.optional(OrchestrationMessageContext),
-+        skipPromptFilter: Schema.optional(Schema.Boolean),
          titleSeed: Schema.optional(TrimmedNonEmptyString),
-         scheduledTaskId: Schema.optional(ScheduledTaskId),
-         senderThreadId: Schema.optional(ThreadId),
-@@ -3422,6 +3429,8 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3409,6 +3422,8 @@ export const OrchestrationV2Command = Schema.Union([
      commandId: CommandId,
      threadId: ThreadId,
      title: Schema.optional(TrimmedNonEmptyString),
@@ -3633,7 +4205,7 @@ index dcb373b1fc642a32ced4433de92af12c83af25ef..e06d4d7acbdccbc8b31e367cff96ff9e
      regenerateTitle: Schema.optional(Schema.Boolean),
      branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
      worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-@@ -3544,6 +3553,7 @@ export const OrchestrationV2Command = Schema.Union([
+@@ -3531,6 +3546,7 @@ export const OrchestrationV2Command = Schema.Union([
    }),
    Schema.Struct({
      type: Schema.Literal("message.dispatch"),
@@ -3641,18 +4213,28 @@ index dcb373b1fc642a32ced4433de92af12c83af25ef..e06d4d7acbdccbc8b31e367cff96ff9e
      notification: Schema.optional(OrchestrationV2Notification),
      /** Sends this pending guest message; the server uses the guest's text, not `text`. */
      guestMessageId: Schema.optional(GuestMessageId),
-@@ -4106,12 +4116,15 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
-   modelSelection: ModelSelection,
-   runtimeMode: RuntimeMode,
-   disableT3SystemPrompt: Schema.optional(Schema.Boolean),
+@@ -3547,6 +3563,7 @@ export const OrchestrationV2Command = Schema.Union([
+     threadId: ThreadId,
+     messageId: MessageId,
+     text: Schema.String,
++    originalText: Schema.optional(Schema.String),
+     context: Schema.optional(OrchestrationMessageContext),
+     attachments: Schema.Array(ChatAttachment),
+     titleSeed: Schema.optional(TrimmedNonEmptyString),
+@@ -4083,6 +4100,8 @@ export const OrchestrationV2ArchivedShellSnapshot = Schema.Struct({
+ export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2ArchivedShellSnapshot.Type;
+ 
+ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
 +  promptFilterOptionId: Schema.optional(TrimmedNonEmptyString),
 +  outputFilterOptionId: Schema.optional(TrimmedNonEmptyString),
-   interactionMode: ProviderInteractionMode,
-   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
-   initialMessage: Schema.optional(
+   commandId: CommandId,
+   creationSource: Schema.optional(OrchestrationV2CreationSource),
+   threadId: Schema.optional(ThreadId),
+@@ -4098,6 +4117,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
      Schema.Struct({
        messageId: Schema.optional(MessageId),
        text: Schema.String,
++      originalText: Schema.optional(Schema.String),
 +      skipPromptFilter: Schema.optional(Schema.Boolean),
        context: Schema.optional(OrchestrationMessageContext),
        attachments: Schema.Array(ChatAttachment),
