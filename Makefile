@@ -35,17 +35,40 @@ else
 	sudo nixos-rebuild switch --flake . --dry-run --log-format internal-json -v 2>&1 | $(NOM) --json
 endif
 
-.PHONY: lint
-lint:
-	nix eval .#nixosConfigurations.conao-nixos-agent.config.system.build.toplevel.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
+PYTHON ?= python3
+NIX ?= nix
 
-.PHONY: lint-all
-lint-all:
-	nix eval .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
-	nix eval .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
-	nix eval .#nixosConfigurations.conao-nixos-agent.config.system.build.toplevel.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
-	nix eval .#nixosConfigurations.conao-nixos-minimal.config.system.build.toplevel.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
-	nix eval .#darwinConfigurations.yamashita-naoya-con0178-3.system.drvPath 2>&1 >/dev/null | grep "evaluation warning:" && exit 1 || true
+.PHONY: test
+test:
+	@set -e; export PYTHONDONTWRITEBYTECODE=1; \
+	for suite in pkgs/tests/*.py; do \
+		[ "$$suite" != pkgs/tests/ghq-sync.py ] || continue; \
+		printf '\n==> %s\n' "$$suite"; \
+		$(PYTHON) "$$suite"; \
+	done
+
+NIXOS_AGENT_DRV := .\#nixosConfigurations.conao-nixos-agent.config.system.build.toplevel.drvPath
+
+.PHONY: lint lint-all
+lint: lint_targets := $(NIXOS_AGENT_DRV)
+lint-all: lint_targets := \
+	.\#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel.drvPath \
+	.\#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel.drvPath \
+	$(NIXOS_AGENT_DRV) \
+	.\#nixosConfigurations.conao-nixos-minimal.config.system.build.toplevel.drvPath \
+	.\#darwinConfigurations.yamashita-naoya-con0178-3.system.drvPath
+lint lint-all:
+	@status=0; \
+	for target in $(lint_targets); do \
+		printf 'Checking %s\n' "$$target"; \
+		if ! diagnostics=$$($(NIX) eval --no-write-lock-file --raw "$$target" 2>&1 >/dev/null); then \
+			printf 'Evaluation failed: %s\n' "$$target" >&2; \
+			status=1; \
+		fi; \
+		if [ -n "$$diagnostics" ]; then printf '%s\n' "$$diagnostics" >&2; fi; \
+		if printf '%s\n' "$$diagnostics" | grep -q 'evaluation warning:'; then status=1; fi; \
+	done; \
+	exit "$$status"
 
 .PHONY: update
 update:

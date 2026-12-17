@@ -75,6 +75,18 @@ sudo nixos-rebuild switch --flake .            # NixOS
 sudo -H nix run nix-darwin -- switch --flake . # macOS
 ```
 
+### Local checks
+
+`make test` runs the offline Python suites in `pkgs/tests/`, as in GitHub Actions.
+Use Python 3.11 or newer, Bash, Git, and `jq`. The suites use local fixtures and,
+where needed, loopback servers. The separate `ghq-sync.py` integration test needs a
+built `ghq-sync` executable: pass its path to `python3 pkgs/tests/ghq-sync.py`.
+
+`nix fmt -- --fail-on-change .` checks formatting. `make lint-all` evaluates all
+four NixOS configurations and the Darwin configuration without applying them;
+it fails on evaluation errors or evaluation warnings. Both Nix checks use the
+locked flake inputs and need access to those inputs or a populated Nix cache.
+
 ### Monitor a T3 Code thread on helios
 
 After applying the configuration, run these commands on helios as the user
