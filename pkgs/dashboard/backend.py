@@ -19,6 +19,13 @@ def safe_read(path):
         return "-"
 
 
+def proc_link(path):
+    try:
+        return os.path.realpath(path, strict=True)
+    except OSError:
+        return "-"
+
+
 def proc_detail(pid):
     proc_dir = f"/proc/{pid}"
     if not os.path.isdir(proc_dir):
@@ -36,14 +43,8 @@ def proc_detail(pid):
         "otherListeningPorts": [],
     }
 
-    try:
-        detail["cwd"] = os.path.realpath(f"{proc_dir}/cwd")
-    except Exception:
-        pass
-    try:
-        detail["exe"] = os.path.realpath(f"{proc_dir}/exe")
-    except Exception:
-        pass
+    detail["cwd"] = proc_link(f"{proc_dir}/cwd")
+    detail["exe"] = proc_link(f"{proc_dir}/exe")
 
     raw_cmdline = safe_read(f"{proc_dir}/cmdline")
     if raw_cmdline != "-":
@@ -55,7 +56,10 @@ def proc_detail(pid):
             if line.startswith("PPid:"):
                 detail["ppid"] = line.split(":", 1)[1].strip()
             if line.startswith("Uid:"):
-                uid = line.split(":", 1)[1].strip().split()[0]
+                fields = line.split(":", 1)[1].split()
+                if not fields:
+                    continue
+                uid = fields[0]
                 try:
                     detail["user"] = pwd.getpwuid(int(uid)).pw_name
                 except Exception:
@@ -90,9 +94,11 @@ def proc_detail(pid):
             if len(parts) < 5:
                 continue
             local = parts[4]
-            ports.append(local.split(":")[-1])
+            _, sep, port = local.rpartition(":")
+            if sep:
+                ports.append(port)
         detail["otherListeningPorts"] = sorted(
-            list(set(ports)), key=lambda x: int(x) if x.isdigit() else x
+            set(ports), key=lambda port: (0, int(port)) if port.isascii() and port.isdigit() else (1, port)
         )
     except Exception:
         pass
@@ -125,18 +131,16 @@ def ports_snapshot():
         process_match = re.search(r'"([^"]+)"', users)
         pid_match = re.search(r"pid=(\d+)", users)
 
-        addr = local.rsplit(":", 1)[0]
-        port = local.rsplit(":", 1)[-1]
-        ip_version = "ipv4" if "." in addr else "ipv6"
+        addr, sep, port = local.rpartition(":")
+        if not sep:
+            continue
+        ip_version = "ipv4" if "." in addr and ":" not in addr else "ipv6"
         process = process_match.group(1) if process_match else "-"
         pid = pid_match.group(1) if pid_match else "-"
         cwd = "-"
 
         if pid.isdigit():
-            try:
-                cwd = os.path.realpath(f"/proc/{pid}/cwd")
-            except Exception:
-                pass
+            cwd = proc_link(f"/proc/{pid}/cwd")
 
         snapshot["ports"].append(
             {
@@ -173,8 +177,8 @@ class Handler(BaseHTTPRequestHandler):
             self._write_json(404, {"error": "not found", "path": path})
             return
 
-        pid = path.rsplit("/", 1)[-1]
-        if not pid.isdigit():
+        pid = path.removeprefix("/process/")
+        if not re.fullmatch(r"[0-9]+", pid):
             self._write_json(400, {"error": "invalid pid"})
             return
 

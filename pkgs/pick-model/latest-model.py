@@ -14,7 +14,9 @@ A version is the run of dot- or dash-separated numbers after the series name
 (gpt-6.1-sol is 6.1). A trailing date (8 digits) is not part of the version.
 Every id with the highest version is printed, one per line.
 """
-import json, re, sys
+import json
+import re
+import sys
 
 
 def collect_ids(text):
@@ -39,9 +41,13 @@ def collect_ids(text):
 
 
 def version(model_id, series):
-    match = re.search(rf"(?:^|[-/_.]){re.escape(series)}[-_]?(\d+(?:[-.]\d+)*)", model_id.lower())
+    if not series:
+        return None
+    model_id = model_id.lower()
+    series = re.escape(series.lower())
+    match = re.search(rf"(?:^|[-/_.]){series}[-_]?(\d+(?:[-.]\d+)*)", model_id)
     if not match:
-        match = re.search(rf"(?:^|[-/])(\d+(?:[-.]\d+)*)[-_]{re.escape(series)}$", model_id.lower())
+        match = re.search(rf"(?:^|[-/])(\d+(?:[-.]\d+)*)[-_]{series}$", model_id)
     if not match:
         return None
     parts = []

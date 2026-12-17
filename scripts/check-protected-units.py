@@ -73,7 +73,7 @@ def unit_snapshot(toplevel: Path, scope: str, unit: str) -> dict[str, str]:
             target = os.readlink(entry)
             if Path(target).name == unit:
                 snap[f"alias/{name}"] = f"symlink:{target}"
-        elif any(name.endswith(sfx) for sfx in DEP_SUFFIXES) and entry.is_dir():
+        if any(name.endswith(sfx) for sfx in DEP_SUFFIXES) and entry.is_dir():
             dep = entry / unit
             if dep.is_symlink():
                 snap[f"dep/{name}/{unit}"] = f"symlink:{os.readlink(dep)}"
