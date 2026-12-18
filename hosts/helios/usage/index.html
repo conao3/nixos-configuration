@@ -255,6 +255,18 @@
     .duet .axis {
       margin-top: 2px;
     }
+    .duet .axis:has(output[data-active]) {
+      justify-content: center;
+    }
+    .duet .axis:has(output[data-active]) span {
+      display: none;
+    }
+    .duet .note {
+      display: block;
+      margin-top: 9px;
+      color: #aac5cb;
+      font-size: 11px;
+    }
     #dots {
       margin-top: 12px;
     }
@@ -337,8 +349,8 @@
     >
   </section>
   <footer>
-    グラフをなぞると日時と値を確認できます。バーの白線は均等ペースの目安です。Duet
-    は記録のある期間の使用量を表示します。<br />時刻は端末の現地時間です。Muse
+    グラフをなぞると日時と値を確認できます。バーの白線は均等ペースの目安です。Duet の通常枠は Claude
+    の週間上限に対する使用率です。<br />時刻は端末の現地時間です。Muse
     は毎時、ほかの週間残量は約15分ごとに更新されます。<br />Antigravity は同サービス内の Gemini
     枠です。
   </footer>
@@ -427,6 +439,11 @@
     }
     let showUsed = true;
     const quotaValue = (left) => (showUsed ? +(100 - left).toFixed(2) : left);
+    function resetOrigin(d, end, firstReading) {
+      const period = d.period || week;
+      const start = Date.parse(d.reset) - period;
+      return start >= end - period && start < firstReading ? start : null;
+    }
     function chart(name, d, end) {
       const period = d.period || week;
       const start = end - period;
@@ -437,15 +454,7 @@
         ? []
         : paceSegments(points, Date.parse(d.reset), period, end);
       const segment = (t) => segments.find((s) => s.from <= t && t < s.to);
-      const first = segment(samples[0][0]);
-      if (
-        first &&
-        !first.flat &&
-        samples[0] === points[0] &&
-        first.from >= start &&
-        first.from < samples[0][0]
-      )
-        samples.unshift([first.from, 100]);
+      const origin = resetOrigin(d, end, samples[0][0]);
       const x = (t) => ((320 * (t - start)) / period).toFixed(2);
       const y = (u) => (62 - 0.59 * Math.min(100, Math.max(0, quotaValue(u)))).toFixed(2);
       const pace = (s, t) => (s.flat ? 100 : Math.max(0, 100 * (1 - (t - s.from) / period)));
@@ -477,8 +486,9 @@
         color = next;
       }
       const [t, u] = samples.at(-1);
-      return `<div class="chart">
+      return `<div class="chart" data-origin="${origin ?? ""}">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">
+          ${origin == null ? "" : originLine(x(origin), y(100), line[0])}
           <g opacity=".32">${areas}</g>
           <path d="${guide}" fill="none" stroke="#9aa4b2" stroke-dasharray="3 2"/>
           <polyline points="${line.join(" ")}" fill="none" stroke="#e6e6e6" stroke-linejoin="round" stroke-width="1.5"/>
@@ -489,42 +499,49 @@
         <input type="range" aria-label="${name} の${showUsed ? "使用率" : "残量"}履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
       </div>`;
     }
+    // Only the reset endpoint is known. Never store the guide as measurements.
+    function originLine(x, y, target) {
+      return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="#99d4ff" stroke-width="1.7" stroke-dasharray="6 4"/>
+        <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="#99d4ff" stroke-width="1.4"/>`;
+    }
     function usagePoints(d) {
       return d.usageHistory?.length ? d.usageHistory : [[Date.parse(d.time), d.used]];
     }
     function usageValue(d, v) {
-      return d.limit ? "$" + v.toFixed(2) : v + "%";
+      if (!d.limit) return v + "%";
+      return "$" + (showUsed ? v : Math.max(0, d.limit - v)).toFixed(2);
     }
     function usageChart(name, d, end) {
       const points = usagePoints(d).filter(([t]) => t >= end - d.period && t <= end);
       if (!points.length) return "<p>期間内の記録なし</p>";
-      // Fit short histories to their observed interval. Never fill in pre-collection usage.
-      const first = points[0][0];
+      const origin = resetOrigin(d, end, points[0][0]);
+      const first = origin ?? points[0][0];
       const last = points.at(-1)[0];
       const single = first === last;
-      const peak = Math.max(d.limit ? 1 : 2, ...points.map(([, v]) => v));
-      const unit = 10 ** Math.floor(Math.log10(peak));
-      const top = (Math.ceil((peak / unit) * 2) * unit) / 2;
+      const top = d.limit || 100;
+      const remaining = d.limit && !showUsed;
       const x = (t) => (single ? 160 : 5 + (310 * (t - first)) / (last - first));
-      const y = (v) => 59 - (51 * v) / top;
+      const scaleY = (v) => 59 - 51 * Math.min(1, Math.max(0, v / top));
+      const y = (v) => scaleY(remaining ? top - v : v);
       const line = points.map(([t, v]) => x(t).toFixed(2) + " " + y(v).toFixed(2)).join(" ");
       const date = new Date(first).toDateString() !== new Date(last).toDateString();
-      const label = d.limit ? "使用額" : "使用率";
+      const label = d.limit ? (remaining ? "残額" : "使用額") : "使用率";
       const ticks = [top, 0]
         .map(
           (v) =>
-            `<span class="scale" style="top:${y(v) - 6}px">${d.limit ? "$" + v : v + "%"}</span>`,
+            `<span class="scale" style="top:${scaleY(v) - 6}px">${d.limit ? "$" + v : v + "%"}</span>`,
         )
         .join("");
       const marks = points.length <= 16 ? points : [points.at(-1)];
-      return `<div class="chart plot">
+      return `<div class="chart plot" data-origin="${origin ?? ""}">
         ${ticks}
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の${label}、${fmt(first)}から${fmt(last)}、直近${usageValue(d, points.at(-1)[1])}">
           <path d="M5 8H315 M5 33.5H315 M5 59H315" stroke="#395455" stroke-dasharray="3 3"/>
+          ${origin == null ? "" : originLine(x(origin), y(0), x(points[0][0]) + " " + y(points[0][1]))}
           ${
             single
               ? `<path d="M160 59V${y(points[0][1])}" stroke="#58a6ff" stroke-width="14"/>`
-              : `<polygon points="5,59 ${line} 315,59" fill="#58a6ff" opacity=".28"/>
+              : `<polygon points="${x(points[0][0])},59 ${line} 315,59" fill="#58a6ff" opacity=".28"/>
           <polyline points="${line}" fill="none" stroke="#99d4ff" stroke-linejoin="round" stroke-width="2"/>`
           }
           ${marks.map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="3" fill="#e6f6ff"/>`).join("")}
@@ -544,7 +561,7 @@
           ? fmt(d.reset) + " リセット"
           : "リセット時刻未定";
       return `<div class="meter" data-service="${key}" style="--tone:${d.left < 5 ? "#ff9082" : "#83e6c0"}">
-        <div class="line">${title}<b>${expired ? "—" : usageValue(d, d.used) + " / $" + d.limit + " 使用"}</b></div>
+        <div class="line">${title}<b>${expired ? "—" : "$" + d.used.toFixed(2) + " / $" + d.limit + " 使用"}</b></div>
         ${expired ? "" : `<div class="info"><span>残り $${left}（${d.left}%）</span></div>`}
         <div class="info"><span>${reset}</span>${stamp(d, 35)}</div>
         ${usageChart("Duet プロモ " + title, d, end)}
@@ -562,6 +579,7 @@
         <h3>Duet プロモクレジット</h3>
         ${credit("duetWeek", "週間", items.duetWeek, end)}
         ${credit("duetDay", "24時間", items.duetDay, end)}
+        <small class="note">○ 開始時は残量100%　破線は初回計測までの目安</small>
       </article>`;
     }
     function row(k, d, end) {
@@ -632,19 +650,26 @@
         const caption = output.textContent;
         input.oninput = input.onfocus = () => {
           const value = input.valueAsNumber;
-          const [t, u] = points.reduce((a, b) =>
-            Math.abs(a[0] - value) < Math.abs(b[0] - value) ? a : b,
-          );
+          const origin = box.dataset.origin ? Number(box.dataset.origin) : null;
+          const before = origin != null && value < (origin + points[0][0]) / 2;
+          const [t, u] = before
+            ? [origin, isUsage ? 0 : 100]
+            : points.reduce((a, b) => (Math.abs(a[0] - value) < Math.abs(b[0] - value) ? a : b));
           const span = input.max - input.min;
           const fraction = span ? (t - input.min) / span : 0.5;
           cursor.style.left = 100 * (isUsage ? (5 + 310 * fraction) / 320 : fraction) + "%";
           cursor.hidden = false;
+          output.dataset.active = "";
           output.textContent =
-            fmt(t) + " · " + (isUsage ? usageValue(item, u) : quotaValue(u) + "%");
+            (before ? "開始 " : "") +
+            fmt(t) +
+            " · " +
+            (isUsage ? usageValue(item, u) : quotaValue(u) + "%");
           input.setAttribute("aria-valuetext", output.textContent);
         };
         input.onblur = () => {
           cursor.hidden = true;
+          delete output.dataset.active;
           output.textContent = caption;
         };
       }
