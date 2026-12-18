@@ -19,6 +19,8 @@ series name for Claude Code's Agent `model`. A route with `launch = "delegate"`
 gives `target` for T3 Code's delegate_task; its `series` is resolved to the
 highest version among the provider's models in the orchestrator_capabilities
 JSON passed with --capabilities (`search` the series name when calling it).
+A delegate route with `fixed_effort` pins its reasoning level even when
+--effort is supplied. Other routes keep the requested level.
 A route with `launch = "cli"` gives `command`, the argv of the headless CLI named
 by `provider` with its `model`; append the instruction as the last argument.
 A route with `launch = "api"` gives `endpoint`, `key_file` and `model` for an
@@ -74,7 +76,7 @@ API_ENDPOINTS = {
         "key_file": "~/.config/opencode-zen/agent001-jev.key",
     },
 }
-FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "status", "until", "note")
+FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "fixed_effort", "status", "until", "note")
 HEADER = (
     "# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。\n"
     "# 説明は sanmemory の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。\n"
@@ -303,6 +305,7 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
             evaluated.append({**record, "usable": False, "reason": "disabled in T3 settings"})
             continue
 
+        route_effort = route.get("fixed_effort", effort)
         resolved_model = None
         options = None
         fail_reason = None
@@ -312,7 +315,7 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
             if not isinstance(cache, dict):
                 fail_reason = "invalid T3 cache"
             else:
-                resolved_model, options, fail_reason = _resolve_route_from_cache(route, cache, effort)
+                resolved_model, options, fail_reason = _resolve_route_from_cache(route, cache, route_effort)
         else:
             driver, _, name = provider.partition("_")
             if driver == "codex":
@@ -332,17 +335,19 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
                     if resolved_model is None:
                         wanted = route.get("model") or route.get("series")
                         fail_reason = f"no matching model for {wanted} in codex models_cache"
-                    elif effort and effort in efforts_by_slug.get(resolved_model, []):
-                        options = {"reasoningEffort": effort}
+                    elif route_effort and route_effort in efforts_by_slug.get(resolved_model, []):
+                        options = {"reasoningEffort": route_effort}
             elif driver == "claude":
                 resolved_model = route.get("model") or route.get("series")
-                if effort and effort in T3_EFFORT["claude"][1]:
-                    options = {"effort": effort}
+                if route_effort and route_effort in T3_EFFORT["claude"][1]:
+                    options = {"effort": route_effort}
             elif "model" in route:
                 resolved_model = route["model"]
             else:
                 fail_reason = "T3 cache not found"
 
+        if resolved_model and "fixed_effort" in route and route_effort not in (options or {}).values():
+            fail_reason = f"{resolved_model} does not support fixed effort {route_effort!r}"
         if fail_reason or not resolved_model:
             evaluated.append({**record, "usable": False, "reason": fail_reason or "unresolved model"})
             continue
@@ -433,13 +438,13 @@ def cmd_board(args):
                 continue
             result = {"route": route["id"], "provider": route["bb_provider"], "model": model}
             option = None
-        effort = args.effort or "medium"
+        effort = route.get("fixed_effort", args.effort or "medium")
         if effort in efforts:
             result["effort"] = effort
             if option:
                 result["option"] = f"{option}={effort}"
-        elif args.effort:
-            sys.exit(f"{model} has no reasoning level {args.effort!r} (it lists {', '.join(efforts) or 'none'})")
+        elif args.effort or "fixed_effort" in route:
+            sys.exit(f"{model} has no reasoning level {effort!r} (it lists {', '.join(efforts) or 'none'})")
         remember(route)
         print(json.dumps(result))
         return
@@ -449,6 +454,8 @@ def cmd_board(args):
 def cmd_list(_args):
     for route in load():
         name = route.get("model") or route.get("series")
+        if "fixed_effort" in route:
+            name += f" ({route['fixed_effort']})"
         until = f" until {route['until']}" if route.get("until") else ""
         print(f"{route['class']:7} {route['id']:24} {route['provider']:18} {name:32} {route['status']}{until}")
 
@@ -478,6 +485,9 @@ def cmd_pick(args):
         model = resolve(route, capabilities)
         if model:
             target = {"providerInstanceId": route["provider"], "model": model}
+            if "fixed_effort" in route:
+                option = T3_EFFORT[route["provider"].partition("_")[0]][0]
+                target["options"] = {option: route["fixed_effort"]}
             remember(route)
             print(json.dumps({"route": route["id"], "launch": "delegate", "target": target}))
             return
@@ -556,13 +566,14 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None):
             "- No usable Opus-class T3 route is currently available in `pkgs/pick-model/model-routes.toml` and `~/.t3/caches`. Run `pick-model resolve --all` to inspect skipped routes or `pick-model prefer <target>` to adjust priority.",
         ])
     primary = usable_entries[0]
+    primary_effort = next(iter(primary["target"].get("options", {}).values()), effort)
     primary_json = json.dumps(primary["target"], ensure_ascii=False)
     lines = [
         "### Active Opus-class Delegation Policy",
         "",
         '- For substantial work (multi-file edits, implementation, architecture, debugging, deep investigation, or code review), proactively delegate to an Opus-class model with `delegate_task`.',
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
-        f"- Deterministic target (`class={cls}`, `effort={effort}`, route `{primary['route']}`):",
+        f"- Deterministic target (`class={cls}`, `effort={primary_effort}`, route `{primary['route']}`):",
         f"  Primary: `{primary_json}`",
     ]
     fallbacks = usable_entries[1:]

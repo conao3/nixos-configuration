@@ -278,6 +278,47 @@ class PickModelTest(unittest.TestCase):
             self.assertEqual(skipped[0]["route"], "opus-opencode-models")
             self.assertEqual(skipped[0]["reason"], "status=no-balance")
 
+    def test_resolve_applies_fixed_effort_only_to_the_configured_route(self) -> None:
+        routes = pick_model.load()
+        codex = next(route for route in routes if route["id"] == "opus-codex")
+        codex["fixed_effort"] = "medium"
+        pick_model.save(routes)
+
+        stdout, _ = self.run_command("resolve", "opus", "--effort", "high", "--t3-dir", str(self.t3_dir))
+        payload = json.loads(stdout)
+
+        self.assertEqual(payload["route"], "opus-codex")
+        self.assertEqual(payload["target"]["options"], {"reasoningEffort": "medium"})
+        self.assertEqual(payload["fallbacks"][0]["route"], "opus-claude")
+        self.assertEqual(payload["fallbacks"][0]["target"]["options"], {"effort": "high"})
+
+        prompt = pick_model.render_prompt("opus", effort="high", t3_dir=self.t3_dir)
+        self.assertIn("`effort=medium`, route `opus-codex`", prompt)
+
+    def test_board_uses_fixed_effort_for_t3_and_bb(self) -> None:
+        routes = pick_model.load()
+        codex = next(route for route in routes if route["id"] == "opus-codex")
+        codex["fixed_effort"] = "low"
+        pick_model.save(routes)
+        for harness in ("t3", "bb"):
+            with self.subTest(harness=harness), mock.patch.object(
+                pick_model, f"board_{harness}", return_value=("model", ["low", "high"])
+            ):
+                stdout, _ = self.run_command("board", "opus", "--harness", harness, "--bb", "bb", "--effort", "high")
+                result = json.loads(stdout)
+                self.assertEqual(result["effort"], "low")
+                if harness == "t3":
+                    self.assertEqual(result["option"], "reasoningEffort=low")
+
+    def test_save_round_trip_preserves_optional_fixed_effort(self) -> None:
+        routes = pick_model.load()
+        codex = next(route for route in routes if route["id"] == "opus-codex")
+        codex["fixed_effort"] = "medium"
+
+        pick_model.save(routes)
+
+        self.assertEqual(pick_model.load(), routes)
+
     def test_resolve_skips_disabled_and_limited_and_uses_codex_fallback(self) -> None:
         # Mark codex limited in the future -> falls back to claude
         pick_model.cmd_mark(
