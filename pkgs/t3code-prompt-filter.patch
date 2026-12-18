@@ -1919,10 +1919,10 @@ index 0000000000000000000000000000000000000000..acd689f589babb18fc9939b1782878d1
 +});
 diff --git a/apps/server/src/promptFilter/PromptFilterService.ts b/apps/server/src/promptFilter/PromptFilterService.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..40e72c41b9d229547dc10a925d9afc8cd3a1ffdf
+index 0000000000000000000000000000000000000000..cd3ae477e47c8a93390ea2f44099ad3f93308574
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.ts
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,318 @@
 +// @effect-diagnostics nodeBuiltinImport:off - Plugin discovery uses the local executable bit and the protocol uses Node child-process streams.
 +import { spawn } from "node:child_process";
 +import * as fs from "node:fs";
@@ -2215,7 +2215,8 @@ index 0000000000000000000000000000000000000000..40e72c41b9d229547dc10a925d9afc8c
 +      if (
 +        !instance ||
 +        !snapshot?.enabled ||
-+        snapshot.supportsTextGeneration === false ||
++        (snapshot.supportsTextGeneration === false &&
++          snapshot.promptFilterOptionIds === undefined) ||
 +        snapshot.models.find((model) => model.slug === modelSelection.model)
 +          ?.supportsTextGeneration === false
 +      ) {
@@ -2640,10 +2641,10 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..5511b39931c42d2841fa1db946a0f4fc
                          <ComposerSpeechRecordingPill
 diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..16ddb913bd45cab75a673c1af2e7301b4bf622dc
+index 0000000000000000000000000000000000000000..e057d47f48afdd6acd1e537238707275401e7f4b
 --- /dev/null
 +++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,230 @@
 +import {
 +  promptFilterModel,
 +  promptFilterModelId,
@@ -2792,6 +2793,17 @@ index 0000000000000000000000000000000000000000..16ddb913bd45cab75a673c1af2e7301b
 +  const selection = promptFilterModel(id);
 +  const label = options.find((option) => option.id === id)?.label ?? gt("Choose model");
 +  const entry = picker?.instanceEntries.find((item) => item.instanceId === selection?.instanceId);
++  const optionIds = entry?.snapshot.promptFilterOptionIds;
++  const models = optionIds
++    ? entry?.models.map((model) => ({
++        ...model,
++        capabilities: {
++          optionDescriptors: model.capabilities?.optionDescriptors?.filter(({ id }) =>
++            optionIds.includes(id),
++          ),
++        },
++      }))
++    : entry?.models;
 +  return (
 +    <fieldset className="min-w-0 space-y-1">
 +      <div className="flex items-center justify-between gap-2">
@@ -2826,7 +2838,8 @@ index 0000000000000000000000000000000000000000..16ddb913bd45cab75a673c1af2e7301b
 +            getModelDisabledReason={(id, model) => {
 +              const provider = picker.instanceEntries.find((item) => item.instanceId === id);
 +              if (
-+                provider?.snapshot.supportsTextGeneration === false ||
++                (provider?.snapshot.supportsTextGeneration === false &&
++                  provider.snapshot.promptFilterOptionIds === undefined) ||
 +                provider?.models.find((item) => item.slug === model)?.supportsTextGeneration ===
 +                  false
 +              ) {
@@ -2841,10 +2854,11 @@ index 0000000000000000000000000000000000000000..16ddb913bd45cab75a673c1af2e7301b
 +        ) : (
 +          <span className="text-xs">{label}</span>
 +        )}
-+        {entry && selection && (
++        {entry && models && selection && (
 +          <TraitsPicker
 +            provider={entry.driverKind}
-+            models={entry.models}
++            instanceId={entry.instanceId}
++            models={models}
 +            model={selection.model}
 +            modelOptions={selection.options ?? []}
 +            allowPromptInjectedEffort={false}
@@ -4582,3 +4596,280 @@ index 0000000000000000000000000000000000000000..58bc8f14b493c49056b2ed51073ebd27
 +      } as const;
 +  }
 +}
+diff --git a/packages/contracts/src/server.ts b/packages/contracts/src/server.ts
+index 1e7042600149522b1591eb9a733be473e22668c5..6b25686ee6faf8f2f118f503a52dd31a9e6b7dc9 100644
+--- a/packages/contracts/src/server.ts
++++ b/packages/contracts/src/server.ts
+@@ -243,2 +243,3 @@ export const ServerProvider = Schema.Struct({
+   supportsConversationRollback: Schema.optional(Schema.Boolean),
++  promptFilterOptionIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+   supportsTextGeneration: Schema.optional(Schema.Boolean),
+diff --git a/packages/provider-acp-registry/src/server/devinPromptFilter.ts b/packages/provider-acp-registry/src/server/devinPromptFilter.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..53c0fab95bf1f1b18b430f5953679871e426f16d
+--- /dev/null
++++ b/packages/provider-acp-registry/src/server/devinPromptFilter.ts
+@@ -0,0 +1,124 @@
++import { TextGenerationError } from "@t3tools/contracts";
++import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
++import type { TranscriptionPostProcessingInput } from "@t3tools/provider-core/server/textGeneration";
++import {
++  decodeJsonReply,
++  TranscriptionPostProcessingOutput,
++} from "@t3tools/provider-core/server/textGenerationOperations";
++import * as Context from "effect/Context";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Layer from "effect/Layer";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
++
++import type { AcpRegistrySettings } from "../settings.ts";
++import { AcpRegistryCatalog } from "./AcpRegistrySupport.ts";
++
++export const devinFilterOptionIds = ["thought_level", "speed"];
++
++export const supportsDevinFilter = (settings: AcpRegistrySettings) =>
++  settings.source === "registry" && settings.agentId === "devin";
++
++const operation = "generateTranscriptionPostProcessing";
++const failure = (detail: string) => new TextGenerationError({ operation, detail });
++
++export const runDevinFilter = Effect.fn("DevinPromptFilter.run")(
++  function* (
++    settings: AcpRegistrySettings,
++    environment: NodeJS.ProcessEnv,
++    input: TranscriptionPostProcessingInput,
++  ) {
++    const fs = yield* FileSystem.FileSystem;
++    const path = yield* Path.Path;
++    const catalog = yield* AcpRegistryCatalog;
++    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devin-filter-" });
++    const cwd = path.join(root, "work");
++    const data = path.join(root, "data");
++    yield* fs.makeDirectory(cwd);
++    yield* fs.makeDirectory(path.join(data, "devin"), { recursive: true });
++    const { spawn } = yield* catalog.resolve(settings, cwd, environment);
++    const env = spawn.env ?? environment;
++    const home = env.XDG_DATA_HOME || (env.HOME && path.join(env.HOME, ".local", "share"));
++    if (home) {
++      const credentials = path.join(home, "devin", "credentials.toml");
++      if (yield* fs.exists(credentials)) {
++        yield* fs.symlink(credentials, path.join(data, "devin", "credentials.toml"));
++      }
++    }
++    const services = yield* Layer.build(
++      AcpSessionRuntime.layer({
++        spawn: {
++          ...spawn,
++          args: [...spawn.args, "--process-model", "in-process", "--agent-type", "summarizer"],
++          env: { ...env, XDG_DATA_HOME: data },
++        },
++        cwd,
++        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
++        clientInfo: { name: "t3-code-prompt-filter", version: "0.0.0" },
++        authenticateOnAuthRequired: false,
++      }),
++    );
++    const runtime = Context.get(services, AcpSessionRuntime.AcpSessionRuntime);
++    yield* runtime.getEvents().pipe(
++      Stream.runForEach((event) =>
++        event._tag === "EventStreamBarrier"
++          ? Deferred.succeed(event.acknowledge, undefined).pipe(Effect.asVoid)
++          : Effect.void,
++      ),
++      Effect.forkScoped,
++    );
++    const rejected = yield* Deferred.make<never, TextGenerationError>();
++    const reject = () =>
++      Deferred.fail(rejected, failure("Devin requested tools or user input during filtering."));
++    yield* runtime.handleRequestPermission(() =>
++      reject().pipe(Effect.as({ outcome: { outcome: "cancelled" as const } })),
++    );
++    yield* runtime.handleElicitation(() =>
++      reject().pipe(Effect.as({ action: "decline" as const })),
++    );
++    const { sessionId } = yield* runtime.start();
++    yield* Effect.addFinalizer(() =>
++      runtime.deleteSession(sessionId).pipe(Effect.timeoutOption(2000), Effect.ignore),
++    );
++    yield* runtime.setModel(input.modelSelection.model);
++    for (const { id, value } of input.modelSelection.options ?? []) {
++      if (devinFilterOptionIds.includes(id)) yield* runtime.setConfigOption(id, value);
++    }
++    let output = "";
++    yield* runtime.handleSessionUpdate(({ sessionId: source, update }) => {
++      if (source !== sessionId) return Effect.void;
++      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
++        return reject().pipe(Effect.asVoid);
++      }
++      if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
++        if (output.length + update.content.text.length > 1_000_000)
++          return Deferred.fail(
++            rejected,
++            failure("Devin filter output exceeded the size limit."),
++          ).pipe(Effect.asVoid);
++        output += update.content.text;
++      }
++      return Effect.void;
++    });
++    const result = yield* runtime.prompt({ prompt: [{ type: "text", text: input.prompt }] }).pipe(
++      Effect.onInterrupt(() => runtime.cancel.pipe(Effect.timeoutOption(2000), Effect.ignore)),
++      Effect.raceFirst(Deferred.await(rejected)),
++    );
++    if (yield* Deferred.isDone(rejected)) return yield* Deferred.await(rejected);
++    if (result.stopReason !== "end_turn") return yield* failure("Devin did not finish filtering.");
++    return yield* decodeJsonReply(
++      { operation, outputSchema: TranscriptionPostProcessingOutput },
++      "Devin",
++      output,
++    );
++  },
++  Effect.scoped,
++  Effect.mapError((cause) =>
++    Schema.is(TextGenerationError)(cause)
++      ? cause
++      : new TextGenerationError({ operation, detail: "Devin ACP prompt filtering failed.", cause }),
++  ),
++);
+diff --git a/packages/provider-acp-registry/src/server/driver.test.ts b/packages/provider-acp-registry/src/server/driver.test.ts
+index 684eb21d7456b5ea9fad6edd469a9f5747dbfda6..26b47f62dace340bdb6672193f18d6763f12b9cb 100644
+--- a/packages/provider-acp-registry/src/server/driver.test.ts
++++ b/packages/provider-acp-registry/src/server/driver.test.ts
+@@ -965,2 +965,106 @@ const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
+ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) => {
++  it.effect("uses an isolated tool-free Devin session only for prompt filtering", () =>
++    Effect.gen(function* () {
++      const fs = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-devin-test-" });
++      const script = path.join(directory, "agent.mjs");
++      yield* fs.writeFileString(
++        script,
++        String.raw`
++import {createInterface} from "node:readline";
++const send = message => console.log(JSON.stringify({jsonrpc:"2.0", ...message}));
++const configOptions = [
++  ["model", "first", "second"], ["thought_level", "low", "high"],
++].map(([id, first, second]) => ({
++  id, name:id, type:"select", category:id, currentValue:first,
++  options:[first,second].map(value=>({value,name:value})),
++}));
++const sessionId="filter";
++for await (const line of createInterface({input:process.stdin})) {
++  const {id,method,params} = JSON.parse(line);
++  if(id===undefined) continue;
++  if(method==="initialize") {
++    send({id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}});
++  } else if(method==="session/new") {
++    send({id,result:{sessionId,configOptions}});
++  } else if(method==="session/set_config_option") {
++    configOptions.find(o=>o.id===params.configId).currentValue=params.value;
++    send({id,result:{configOptions}});
++  } else if(method==="session/prompt") {
++    const value = JSON.stringify({transcription:JSON.stringify({
++      args:process.argv.slice(2),data:process.env.XDG_DATA_HOME,cwd:process.cwd(),
++      config:configOptions.map(o=>o.currentValue),text:params.prompt[0].text,
++    })});
++    for (const text of [value.slice(0,9),value.slice(9)]) {
++      send({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
++    }
++    send({id,result:{stopReason:"end_turn"}});
++  } else send({id,result:{}});
++}
++`,
++      );
++      const instance = yield* AcpRegistryDriver.create({
++        instanceId: identity.instanceId,
++        displayName: "Devin",
++        enabled: true,
++        environment: [],
++        config: decodeSettings({ agentId: "devin" }),
++      }).pipe(
++        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
++          ...catalogWithInspection({ status: "unconfigured" }),
++          resolve: (_, cwd) =>
++            Effect.succeed({
++              distribution: "binary" as const,
++              spawn: {
++                command: process.execPath,
++                args: [script, "acp"],
++                cwd,
++                env: { HOME: directory },
++              },
++            }),
++        }),
++      );
++      expect(yield* instance.snapshot.getSnapshot).toMatchObject({
++        supportsTextGeneration: false,
++        promptFilterOptionIds: ["thought_level", "speed"],
++      });
++      const result = yield* instance.textGeneration.generateTranscriptionPostProcessing({
++        cwd: directory,
++        prompt: "rewrite",
++        modelSelection: {
++          instanceId: identity.instanceId,
++          model: "second",
++          options: [
++            { id: "thought_level", value: "high" },
++            { id: "mode", value: "bypass" },
++          ],
++        },
++      });
++      const record = yield* Schema.decodeEffect(
++        Schema.fromJsonString(
++          Schema.Struct({
++            args: Schema.Array(Schema.String),
++            data: Schema.String,
++            cwd: Schema.String,
++            config: Schema.Array(Schema.String),
++            text: Schema.String,
++          }),
++        ),
++      )(result.transcription);
++      expect(record.args).toEqual([
++        "acp",
++        "--process-model",
++        "in-process",
++        "--agent-type",
++        "summarizer",
++      ]);
++      expect(record.text).toBe("rewrite");
++      expect(record.config).toEqual(["second", "high"]);
++      expect(record.cwd).not.toBe(directory);
++      expect(yield* fs.exists(record.cwd)).toBe(false);
++      expect(yield* fs.exists(record.data)).toBe(false);
++    }),
++  );
++
+   it.effect("creates without inspecting the agent, which may fetch the registry", () =>
+diff --git a/packages/provider-acp-registry/src/server/driver.ts b/packages/provider-acp-registry/src/server/driver.ts
+index 46d8ed3219aa48ad9ccb4495e90f8297a91e2afb..0b954c2201d61c2f74a0e58bfabbc57056c93cd0 100644
+--- a/packages/provider-acp-registry/src/server/driver.ts
++++ b/packages/provider-acp-registry/src/server/driver.ts
+@@ -66,2 +66,3 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
+ import * as AcpRegistryAuth from "./auth.ts";
++import { devinFilterOptionIds, runDevinFilter, supportsDevinFilter } from "./devinPromptFilter.ts";
+ import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
+@@ -306,2 +307,3 @@ function baseSnapshot(
+     supportsTextGeneration: false,
++    ...(supportsDevinFilter(input.settings) ? { promptFilterOptionIds: devinFilterOptionIds } : {}),
+     enabled: input.settings.enabled,
+@@ -1013,3 +1015,14 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
+       orchestrationAdapter,
+-      textGeneration: makeUnsupportedTextGeneration(),
++      textGeneration: supportsDevinFilter(effectiveConfig)
++        ? {
++            ...makeUnsupportedTextGeneration(),
++            generateTranscriptionPostProcessing: (input) =>
++              provideAcpManagementServices(
++                runDevinFilter(effectiveConfig, processEnvironment, input).pipe(
++                  Effect.provideService(FileSystem.FileSystem, fileSystem),
++                  Effect.provideService(Path.Path, path),
++                ),
++              ),
++          }
++        : makeUnsupportedTextGeneration(),
+       acpSessionManagement: {
