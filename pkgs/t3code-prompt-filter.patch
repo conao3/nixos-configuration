@@ -2528,7 +2528,7 @@ index 229ac99e3a756abd7beca111d54a984ccc26f183..53d7ebd6781e44140332f722826937ad
                                  }
                                  canResume={canResume}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 85a7f6173bf9642eb037a2c769aa435935cf1f26..a9753201100570fb74eef31d46351c2aafbaf775 100644
+index 85a7f6173bf9642eb037a2c769aa435935cf1f26..5511b39931c42d2841fa1db946a0f4fc05dd0358 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
@@ -2617,11 +2617,12 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..a9753201100570fb74eef31d46351c2a
    // A compact footer gives the dictation capsule the whole row beside the send button.
    const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
    const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
-@@ -4107,6 +4165,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4107,6 +4165,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      keepFullHistory={props.keepFullHistory}
                      onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                    >
 +                    <ComposerPromptFilterButton
++                      key={composerDraftTargetKey}
 +                      promptFilter={promptFilter}
 +                      picker={{
 +                        environmentId,
@@ -2639,10 +2640,10 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..a9753201100570fb74eef31d46351c2a
                          <ComposerSpeechRecordingPill
 diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81aca328bb
+index 0000000000000000000000000000000000000000..16ddb913bd45cab75a673c1af2e7301b4bf622dc
 --- /dev/null
 +++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,217 @@
 +import {
 +  promptFilterModel,
 +  promptFilterModelId,
@@ -2655,6 +2656,7 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +
 +import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 +import { Spinner } from "../ui/spinner";
++import { Switch } from "../ui/switch";
 +import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 +import { ComposerControl } from "./ComposerControl";
 +import { ProviderModelPicker } from "./ProviderModelPicker";
@@ -2685,6 +2687,8 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +  const { available, manifest, isFiltering, selectedInputOption, selectedOutputOption } =
 +    promptFilter;
 +  const [open, setOpen] = useState(false);
++  const [lastInput, setLastInput] = useState<string | null>(null);
++  const [lastOutput, setLastOutput] = useState<string | null>(null);
 +  if (!available) return null;
 +
 +  const title = manifest.name ?? gt("Prompt filter");
@@ -2733,7 +2737,8 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +      <PopoverPopup side="top" align="end" width="md" className="space-y-3 px-3">
 +        <FilterOptions
 +          title={gt("Input filter (You → Agent)")}
-+          offLabel={gt("Off")}
++          lastId={lastInput}
++          remember={setLastInput}
 +          picker={manifest.supportsModelSelection ? picker : null}
 +          options={promptFilter.inputOptions}
 +          selectedId={promptFilter.selectedInputOptionId}
@@ -2741,7 +2746,8 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +        />
 +        <FilterOptions
 +          title={gt("Output filter (Agent → You)")}
-+          offLabel={gt("Off")}
++          lastId={lastOutput}
++          remember={setLastOutput}
 +          picker={manifest.supportsModelSelection ? picker : null}
 +          options={promptFilter.outputOptions}
 +          selectedId={promptFilter.selectedOutputOptionId}
@@ -2765,33 +2771,58 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +
 +function FilterOptions({
 +  title,
-+  offLabel,
++  lastId,
++  remember,
 +  picker,
 +  options,
 +  selectedId,
 +  onSelect,
 +}: {
 +  title: string;
-+  offLabel: string;
++  lastId: string | null;
++  remember: (id: string | null) => void;
 +  picker: Picker | null;
 +  options: ReadonlyArray<PromptFilterOption>;
 +  selectedId: string | null;
 +  onSelect: (optionId: string | null) => void;
 +}) {
 +  const gt = useGT();
-+  const selection = promptFilterModel(selectedId);
++  const [pickerOpen, setPickerOpen] = useState(false);
++  const id = selectedId ?? lastId ?? (picker ? null : (options[0]?.id ?? null));
++  const selection = promptFilterModel(id);
++  const label = options.find((option) => option.id === id)?.label ?? gt("Choose model");
 +  const entry = picker?.instanceEntries.find((item) => item.instanceId === selection?.instanceId);
 +  return (
 +    <fieldset className="min-w-0 space-y-1">
-+      <legend className="text-xs font-medium text-muted-foreground">{title}</legend>
++      <div className="flex items-center justify-between gap-2">
++        <span className="text-xs font-medium text-muted-foreground">{title}</span>
++        <Switch
++          aria-label={title}
++          size="sm"
++          checked={selectedId !== null}
++          disabled={!picker && id === null}
++          onCheckedChange={(checked) => {
++            if (!checked) {
++              remember(selectedId);
++              onSelect(null);
++            } else if (id !== null) {
++              onSelect(id);
++            } else {
++              setPickerOpen(true);
++            }
++          }}
++        />
++      </div>
 +      <div className="flex flex-wrap items-center gap-1">
-+        {picker && (
++        {picker ? (
 +          <ProviderModelPicker
 +            {...picker}
 +            lockedProvider={null}
++            open={pickerOpen}
++            onOpenChange={setPickerOpen}
 +            activeInstanceId={selection?.instanceId ?? picker.activeInstanceId}
 +            model={selection?.model ?? ""}
-+            {...(selection ? {} : { triggerLabel: gt("Choose model") })}
++            {...(selection ? {} : { triggerLabel: label })}
 +            getModelDisabledReason={(id, model) => {
 +              const provider = picker.instanceEntries.find((item) => item.instanceId === id);
 +              if (
@@ -2807,6 +2838,8 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +              onSelect(promptFilterModelId(pickModelSelection(selection, id, model)))
 +            }
 +          />
++        ) : (
++          <span className="text-xs">{label}</span>
 +        )}
 +        {entry && selection && (
 +          <TraitsPicker
@@ -2823,29 +2856,6 @@ index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81
 +              )
 +            }
 +          />
-+        )}
-+        {selection ? (
-+          <button
-+            type="button"
-+            className="ml-auto rounded px-2 py-1 text-xs hover:bg-accent"
-+            onClick={() => onSelect(null)}
-+          >
-+            {offLabel}
-+          </button>
-+        ) : (
-+          <select
-+            aria-label={title}
-+            className="min-w-0 max-w-full rounded-md bg-background px-1 py-1 text-xs"
-+            value={selectedId ?? ""}
-+            onChange={(event) => onSelect(event.target.value || null)}
-+          >
-+            <option value="">{offLabel}</option>
-+            {options.map((option) => (
-+              <option key={option.id} value={option.id} title={option.description}>
-+                {option.label}
-+              </option>
-+            ))}
-+          </select>
 +        )}
 +      </div>
 +    </fieldset>
