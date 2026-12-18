@@ -81,15 +81,16 @@ def record(items, key, sample):
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
-    points = items.get(key, {}).get("usageHistory", [])
+    field, value = ("usageHistory", "used") if "used" in sample else ("history", "left")
+    points = items.get(key, {}).get(field, [])
     if points and points[-1][0] > at:
         return
-    sample["usageHistory"] = [[t, v] for t, v in points if cutoff <= t < at]
-    sample["usageHistory"].append([at, sample["used"]])
+    sample[field] = [[t, v] for t, v in points if cutoff <= t < at]
+    sample[field].append([at, sample[value]])
     items[key] = sample
 
 
-def update_duet(state, promo_script):
+def update_duet(state):
     items = state["items"]
     try:
         path = Path.home() / ".local/share/claude-usage/duet.json"
@@ -102,15 +103,34 @@ def update_duet(state, promo_script):
         if "duet" in items:
             items["duet"]["error"] = True
 
-    # The Claude CLI reports the plan share, but only the web UI shows credits.
+
+def update_browser(state, attempt, keys, fetch):
+    items = state["items"]
     # Throttle browser visits independently of the dashboard's 3-minute timer.
     current = int(time.time())
-    if current - state.get("promoAttempt", 0) < 14 * 60:
+    if current - state.get(attempt, 0) < 14 * 60:
         return
-    state["promoAttempt"] = current
-    keys = ("duetWeek", "duetDay")
+    state[attempt] = current
     try:
-        result = subprocess.check_output(
+        meters = fetch()
+        for key in keys:
+            record(items, key, meters[key])
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ) as exc:
+        print(f"{attempt}: {type(exc).__name__}", file=sys.stderr)
+        for key in keys:
+            if key in items:
+                items[key]["error"] = True
+
+
+def duet_credits(script):
+    return json.loads(
+        subprocess.check_output(
             [
                 "ssh",
                 "-o",
@@ -121,26 +141,13 @@ def update_duet(state, promo_script):
                 "python3",
                 "-",
             ],
-            input=promo_script.read_bytes(),
+            input=script.read_bytes(),
             timeout=40,
         )
-        meters = json.loads(result)
-        for key in keys:
-            record(items, key, meters[key])
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        ValueError,
-        TypeError,
-        KeyError,
-    ) as exc:
-        print(f"Duet credits: {type(exc).__name__}", file=sys.stderr)
-        for key in keys:
-            if key in items:
-                items[key]["error"] = True
+    )
 
 
-def update(widget, output, promo_script):
+def update(widget, output, script):
     sources = {
         name: gist
         for gist, name in re.findall(
@@ -171,7 +178,16 @@ def update(widget, output, promo_script):
                 if name in items:
                     items[name]["error"] = True
 
-    update_duet(state, promo_script)
+    update_duet(state)
+    update_browser(
+        state,
+        "geminiAttempt",
+        ("geminiFiveHour", "geminiWeek"),
+        lambda: get(sys.executable, script, "gemini"),
+    )
+    update_browser(
+        state, "promoAttempt", ("duetWeek", "duetDay"), lambda: duet_credits(script)
+    )
     state["at"] = now()
     temp = output.with_suffix(".tmp")
     temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")))

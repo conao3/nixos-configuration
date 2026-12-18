@@ -21,17 +21,18 @@ in
   };
 
   systemd.user.services.llm-usage-refresh = {
-    description = "Collect weekly AI quotas and Dots queue status";
+    description = "Collect AI quotas and Dots queue status";
     unitConfig.ConditionUser = "conao";
     path = [
       pkgs.gh
       pkgs.openssh
+      inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default
       cwire
     ];
     serviceConfig = {
       Type = "oneshot";
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${dashboard}";
-      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json ${./promo.py}";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json ${./meters.py}";
     };
   };
 
