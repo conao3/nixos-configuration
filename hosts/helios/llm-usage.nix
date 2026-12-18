@@ -40,6 +40,13 @@ in
           [ -s "$state" ] || echo '{"points":[]}' > "$state"
 
           now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
+          # Keep the plan breakdown local. The widget Gist only needs totals.
+          echo "$raw" | ${pkgs.jq}/bin/jq -c --arg now "$now" '
+            .Raw.RateLimits |
+            {time: $now, reset: .SevenDay.ResetsAt,
+             used: ([.SevenDayBreakdown.Rows[]? | select(.Key == "claude_duet") | .PercentOfLimit] | first)}
+          ' > "$state_dir/duet.tmp" && ${pkgs.coreutils}/bin/mv "$state_dir/duet.tmp" "$state_dir/duet.json"
+
           util=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.seven_day.utilization')
           history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$util" \
             '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1

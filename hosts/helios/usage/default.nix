@@ -25,12 +25,13 @@ in
     unitConfig.ConditionUser = "conao";
     path = [
       pkgs.gh
+      pkgs.openssh
       cwire
     ];
     serviceConfig = {
       Type = "oneshot";
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${dashboard}";
-      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json ${./promo.py}";
     };
   };
 
