@@ -241,6 +241,21 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "pkgs/pick-model/model-routes.toml")
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "unrelated.txt")
 
+    def test_dots_uses_pinned_settings_outside_t3(self) -> None:
+        route = {
+            "id": "dots-primary", "class": "dots", "provider": "dots", "launch": "dots",
+            "model": "test-model", "fixed_effort": "max", "status": "available",
+        }
+        pick_model.save([*pick_model.load(), route])
+        result, _ = self.run_command("pick", "dots")
+        self.assertEqual(json.loads(result), {
+            "route": "dots-primary", "launch": "dots", "model": "test-model", "reasoning_effort": "max",
+        })
+        self.assertFalse(self.last_path.exists())
+        self.assertEqual(pick_model.resolve_t3_routes("dots", t3_dir=self.t3_dir)[0], [])
+        with self.assertRaisesRegex(SystemExit, "no usable route"):
+            self.run_command("board", "dots", "--harness", "t3")
+
     def test_resolve_is_deterministic_and_ignores_last_json(self) -> None:
         write_json(self.last_path, {"opus:sol": "opus-codex", "opus:opus": "opus-claude"})
         for _ in range(3):

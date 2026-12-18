@@ -21,6 +21,7 @@ highest version among the provider's models in the orchestrator_capabilities
 JSON passed with --capabilities (`search` the series name when calling it).
 A delegate route with `fixed_effort` pins its reasoning level even when
 --effort is supplied. Other routes keep the requested level.
+A route with `launch = "dots"` gives the model and reasoning_effort for a Dots subagent.
 A route with `launch = "cli"` gives `command`, the argv of the headless CLI named
 by `provider` with its `model`; append the instruction as the last argument.
 A route with `launch = "api"` gives `endpoint`, `key_file` and `model` for an
@@ -291,7 +292,7 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
             continue
         provider = route["provider"]
         record = {"route": route["id"], "provider": provider, "launch": route["launch"]}
-        if route["launch"] in ("cli", "api"):
+        if route["launch"] in ("cli", "api", "dots"):
             evaluated.append({**record, "usable": False, "reason": "not a T3 Code delegate route"})
             continue
         if route["id"] in skip_set:
@@ -416,7 +417,7 @@ def cmd_board(args):
     if not routes:
         sys.exit(f"no route of the class {args.cls!r}")
     for route in routes:
-        if route["launch"] in ("cli", "api") or not usable(route, now) or route["provider"] in args.skip_provider:
+        if route["launch"] in ("cli", "api", "dots") or not usable(route, now) or route["provider"] in args.skip_provider:
             continue
         if args.harness == "claudecodeweb":
             if route["provider"].startswith("claude_"):
@@ -472,6 +473,14 @@ def cmd_pick(args):
         if route["launch"] == "agent":
             remember(route)
             print(json.dumps({"route": route["id"], "launch": "agent", "model": route["series"]}))
+            return
+        if route["launch"] == "dots":
+            print(json.dumps({
+                "route": route["id"],
+                "launch": "dots",
+                "model": route["model"],
+                "reasoning_effort": route["fixed_effort"],
+            }))
             return
         if route["launch"] == "cli":
             command = CLI_COMMANDS[route["provider"]](route["model"])
