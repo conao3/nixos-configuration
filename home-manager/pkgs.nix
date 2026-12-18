@@ -3,6 +3,7 @@
   lib,
   system,
   inputs,
+  osConfig ? null,
   ...
 }:
 {
@@ -57,7 +58,11 @@
       mo = pkgs.callPackage ../pkgs/mo.nix { };
       outbound-manifest = inputs.outbound-manifest.packages.${system}.default;
       portless = pkgs.callPackage ../pkgs/portless.nix { };
-      rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix { };
+      rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix {
+        excludedSinkNames = lib.optionals (osConfig != null && osConfig.networking.hostName == "conao-nixos-eos") [
+          "HDMI"
+        ];
+      };
       sanlab = inputs.sanlab.packages.${system}.cli;
       sanmemory = inputs.sanmemory.packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
