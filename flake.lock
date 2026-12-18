@@ -1216,11 +1216,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797486153,
-        "narHash": "sha256-OJCu+FEL8hpJlSKFOlFK5W0ELtHSzhYBfcxhOBdjcGU=",
+        "lastModified": 1797568104,
+        "narHash": "sha256-t171pp0T4YtN8ORASFkX8Vuq76lbD12hj1QpdAaHvQ8=",
         "owner": "conao3",
         "repo": "gh-lookout",
-        "rev": "a0fbb74e3f69ef915916add8471cc689581e3883",
+        "rev": "d63a1239a172f333dba5ace206823f738d5154c9",
         "type": "github"
       },
       "original": {
