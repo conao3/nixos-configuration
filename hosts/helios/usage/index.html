@@ -214,9 +214,7 @@
     }
     .duet h3 {
       font-size: 14px;
-      margin: 12px 0 6px;
-      border-top: 1px solid #2e4749;
-      padding-top: 12px;
+      margin: 0 0 10px;
     }
     .duet .meter + .meter {
       margin-top: 14px;
@@ -329,7 +327,7 @@
   <script>
     const el = (id) => document.getElementById(id);
     const labels = {
-      claude: "Claude",
+      claude: "Claude（Duet と共有）",
       codex: "Codex",
       devin: "Devin",
       muse: "Muse",
@@ -474,10 +472,9 @@
       return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="#99d4ff" stroke-width="1.7" stroke-dasharray="6 4"/>
         <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="#99d4ff" stroke-width="1.4"/>`;
     }
-    // Duet reports a share of the Claude allowance or an amount in USD.
-    // Store raw observations, but use remaining percentages throughout the UI.
-    function duetLeft(d, used) {
-      return Math.min(100, Math.max(0, 100 * (1 - used / (d.limit || 100))));
+    // Only promotional credits have a separate limit. Duet plan use is part of Claude.
+    function creditLeft(d, used) {
+      return Math.min(100, Math.max(0, 100 * (1 - used / d.limit)));
     }
     function duetPoints(d) {
       return d.usageHistory?.length ? d.usageHistory : [[Date.parse(d.time), d.used]];
@@ -486,8 +483,8 @@
       return +value.toFixed(2) + "%";
     }
     function duetValue(d, used) {
-      const pct = percent(duetLeft(d, used));
-      return d.limit ? pct + "（$" + Math.max(0, d.limit - used).toFixed(2) + "）" : pct;
+      const pct = percent(creditLeft(d, used));
+      return pct + "（$" + Math.max(0, d.limit - used).toFixed(2) + "）";
     }
     function duetChart(name, d, end) {
       const points = duetPoints(d).filter(([t]) => t >= end - d.period && t <= end);
@@ -497,10 +494,9 @@
       const last = points.at(-1)[0];
       const single = first === last;
       const x = (t) => (single ? 160 : 5 + (310 * (t - first)) / (last - first));
-      const y = (used) => 59 - (51 * duetLeft(d, used)) / 100;
+      const y = (used) => 59 - (51 * creditLeft(d, used)) / 100;
       const line = points.map(([t, v]) => x(t).toFixed(2) + " " + y(v).toFixed(2)).join(" ");
       const date = new Date(first).toDateString() !== new Date(last).toDateString();
-      const label = d.limit ? "残量" : "Duet 分のみ";
       const marks = points.length <= 16 ? points : [points.at(-1)];
       return `<div class="chart plot" data-origin="${origin ?? ""}">
         <span class="scale" style="top:2px">100%</span>
@@ -516,15 +512,16 @@
           }
           ${marks.map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="3" fill="#e6f6ff"/>`).join("")}
         </svg>
-        <div class="axis"><span>${fmt(first, date)}</span><output>${label}</output><span>${single ? "初回" : fmt(last, date)}</span></div>
+        <div class="axis"><span>${fmt(first, date)}</span><output>残量</output><span>${single ? "初回" : fmt(last, date)}</span></div>
         <i class="cursor" hidden></i>
         <input type="range" aria-label="${name}の残量履歴" min="${first}" max="${last}" value="${last}" step="any"/>
       </div>`;
     }
     function credit(key, title, d, end) {
-      if (!d) return `<p>${title}　取得できません</p>`;
+      if (!Number.isFinite(d?.limit) || d.limit <= 0 || !Number.isFinite(d.used))
+        return `<p>${title}　取得できません</p>`;
       const expired = Date.parse(d.reset) <= end;
-      const left = duetLeft(d, d.used);
+      const left = creditLeft(d, d.used);
       const reset = expired
         ? "次の集計待ち"
         : d.reset
@@ -538,23 +535,14 @@
       </div>`;
     }
     function duet(items, end) {
-      const plan = items.duet;
-      const active = plan && Date.parse(plan.reset) > end;
-      const shared = items.claude;
-      const balance = shared && Date.parse(shared.reset) > end ? percent(shared.left) : "—";
       return `<article class="duet">
-        <div data-service="duet">
-          <div class="line"><strong>Claude Duet</strong><b>共有残量 ${balance}</b></div>
-          <div class="info"><span>Duet 分だけを引くと ${active ? duetValue(plan, plan.used) : "—"}</span>${plan ? stamp(plan, 35) : "取得できません"}</div>
-          ${plan ? duetChart("Claude Duet", plan, end) : ""}
-        </div>
-        <h3>Duet プロモクレジット</h3>
+        <h3>Claude Duet プロモクレジット</h3>
         ${credit("duetWeek", "週間", items.duetWeek, end)}
         ${credit("duetDay", "24時間", items.duetDay, end)}
         <small class="note">○ 開始時は残量100%　破線は初回計測までの目安</small>
       </article>`;
     }
-    function row(k, d, end) {
+    function row(k, d, end, duetPlan) {
       const name = labels[k];
       if (!d || !Number.isFinite(d.left) || !Date.parse(d.reset))
         return "<article>" + name + "　取得できません</article>";
@@ -572,6 +560,16 @@
             ? "#ffbe77"
             : "#83e6c0";
       let extra = "";
+      if (
+        k === "claude" &&
+        !expired &&
+        Number.isFinite(duetPlan?.used) &&
+        Date.parse(duetPlan.reset) === Date.parse(d.reset) &&
+        !duetPlan.error &&
+        end - Date.parse(duetPlan.time) < 35 * 60000
+      ) {
+        extra = "Duet で週間上限の " + percent(duetPlan.used) + " を使用";
+      }
       if (d.tokens != null)
         extra = "追加トークン　残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億";
       if (d.end && Date.parse(d.end) < Date.parse(d.reset)) extra = "契約期間の終了　" + fmt(d.end);
@@ -607,7 +605,7 @@
     function renderCharts(items) {
       const now = Date.now();
       el("list").innerHTML = Object.keys(labels)
-        .map((k) => row(k, items[k], now) + (k === "claude" ? duet(items, now) : ""))
+        .map((k) => row(k, items[k], now, items.duet) + (k === "claude" ? duet(items, now) : ""))
         .join("");
       for (const input of el("list").querySelectorAll("input")) {
         const box = input.parentElement;
