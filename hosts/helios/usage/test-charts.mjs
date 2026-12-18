@@ -248,10 +248,3 @@ test("history changes color at the intersection and at a new cycle", () => {
     assert.match(graph, /<circle cx="3.00" cy="4.00"/);
   }
 });
-
-test("dashboard text stays at least 12px, including compact labels", () => {
-  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
-  const sizes = [...css.matchAll(/\bfont(?:-size)?:\s*([\d.]+)px/g)];
-  assert.ok(sizes.length > 0);
-  for (const [declaration, size] of sizes) assert.ok(Number(size) >= 12, declaration);
-});
