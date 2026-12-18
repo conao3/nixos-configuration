@@ -1,9 +1,12 @@
-"""Read just the two Duet credit meters from the signed-in browser on eos."""
+"""Read Gemini app limits on helios or Duet credits on eos."""
 
 import datetime as dt
 import json
 import re
 import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 READ_METERS = r"""async () => {
@@ -34,19 +37,19 @@ def browser(*args, data=None):
     return json.loads(result.stdout)
 
 
-def read_meters():
+def read_meters(url, script):
     session = browser("session", "create-session")["SessionId"]
     try:
         steps = [
             {
                 "Type": "tool",
                 "Name": "navigate_page",
-                "Args": {"url": "https://claude.ai/settings/usage"},
+                "Args": {"url": url},
             },
             {
                 "Type": "tool",
                 "Name": "evaluate_script",
-                "Args": {"function": READ_METERS},
+                "Args": {"function": script},
             },
         ]
         response = browser(
@@ -103,8 +106,80 @@ def meter(text, now, days):
     }
 
 
+READ_GEMINI = r"""async () => {
+  const account = EXPECTED_ACCOUNT;
+  for (let i = 0; i < 40; i++) {
+    const active = [...document.querySelectorAll("a[aria-label]")].some(
+      a => a.ariaLabel.toLowerCase().split(/[\s(),]+/).includes(account)
+    );
+    const meters = ["current", "weekly"].map(
+      key => document.querySelector('[data-testid="' + key + '-usage"]')?.innerText
+    );
+    if (active && meters.every(text => text?.includes("%"))) {
+      return {meters, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}"""
+
+
+def gemini_meter(text, now, hours):
+    match = re.search(r"([\d.]+)%\s*使用中", text)
+    if not match or not 0 <= (used := float(match[1])) <= 100:
+        raise ValueError("Gemini usage unavailable")
+
+    # A new window may have no reset time until the first request.
+    reset = None
+    clock = re.search(r"(\d{1,2}):(\d\d)\s*にリセット", text)
+    if clock:
+        reset = now.replace(
+            hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0
+        )
+        if hours == 168:
+            date = re.search(r"(\d+)月(\d+)日", text)
+            if not date:
+                raise ValueError("Missing weekly reset date")
+            month, day = map(int, date.groups())
+            reset = reset.replace(
+                year=now.year + (month < now.month), month=month, day=day
+            )
+        elif reset < now:
+            reset += dt.timedelta(days=1)
+        if not now < reset <= now + dt.timedelta(hours=hours):
+            raise ValueError("Gemini reset outside quota window")
+    return {
+        "time": now.isoformat(timespec="seconds"),
+        "reset": reset.isoformat() if reset else None,
+        "period": hours * 3600000,
+        "left": round(100 - used, 2),
+    }
+
+
+def gemini():
+    profile = Path.home() / ".local/share/cwire/gemini/conao3/profile.json"
+    email = json.loads(profile.read_text())["Email"].lower()
+    if "@" not in email:
+        raise ValueError("Missing Gemini account")
+    result = read_meters(
+        "https://gemini.google.com/usage?" + urlencode({"authuser": email, "hl": "ja"}),
+        READ_GEMINI.replace("EXPECTED_ACCOUNT", json.dumps(email)),
+    )
+    if not result:
+        raise ValueError("Gemini usage unavailable")
+    now = dt.datetime.now(ZoneInfo(result["zone"]))
+    current, weekly = result["meters"]
+    return {
+        "geminiFiveHour": gemini_meter(current, now, 5),
+        "geminiWeek": gemini_meter(weekly, now, 168),
+    }
+
+
 if __name__ == "__main__":
-    result = read_meters()
+    if sys.argv[1:] == ["gemini"]:
+        print(json.dumps(gemini()))
+        sys.exit(0)
+    result = read_meters("https://claude.ai/settings/usage", READ_METERS)
     if not result:
         raise SystemExit("Duet credit meters unavailable")
     now = dt.datetime.now(ZoneInfo(result["zone"]))
