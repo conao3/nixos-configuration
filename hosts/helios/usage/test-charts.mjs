@@ -42,7 +42,7 @@ test("both credit windows and weekly balances fall from full through half to emp
       usageHistory: times.map((t, i) => [t, (limit * i) / 2]),
     });
     assert.equal(promo.left, 0);
-    assert.equal(promo.history[1][2], limit / 2);
+    assert.equal(promo.history[1][1], 50);
     meters.push(promo);
   }
   for (const data of meters) {
@@ -156,10 +156,12 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.doesNotMatch(out, /class="chart"|%/);
 });
 
-test("only the expanded chart has a slider and it only indexes readings", () => {
+test("expanded history keeps its time labels without a slider or cursor", () => {
   const data = { ...sample, history: times.map((t, i) => [t, 100 - 50 * i]) };
   const m = page.meter("codex", "Codex", "週間", data, end);
-  assert.doesNotMatch(page.cell(m), /type="range"/);
-  assert.match(page.plot(m, true), /min="0" max="2" value="2"/);
-  assert.match(page.plot({ ...m, d: sample }, true), /min="0" max="0" value="0"/);
+  const expanded = page.plot(m, true);
+  assert.match(expanded, /<polyline /);
+  const start = page.fmt(Date.parse(data.reset) - data.period);
+  assert.ok(expanded.includes(`<span>${start}</span><span>${page.fmt(end)}</span>`));
+  assert.doesNotMatch(expanded + page.cell(m), /<input|<output|class="cursor"/);
 });
