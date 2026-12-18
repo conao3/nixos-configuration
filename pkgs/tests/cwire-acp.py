@@ -224,6 +224,22 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await s.devinbot("test"), "ok")
         self.assertTrue(s.call.call_args.kwargs["text"].startswith("[eos] "))
 
+    def test_dots_sender_note_boundaries(self):
+        def request(text, service="dots"):
+            return agent.request_text([{"type": "text", "text": text}], {}, service)
+
+        note = agent.T3_TOOL_NOTE
+        for text in (
+            "plain",
+            "quote: " + note,
+            note + " inline",
+            "[T3 Code: other]\n\nask",
+        ):
+            self.assertEqual(request(text), text)
+        self.assertEqual(request(note + "\n\nask", "gemini"), note + "\n\nask")
+        with self.assertRaises(ValueError):
+            request(note)
+
     async def test_dots(self):
         s = agent.Session("dots")
         s.job = "example"
@@ -235,8 +251,19 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             "run",
             AsyncMock(return_value={"model": "test", "reasoning_effort": "test"}),
         ):
-            self.assertEqual(await s.dots("test"), "ok")
+            text = (
+                "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n"
+                "<user_request>\n[T3 Code: this message came through T3 Code's tools, "
+                "not from the user typing in this chat.]\n\n18 + 24\n</user_request>"
+            )
+            await s.prompt(1, [{"type": "text", "text": text}])
+        sent = s.call.call_args_list[0].kwargs["text"]
+        self.assertIn("委任元エージェント", sent)
+        self.assertNotIn("T3 Code", sent)
+        self.assertIn(agent.SCOPE, sent)
+        self.assertTrue(sent.endswith("Plan only. Do not modify anything.\n18 + 24"))
         self.assertIn("test", s.call.call_args.args)
+        self.emit.assert_called_with(id=1, result={"stopReason": "end_turn"})
 
 
 if __name__ == "__main__":

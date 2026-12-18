@@ -26,6 +26,10 @@ MODELS = {
 PROFILE = ("--profile", "conao3")
 HOST = os.uname().nodename.removeprefix("conao-nixos-")
 LIMIT = 7200
+T3_TOOL_NOTE = (
+    "[T3 Code: this message came through T3 Code's tools, "
+    "not from the user typing in this chat.]"
+)
 ORCHESTRATE = """You coordinate other agents in T3 Code. For independent work you can
 return ONLY a JSON object {"delegate_task":[{"provider":"dots","task":"..."}]}
 with up to six private tasks. Providers: dots (review), duet (development VM),
@@ -80,7 +84,7 @@ async def run(*args, data=None, timeout=120, mcp=False):
     return result
 
 
-def request_text(blocks, state):
+def request_text(blocks, state, service=None):
     if not blocks or any(b.get("type") != "text" for b in blocks):
         raise ValueError("cwire requires a text request; attachments are unsupported")
     # T3 adds local orchestration and runtime instructions around the user task.
@@ -95,6 +99,12 @@ def request_text(blocks, state):
     if match:
         state["plan"] = "interaction mode: Plan" in match[1]
         first = match[2]
+    # Dots already identifies the delegating agent in its launch directive.
+    # Strip only the exact MCP preamble, leaving quoted text and other notes alone.
+    if service == "dots":
+        first = (
+            "" if first == T3_TOOL_NOTE else first.removeprefix(T3_TOOL_NOTE + "\n\n")
+        )
     if not first.strip():
         raise ValueError("Empty request")
     return first
@@ -220,7 +230,7 @@ class Session:
     async def dots(self, text):
         target = await run("pick-model", "pick", "dots")
         directive = (
-            f"親Dotへの起動指定: model={target['model']} reasoning_effort={target['reasoning_effort']} "
+            f"委任元エージェントから親Dotへの起動指定: model={target['model']} reasoning_effort={target['reasoning_effort']} "
             "を今回の新規起動で最初に明示指定する。過去の失敗だけを理由に省略しない。"
             "今回その強度を指定できない場合は同じモデルで指定可能な最高強度を使い、起動する。"
             "モデル非対応で実作業開始前の拒否に限り同系列の次の世代候補を試す。他系列は禁止。"
@@ -392,7 +402,7 @@ class Session:
         )
         try:
             async with asyncio.timeout(LIMIT):
-                text = request_text(blocks, self.state)
+                text = request_text(blocks, self.state, self.service)
                 self.save()
                 if self.state.get("plan"):
                     text = "Plan only. Do not modify anything.\n" + text
