@@ -540,6 +540,7 @@ def apply_filter(
     text: str,
     context: dict[str, Any] | None = None,
     direction: str = "input",
+    system_prompt: str = "",
 ) -> dict[str, Any]:
     norm_direction = normalize_direction(direction)
     if not text.strip():
@@ -549,7 +550,7 @@ def apply_filter(
     option = find_option(dir_cfg, option_id)
     agy_bin = resolve_agy_bin(config)
     token_file = resolve_token_file(config)
-    system_prompt = option.system_prompt or dir_cfg.system_prompt
+    system_prompt = system_prompt.strip() or option.system_prompt or dir_cfg.system_prompt
     prompt = build_filter_prompt(system_prompt, text, context, direction=norm_direction)
 
     started = time.monotonic()
@@ -614,6 +615,8 @@ def build_manifest(config: FilterConfig) -> dict[str, Any]:
     return {
         "name": config.name,
         "supportsModelSelection": True,
+        "inputSystemPrompt": config.input.system_prompt,
+        "outputSystemPrompt": config.output.system_prompt,
         "options": input_opts,
         "inputOptions": input_opts,
         "outputOptions": output_opts,
@@ -646,12 +649,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         context = payload.get("context") if isinstance(payload.get("context"), dict) else None
         direction = payload.get("direction", "input")
+        raw_prompt = payload.get("systemPrompt")
+        system_prompt = raw_prompt.strip() if isinstance(raw_prompt, str) else ""
         try:
             if args[0] == "prepare":
                 direction = normalize_direction(direction)
                 section = direction_config(config, direction)
                 prompt = build_filter_prompt(
-                    section.system_prompt, text, context, direction=direction
+                    system_prompt or section.system_prompt, text, context, direction=direction
                 )
                 prompt += '\n\nReturn only a JSON object with the rewritten text in the "transcription" string field.'
                 print(
@@ -691,6 +696,7 @@ def main(argv: list[str] | None = None) -> int:
                 text=text,
                 context=context,
                 direction=direction,
+                system_prompt=system_prompt,
             )
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)

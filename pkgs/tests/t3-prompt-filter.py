@@ -123,6 +123,58 @@ print(f"[{tag}:{model}] 変換済みテキスト")
                 (direction, "example", "main"),
             )
 
+    def test_prepare_session_prompt_replaces_only_instructions(self) -> None:
+        for direction, default in [
+            ("input", tpf.DEFAULT_INPUT_SYSTEM_PROMPT),
+            ("output", tpf.DEFAULT_OUTPUT_SYSTEM_PROMPT),
+        ]:
+            payload = {
+                "direction": direction,
+                "optionId": "t3-model:example",
+                "text": "Draft",
+                "context": {"threadTitle": "Thread"},
+            }
+            code, out, err = self.run_cli(["prepare"], stdin_text=json.dumps(payload))
+            self.assertEqual(code, 0, err)
+            original = json.loads(out)["prompt"]
+            self.assertTrue(original.startswith(default.strip()))
+            for override in ["指示1\n指示2", " \n "]:
+                payload["systemPrompt"] = override
+                code, out, err = self.run_cli(["prepare"], stdin_text=json.dumps(payload))
+                self.assertEqual(code, 0, err)
+                expected = override.strip() or default.strip()
+                self.assertEqual(
+                    json.loads(out)["prompt"], expected + original.removeprefix(default.strip())
+                )
+
+    def test_apply_session_prompt_takes_precedence_over_option(self) -> None:
+        (self.root / "config.toml").write_text(
+            """
+[output]
+system_prompt = "Direction prompt"
+
+[[output.option]]
+id = "custom"
+label = "Custom"
+model = "example"
+system_prompt = "Option prompt"
+""",
+            encoding="utf-8",
+        )
+        payload = {"direction": "output", "optionId": "custom", "text": "Draft"}
+        with mock.patch.object(tpf, "run_agy_filter", return_value="Clean") as run:
+            for fields, expected in [
+                ({"systemPrompt": "Session prompt"}, "Session prompt"),
+                ({"systemPrompt": " \n "}, "Option prompt"),
+                ({}, "Option prompt"),
+            ]:
+                code, _, err = self.run_cli(["apply"], stdin_text=json.dumps(payload | fields))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(
+                    run.call_args.kwargs["prompt"],
+                    tpf.build_filter_prompt(expected, "Draft", direction="output"),
+                )
+
     def test_manifest_lists_input_and_output_options(self) -> None:
         code, out, err = self.run_cli(["manifest"])
         self.assertEqual(code, 0, err)
@@ -204,6 +256,8 @@ model = "gemini-4-neon-high"
         self.assertEqual(code, 0, err)
         manifest = json.loads(out)
         self.assertEqual(manifest["name"], "Custom Dual Filter")
+        self.assertEqual(manifest["inputSystemPrompt"], "Custom input prompt")
+        self.assertEqual(manifest["outputSystemPrompt"], "Custom output prompt")
         self.assertEqual([o["id"] for o in manifest["inputOptions"]], ["fast"])
         self.assertEqual([o["id"] for o in manifest["outputOptions"]], ["deep"])
 
