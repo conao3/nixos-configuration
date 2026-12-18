@@ -77,6 +77,15 @@ test("one measurement gets a reset guide, never a fabricated observation", () =>
   }
 });
 
+test("round only displayed percentages, preserving readings and cents", () => {
+  const promo = page.promo({ ...sample, limit: 75, used: 0.74 });
+  const m = page.meter("duetDay", "Duet", "24時間", promo, end);
+  assert.equal(m.value, "99%");
+  assert.match(m.extra, /\$74\.26/);
+  assert.equal(page.readings(promo)[0][1], 100 * (1 - 0.74 / 75));
+  assert.equal(page.percent(99.5), "100%");
+});
+
 test("Duet plan usage never creates an additional balance", () => {
   const now = Date.now();
   const claude = { ...sample, time: iso(now - 60000), reset: iso(now + hour), left: 15 };
@@ -95,7 +104,7 @@ test("Duet plan usage never creates an additional balance", () => {
   assert.equal(meters.claude.value, "15%");
   assert.match(meters.claude.extra, /週間上限の 1%/);
   assert.equal(meters.duet, undefined);
-  assert.equal(meters.duetDay.value, "86.67%");
+  assert.equal(meters.duetDay.value, "87%");
   assert.equal(meters.duetWeek.value, "98%");
   assert.match(meters.duetDay.extra, /\$65\.00/);
   const missing = page.buildMeters({ claude, duet: { ...duet, error: true } }, now);
@@ -125,7 +134,7 @@ test("Gemini app charts have their own five-hour and weekly windows", () => {
   );
   assert.equal(meters.geminiFiveHour.value, "99%");
   assert.equal(meters.geminiWeek.value, "100%");
-  assert.equal(meters.antigravity.value, "0.27%");
+  assert.equal(meters.antigravity.value, "0%");
   for (const [m, hours] of [
     [meters.geminiFiveHour, 5],
     [meters.geminiWeek, 168],
