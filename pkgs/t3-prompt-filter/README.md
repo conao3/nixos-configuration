@@ -3,7 +3,7 @@
 Bidirectional call-center prompt filter plugin for T3 Code and standalone CLI.
 
 - **Input filter (human -> agent)**: rewrites raw human messages into calm, constructive, high-expectation prompts while preserving all technical details.
-- **Output filter (agent -> human)**: trims defensive filler and verbosity while preserving conclusions, file links, code blocks, errors, and next actions.
+- **Output filter (agent -> human)** translates replies into Japanese by default. It uses English for any part explicitly requested in English, including the entire reply when requested. It trims defensive filler and verbosity while preserving conclusions, file links, code blocks, errors, and next actions.
 
 In the T3 Code composer, Input and Output each have a model picker and model-specific controls. Each selection is saved per thread and uses the selected provider instance for text generation. Switch a filter on to choose a model. Switching it off clears the saved selection. While the same composer is open, switching it back on restores the previous model and options. The picker accepts providers that support text generation or prompt filtering.
 
