@@ -7,6 +7,8 @@ Bidirectional call-center prompt filter plugin for T3 Code and standalone CLI.
 
 In the T3 Code composer, Input and Output each have a model picker and model-specific controls. Each selection is saved per thread and uses the selected provider instance for text generation. Switch a filter on to choose a model. Switching it off clears the saved selection. While the same composer is open, switching it back on restores the previous model and options. The picker accepts providers that support text generation or prompt filtering.
 
+Open **Filter** and select **Instructions** under Input or Output to edit the instructions for this thread. Select **Save** to apply changes. **Reset to default** followed by **Save**, or saving an empty field, restores the configured default for that direction. Switching a filter off preserves its instructions. **Rewrite draft now** uses the input instructions.
+
 The Devin ACP Registry agent runs each filter in a separate in-process summarizer session without tools or MCP servers. It uses the selected model, thought level and speed. Session mode and approval options do not apply. A temporary data directory links to the instance's credentials and keeps generated summaries out of the regular Devin history. This capability applies only to prompt filters.
 
 The standalone CLI and preset filters use Antigravity (`gemini-4-hydrogen` / `gemini-4-neon`) with selectable effort presets (`low`, `medium`, `high`). `low` is the lowest effort Antigravity supports for Hydrogen and Neon.
@@ -19,13 +21,15 @@ T3 Code discovers a prompt filter plugin in this order:
 2. Executable file at `~/.t3/userdata/plugins/prompt-filter`.
 3. `DEFAULT_PROMPT_FILTER_COMMAND` embedded by `pkgs/t3code.nix`.
 
-A plugin executable implements two subcommands:
+A plugin executable implements these subcommands.
 
 - `<plugin> manifest` -> prints JSON:
   ```json
   {
     "name": "Call Center Filter",
     "supportsModelSelection": true,
+    "inputSystemPrompt": "...",
+    "outputSystemPrompt": "...",
     "options": [...],
     "inputOptions": [
       { "id": "hydrogen", "label": "Hydrogen (Low)", "description": "..." },
@@ -43,6 +47,8 @@ A plugin executable implements two subcommands:
   }
   ```
 - `<plugin> apply` -> reads JSON on stdin (`{ "direction": "input" | "output", "optionId", "text", "context" }`) and prints JSON on stdout (`{ "text", "changed" }`).
+
+The optional manifest fields `inputSystemPrompt` and `outputSystemPrompt` supply the defaults for the editors. The optional `systemPrompt` in an `apply` or `prepare` request overrides the corresponding instructions for that request. Conversation context and output formatting are added separately.
 
 For plugins advertising `supportsModelSelection`, T3 stores `t3-model:` followed by a JSON model selection (instance, model and options) as the option ID. For these selections, `prepare` takes the same request as `apply` and returns `{ prompt, timeoutMs }`. T3 requests structured output with a `transcription` string from the provider. Then `finish` receives the request plus `model`, `filtered` and `elapsedMs`, records history, and returns the same result as `apply`.
 
