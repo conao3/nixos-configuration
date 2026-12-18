@@ -3,6 +3,7 @@
   ../home-manager/features/cherry-studio.nix
   ../home-manager/features/codex-desktop.nix
   ../home-manager/features/dev-ca.nix
+  ../home-manager/features/dots-queue.nix
   ../home-manager/features/mpv.nix
   ../home-manager/features/onepassword.nix
   ../home-manager/features/overhear.nix
