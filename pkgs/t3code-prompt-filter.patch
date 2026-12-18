@@ -1707,16 +1707,21 @@ index 18ee960fc9e4db73f566ff74331b1dd9c54b79c1..5d680f75b0c911ceddafb3bb0b2fd706
  );
 diff --git a/apps/server/src/promptFilter/PromptFilterService.test.ts b/apps/server/src/promptFilter/PromptFilterService.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..55725ea5fb631f8f7b4eaf5b0bdbec4d3bf781be
+index 0000000000000000000000000000000000000000..acd689f589babb18fc9939b1782878d144ed3c7e
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.test.ts
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,206 @@
 +// @effect-diagnostics nodeBuiltinImport:off - The fixture writes and replaces a real executable.
 +import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 +import { tmpdir } from "node:os";
 +import { join } from "node:path";
 +
-+import { matchPromptFilterDirective, promptFilterOptionsForDirection } from "@t3tools/contracts";
++import {
++  promptFilterModelId,
++  ProviderInstanceId,
++  matchPromptFilterDirective,
++  promptFilterOptionsForDirection,
++} from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 +
@@ -1754,6 +1759,33 @@ index 0000000000000000000000000000000000000000..55725ea5fb631f8f7b4eaf5b0bdbec4d
 +});
 +
 +describe.skipIf(process.platform === "win32")("prompt filter executable", () => {
++  it.each(["input", "output"] as const)(
++    "dispatches the selected %s model and options",
++    async (direction) => {
++      await plugin(`
++      const request = JSON.parse(require("node:fs").readFileSync(0, "utf8") || "{}");
++      switch (process.argv[2]) {
++        case "manifest": console.log(JSON.stringify({ options: [], supportsModelSelection: true })); break;
++        case "prepare": console.log(JSON.stringify({ prompt: request.direction + ":" + request.text, timeoutMs: 5000 })); break;
++        case "finish": console.log(JSON.stringify({ text: request.model + ":" + request.filtered, changed: true })); break;
++        default: process.exit(1);
++      }
++    `);
++      const selection = {
++        instanceId: ProviderInstanceId.make("codex_personal"),
++        model: "example",
++        options: [{ id: "reasoningEffort", value: "high" }],
++      };
++      const generate = vi.fn(() => Effect.succeed("Clean"));
++      const request = { direction, optionId: promptFilterModelId(selection), text: "Draft" };
++      expect(await Effect.runPromise(apply(request, generate))).toEqual({
++        text: "example:Clean",
++        changed: true,
++      });
++      expect(generate).toHaveBeenCalledWith(selection, direction + ":Draft");
++    },
++  );
++
 +  it("caches a valid manifest and invalidates the cache when the executable changes", async () => {
 +    const command = await plugin(`
 +      require("node:fs").appendFileSync(__filename + ".calls", "manifest\\n");
@@ -1887,18 +1919,20 @@ index 0000000000000000000000000000000000000000..55725ea5fb631f8f7b4eaf5b0bdbec4d
 +});
 diff --git a/apps/server/src/promptFilter/PromptFilterService.ts b/apps/server/src/promptFilter/PromptFilterService.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e30c3d2bc
+index 0000000000000000000000000000000000000000..40e72c41b9d229547dc10a925d9afc8cd3a1ffdf
 --- /dev/null
 +++ b/apps/server/src/promptFilter/PromptFilterService.ts
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,317 @@
 +// @effect-diagnostics nodeBuiltinImport:off - Plugin discovery uses the local executable bit and the protocol uses Node child-process streams.
 +import { spawn } from "node:child_process";
 +import * as fs from "node:fs";
-+import { homedir } from "node:os";
++import { homedir, tmpdir } from "node:os";
 +import { join } from "node:path";
 +
 +import {
 +  type matchPromptFilterDirective,
++  type ModelSelection,
++  promptFilterModel,
 +  PromptFilterApplyRequest,
 +  PromptFilterApplyResult,
 +  type PromptFilterDirection,
@@ -1910,6 +1944,8 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +import * as Effect from "effect/Effect";
 +import * as Layer from "effect/Layer";
 +import * as Schema from "effect/Schema";
++
++import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 +
 +const DEFAULT_PROMPT_FILTER_COMMAND = "";
 +const MANIFEST_TTL_MS = 15_000;
@@ -1999,7 +2035,7 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +
 +function runPlugin<A>(
 +  command: string,
-+  operation: "manifest" | "apply",
++  operation: "manifest" | "apply" | "prepare" | "finish",
 +  timeoutMs: number,
 +  decode: (stdout: string) => Effect.Effect<A, Schema.SchemaError>,
 +  input?: string,
@@ -2086,6 +2122,7 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +          const value = {
 +            ...plugin,
 +            available:
++              plugin.supportsModelSelection === true ||
 +              (plugin.inputOptions ?? plugin.options).length > 0 ||
 +              (plugin.outputOptions ?? plugin.options).length > 0,
 +          };
@@ -2102,7 +2139,24 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +  );
 +});
 +
-+export const apply = Effect.fnUntraced(function* (request: PromptFilterApplyRequest) {
++type Generate = (
++  selection: ModelSelection,
++  prompt: string,
++) => Effect.Effect<string, PromptFilterError>;
++
++const decodePrepared = Schema.decodeUnknownEffect(
++  Schema.fromJsonString(
++    Schema.Struct({
++      prompt: Schema.String,
++      timeoutMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
++    }),
++  ),
++);
++
++export const apply = Effect.fnUntraced(function* (
++  request: PromptFilterApplyRequest,
++  generate?: Generate,
++) {
 +  if (request.text.trim().length === 0) return { text: request.text, changed: false };
 +
 +  const command = resolveCommand();
@@ -2114,7 +2168,36 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +    ...request,
 +    direction: request.direction ?? "input",
 +  }).pipe(Effect.mapError((cause) => new PromptFilterError({ detail: String(cause) })));
-+  return yield* runPlugin(command, "apply", 60_000, decodeApplyResult, input);
++  const selection = promptFilterModel(request.optionId);
++  if (!selection) return yield* runPlugin(command, "apply", 60_000, decodeApplyResult, input);
++  if (!generate || !(yield* manifest).supportsModelSelection) {
++    return yield* new PromptFilterError({
++      detail: "This filter does not support model selection.",
++    });
++  }
++  const { prompt, timeoutMs } = yield* runPlugin(command, "prepare", 5_000, decodePrepared, input);
++  const start = yield* Clock.currentTimeMillis;
++  const filtered = yield* generate(selection, prompt).pipe(
++    Effect.timeoutOrElse({
++      duration: timeoutMs,
++      orElse: () => Effect.fail(new PromptFilterError({ detail: "Prompt filter timed out." })),
++    }),
++  );
++  if (!filtered.trim())
++    return yield* new PromptFilterError({ detail: "Empty prompt filter result." });
++  const elapsedMs = (yield* Clock.currentTimeMillis) - start;
++  return yield* runPlugin(
++    command,
++    "finish",
++    5_000,
++    decodeApplyResult,
++    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
++      ...request,
++      model: selection.model,
++      filtered,
++      elapsedMs,
++    }).pipe(Effect.mapError((cause) => new PromptFilterError({ detail: String(cause) }))),
++  );
 +});
 +
 +export class PromptFilterService extends Context.Service<
@@ -2122,7 +2205,41 @@ index 0000000000000000000000000000000000000000..94cfbbb7cd77a60e1baee5b558dfc06e
 +  { readonly manifest: typeof manifest; readonly apply: typeof apply }
 +>()("t3/promptFilter/PromptFilterService") {}
 +
-+export const layer = Layer.succeed(PromptFilterService, { manifest, apply });
++export const layer = Layer.effect(
++  PromptFilterService,
++  Effect.gen(function* () {
++    const registry = yield* ProviderInstanceRegistry;
++    const generate: Generate = Effect.fnUntraced(function* (modelSelection, prompt) {
++      const instance = yield* registry.getInstance(modelSelection.instanceId);
++      const snapshot = instance && (yield* instance.snapshot.getSnapshot);
++      if (
++        !instance ||
++        !snapshot?.enabled ||
++        snapshot.supportsTextGeneration === false ||
++        snapshot.models.find((model) => model.slug === modelSelection.model)
++          ?.supportsTextGeneration === false
++      ) {
++        return yield* new PromptFilterError({
++          detail: "Filter model unavailable for text generation.",
++        });
++      }
++      const result = yield* instance.textGeneration
++        .generateTranscriptionPostProcessing({
++          cwd: tmpdir(),
++          modelSelection,
++          prompt,
++        })
++        .pipe(Effect.mapError((error) => new PromptFilterError({ detail: error.detail })));
++      return result.transcription;
++    });
++    return {
++      manifest,
++      apply: Effect.fn("PromptFilterService.apply")((request: PromptFilterApplyRequest) =>
++        apply(request, generate),
++      ),
++    };
++  }),
++);
 diff --git a/apps/server/src/promptFilter/http.ts b/apps/server/src/promptFilter/http.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..3fff8d3012207d4810fa6ca1aabf6881fc188418
@@ -2411,7 +2528,7 @@ index 229ac99e3a756abd7beca111d54a984ccc26f183..53d7ebd6781e44140332f722826937ad
                                  }
                                  canResume={canResume}
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 85a7f6173bf9642eb037a2c769aa435935cf1f26..814ea74f06ebe1878f23e5d91dfc6514e0ff3350 100644
+index 85a7f6173bf9642eb037a2c769aa435935cf1f26..a9753201100570fb74eef31d46351c2aafbaf775 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
 @@ -149,6 +149,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
@@ -2500,12 +2617,18 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..814ea74f06ebe1878f23e5d91dfc6514
    // A compact footer gives the dictation capsule the whole row beside the send button.
    const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
    const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
-@@ -4107,6 +4165,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -4107,6 +4165,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                      keepFullHistory={props.keepFullHistory}
                      onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                    >
 +                    <ComposerPromptFilterButton
 +                      promptFilter={promptFilter}
++                      picker={{
++                        environmentId,
++                        instanceEntries: providerInstanceEntries,
++                        modelOptionsByInstance,
++                        activeInstanceId: selectedInstanceId,
++                      }}
 +                      compact={isComposerPrimaryActionsCompact || isMobileViewport}
 +                      disabled={!canOperateThread}
 +                      canRewrite={canRewritePrompt}
@@ -2516,38 +2639,43 @@ index 85a7f6173bf9642eb037a2c769aa435935cf1f26..814ea74f06ebe1878f23e5d91dfc6514
                          <ComposerSpeechRecordingPill
 diff --git a/apps/web/src/components/chat/ComposerPromptFilterButton.tsx b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190e6f81722
+index 0000000000000000000000000000000000000000..5a4589edea0a948b3df85aaf5bdd2e81aca328bb
 --- /dev/null
 +++ b/apps/web/src/components/chat/ComposerPromptFilterButton.tsx
-@@ -0,0 +1,140 @@
-+import type { PromptFilterOption } from "@t3tools/contracts";
+@@ -0,0 +1,208 @@
++import {
++  promptFilterModel,
++  promptFilterModelId,
++  type PromptFilterOption,
++} from "@t3tools/contracts";
++import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 +import { useGT } from "gt-react";
 +import { SparklesIcon } from "lucide-react";
++import { useState, type ComponentProps } from "react";
 +
-+import {
-+  Menu,
-+  MenuGroup,
-+  MenuGroupLabel,
-+  MenuItem,
-+  MenuPopup,
-+  MenuRadioGroup,
-+  MenuRadioItem,
-+  MenuSeparator,
-+  MenuTrigger,
-+} from "../ui/menu";
++import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 +import { Spinner } from "../ui/spinner";
 +import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 +import { ComposerControl } from "./ComposerControl";
++import { ProviderModelPicker } from "./ProviderModelPicker";
++import { TraitsPicker } from "./TraitsPicker";
 +import type { PromptFilter } from "./usePromptFilter";
++
++type Picker = Pick<
++  ComponentProps<typeof ProviderModelPicker>,
++  "environmentId" | "instanceEntries" | "modelOptionsByInstance" | "activeInstanceId"
++>;
 +
 +export function ComposerPromptFilterButton({
 +  promptFilter,
++  picker,
 +  compact,
 +  disabled,
 +  canRewrite,
 +  onRewrite,
 +}: {
 +  promptFilter: PromptFilter;
++  picker: Picker;
 +  compact: boolean;
 +  disabled: boolean;
 +  canRewrite: boolean;
@@ -2556,6 +2684,7 @@ index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190
 +  const gt = useGT();
 +  const { available, manifest, isFiltering, selectedInputOption, selectedOutputOption } =
 +    promptFilter;
++  const [open, setOpen] = useState(false);
 +  if (!available) return null;
 +
 +  const title = manifest.name ?? gt("Prompt filter");
@@ -2568,11 +2697,11 @@ index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190
 +  const selectionLabel = [inputLabel, outputLabel].filter(Boolean).join(" · ");
 +  const labelClass = compact ? "max-w-16 truncate" : "max-w-28 truncate";
 +  return (
-+    <Menu>
++    <Popover open={open} onOpenChange={setOpen}>
 +      <Tooltip>
 +        <TooltipTrigger
 +          render={
-+            <MenuTrigger
++            <PopoverTrigger
 +              disabled={disabled || isFiltering}
 +              render={
 +                <ComposerControl
@@ -2596,15 +2725,16 @@ index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190
 +              ) : (
 +                !compact && gt("Filter")
 +              )}
-+            </MenuTrigger>
++            </PopoverTrigger>
 +          }
 +        />
 +        <TooltipPopup side="top">{selectionLabel || title}</TooltipPopup>
 +      </Tooltip>
-+      <MenuPopup side="top" align="end">
++      <PopoverPopup side="top" align="end" width="md" className="space-y-3 px-3">
 +        <FilterOptions
 +          title={gt("Input filter (You → Agent)")}
 +          offLabel={gt("Off")}
++          picker={manifest.supportsModelSelection ? picker : null}
 +          options={promptFilter.inputOptions}
 +          selectedId={promptFilter.selectedInputOptionId}
 +          onSelect={promptFilter.setSelectedInputOptionId}
@@ -2612,52 +2742,113 @@ index 0000000000000000000000000000000000000000..0ad13e71175498498da1dd0269939190
 +        <FilterOptions
 +          title={gt("Output filter (Agent → You)")}
 +          offLabel={gt("Off")}
++          picker={manifest.supportsModelSelection ? picker : null}
 +          options={promptFilter.outputOptions}
 +          selectedId={promptFilter.selectedOutputOptionId}
 +          onSelect={promptFilter.setSelectedOutputOptionId}
 +        />
-+        <MenuSeparator />
-+        <MenuItem disabled={!canRewrite || !selectedInputOption || isFiltering} onClick={onRewrite}>
++        <button
++          type="button"
++          className="w-full rounded-md px-2 py-1.5 text-sm hover:bg-accent disabled:opacity-50"
++          disabled={!canRewrite || !selectedInputOption || isFiltering}
++          onClick={() => {
++            setOpen(false);
++            onRewrite();
++          }}
++        >
 +          {gt("Rewrite draft now")}
-+        </MenuItem>
-+      </MenuPopup>
-+    </Menu>
++        </button>
++      </PopoverPopup>
++    </Popover>
 +  );
 +}
 +
 +function FilterOptions({
 +  title,
 +  offLabel,
++  picker,
 +  options,
 +  selectedId,
 +  onSelect,
 +}: {
 +  title: string;
 +  offLabel: string;
++  picker: Picker | null;
 +  options: ReadonlyArray<PromptFilterOption>;
 +  selectedId: string | null;
 +  onSelect: (optionId: string | null) => void;
 +}) {
++  const gt = useGT();
++  const selection = promptFilterModel(selectedId);
++  const entry = picker?.instanceEntries.find((item) => item.instanceId === selection?.instanceId);
 +  return (
-+    <MenuGroup>
-+      <MenuGroupLabel>{title}</MenuGroupLabel>
-+      <MenuRadioGroup
-+        value={selectedId ?? ""}
-+        onValueChange={(value) => {
-+          if (typeof value === "string") onSelect(value || null);
-+        }}
-+      >
-+        <MenuRadioItem value="">{offLabel}</MenuRadioItem>
-+        {options.map((option) => (
-+          <MenuRadioItem key={option.id} value={option.id}>
-+            <span className="block">{option.label}</span>
-+            {option.description && (
-+              <span className="block text-xs text-muted-foreground">{option.description}</span>
-+            )}
-+          </MenuRadioItem>
-+        ))}
-+      </MenuRadioGroup>
-+    </MenuGroup>
++    <fieldset className="min-w-0 space-y-1">
++      <legend className="text-xs font-medium text-muted-foreground">{title}</legend>
++      <div className="flex flex-wrap items-center gap-1">
++        {picker && (
++          <ProviderModelPicker
++            {...picker}
++            lockedProvider={null}
++            activeInstanceId={selection?.instanceId ?? picker.activeInstanceId}
++            model={selection?.model ?? ""}
++            {...(selection ? {} : { triggerLabel: gt("Choose model") })}
++            getModelDisabledReason={(id, model) => {
++              const provider = picker.instanceEntries.find((item) => item.instanceId === id);
++              if (
++                provider?.snapshot.supportsTextGeneration === false ||
++                provider?.models.find((item) => item.slug === model)?.supportsTextGeneration ===
++                  false
++              ) {
++                return gt("This model does not support text generation.");
++              }
++              return null;
++            }}
++            onInstanceModelChange={(id, model) =>
++              onSelect(promptFilterModelId(pickModelSelection(selection, id, model)))
++            }
++          />
++        )}
++        {entry && selection && (
++          <TraitsPicker
++            provider={entry.driverKind}
++            models={entry.models}
++            model={selection.model}
++            modelOptions={selection.options ?? []}
++            allowPromptInjectedEffort={false}
++            onModelOptionsChange={(options) =>
++              onSelect(
++                promptFilterModelId(
++                  createModelSelection(selection.instanceId, selection.model, options),
++                ),
++              )
++            }
++          />
++        )}
++        {selection ? (
++          <button
++            type="button"
++            className="ml-auto rounded px-2 py-1 text-xs hover:bg-accent"
++            onClick={() => onSelect(null)}
++          >
++            {offLabel}
++          </button>
++        ) : (
++          <select
++            aria-label={title}
++            className="min-w-0 max-w-full rounded-md bg-background px-1 py-1 text-xs"
++            value={selectedId ?? ""}
++            onChange={(event) => onSelect(event.target.value || null)}
++          >
++            <option value="">{offLabel}</option>
++            {options.map((option) => (
++              <option key={option.id} value={option.id} title={option.description}>
++                {option.label}
++              </option>
++            ))}
++          </select>
++        )}
++      </div>
++    </fieldset>
 +  );
 +}
 diff --git a/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx b/apps/web/src/components/chat/MessagesTimeline.browser.test.tsx
@@ -3058,10 +3249,10 @@ index cbfcac768656c35ba87031831e931335fc13bfd9..3e5a88ed48db701bd82b5524d702363e
                        modelSelection: target.selection,
 diff --git a/apps/web/src/components/chat/usePromptFilter.ts b/apps/web/src/components/chat/usePromptFilter.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b3eae1d1651fe842ef8e7c43645109659091d43
+index 0000000000000000000000000000000000000000..99097ee582f3e2428e813f12b652cccb9c70ff14
 --- /dev/null
 +++ b/apps/web/src/components/chat/usePromptFilter.ts
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,131 @@
 +import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 +import {
 +  applyEnvironmentPromptFilter,
@@ -3073,6 +3264,7 @@ index 0000000000000000000000000000000000000000..5b3eae1d1651fe842ef8e7c436451096
 +  type PromptFilterContext,
 +  type PromptFilterManifest,
 +  promptFilterOptionsForDirection,
++  promptFilterModel,
 +} from "@t3tools/contracts";
 +import * as Option from "effect/Option";
 +import * as Schema from "effect/Schema";
@@ -3136,9 +3328,14 @@ index 0000000000000000000000000000000000000000..5b3eae1d1651fe842ef8e7c436451096
 +    resolved !== null && resolved.prepared === prepared ? resolved.manifest : unavailable;
 +  const inputOptions = promptFilterOptionsForDirection(manifest, "input");
 +  const outputOptions = promptFilterOptionsForDirection(manifest, "output");
-+  const selectedInputOption = inputOptions.find(({ id }) => id === selection.inputOptionId) ?? null;
-+  const selectedOutputOption =
-+    outputOptions.find(({ id }) => id === selection.outputOptionId) ?? null;
++  const selectedOption = (options: typeof inputOptions, id: string | null) => {
++    const model = promptFilterModel(id);
++    return model && id
++      ? { id, label: model.model }
++      : (options.find((option) => option.id === id) ?? null);
++  };
++  const selectedInputOption = selectedOption(inputOptions, selection.inputOptionId);
++  const selectedOutputOption = selectedOption(outputOptions, selection.outputOptionId);
 +  const lastPreviewFilteredTextRef = useRef<{
 +    draftKey: string;
 +    originalText: string;
@@ -4269,13 +4466,27 @@ index 49595364ad78677fe9d15f26e2314c692ec4a2cd..07c81da16a88fca153cfb652f0db9d35
  export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 diff --git a/packages/contracts/src/promptFilter.ts b/packages/contracts/src/promptFilter.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7014dd53f9e124e4b2e721b826b98a0a42fc5101
+index 0000000000000000000000000000000000000000..58bc8f14b493c49056b2ed51073ebd27411c2cda
 --- /dev/null
 +++ b/packages/contracts/src/promptFilter.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,102 @@
 +import * as Schema from "effect/Schema";
 +
 +import { TrimmedNonEmptyString } from "./baseSchemas.ts";
++import { ModelSelection } from "./modelSelection.ts";
++
++const modelPrefix = "t3-model:";
++const parseSelection = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
++
++export function promptFilterModelId(selection: ModelSelection) {
++  return modelPrefix + JSON.stringify(selection);
++}
++
++export function promptFilterModel(id: string | null) {
++  if (!id?.startsWith(modelPrefix)) return null;
++  const selection = parseSelection(id.slice(modelPrefix.length));
++  return selection._tag === "Some" ? selection.value : null;
++}
 +
 +export const PromptFilterOption = Schema.Struct({
 +  id: TrimmedNonEmptyString,
@@ -4289,6 +4500,7 @@ index 0000000000000000000000000000000000000000..7014dd53f9e124e4b2e721b826b98a0a
 +
 +export const PromptFilterManifest = Schema.Struct({
 +  available: Schema.Boolean,
++  supportsModelSelection: Schema.optionalKey(Schema.Boolean),
 +  name: Schema.optionalKey(Schema.String),
 +  options: Schema.Array(PromptFilterOption),
 +  inputOptions: Schema.optional(Schema.Array(PromptFilterOption)),

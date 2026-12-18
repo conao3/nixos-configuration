@@ -94,11 +94,41 @@ print(f"[{tag}:{model}] 変換済みテキスト")
             code = tpf.main(args)
         return code, stdout.getvalue(), stderr.getvalue()
 
+    def test_provider_prompt_and_history(self) -> None:
+        for direction, tag, timeout in [
+            ("input", "raw_user_message", 45000),
+            ("output", "raw_agent_output", 60000),
+        ]:
+            payload = {
+                "direction": direction,
+                "optionId": "t3-model:example",
+                "text": "Draft",
+                "context": {"targetModel": "main", "threadTitle": "Test Thread"},
+            }
+            code, out, err = self.run_cli(["prepare"], stdin_text=json.dumps(payload))
+            self.assertEqual(code, 0, err)
+            prepared = json.loads(out)
+            self.assertIn(f"<{tag}>", prepared["prompt"])
+            self.assertIn("Test Thread", prepared["prompt"])
+            self.assertIn('"transcription"', prepared["prompt"])
+            self.assertEqual(prepared["timeoutMs"], timeout)
+            result = dict(payload, filtered="Clean", model="example", elapsedMs=20)
+            code, out, err = self.run_cli(["finish"], stdin_text=json.dumps(result))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out), {"text": "Clean", "changed": True})
+            history = self.root / "state" / "t3-prompt-filter" / "history.jsonl"
+            record = json.loads(history.read_text().splitlines()[-1])
+            self.assertEqual(
+                (record["direction"], record["model"], record["targetModel"]),
+                (direction, "example", "main"),
+            )
+
     def test_manifest_lists_input_and_output_options(self) -> None:
         code, out, err = self.run_cli(["manifest"])
         self.assertEqual(code, 0, err)
         manifest = json.loads(out)
         self.assertEqual(manifest["name"], "Call Center Filter")
+        self.assertTrue(manifest["supportsModelSelection"])
         self.assertEqual(
             [opt["id"] for opt in manifest["inputOptions"]],
             ["hydrogen", "hydrogen-medium", "neon", "neon-medium"],

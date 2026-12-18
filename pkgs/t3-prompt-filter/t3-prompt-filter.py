@@ -561,6 +561,21 @@ def apply_filter(
         timeout_sec=dir_cfg.timeout_sec,
     )
     elapsed_ms = int((time.monotonic() - started) * 1000)
+    return finish_filter(
+        config, norm_direction, option.id, option.model, text, filtered, context, elapsed_ms
+    )
+
+
+def finish_filter(
+    config: FilterConfig,
+    direction: str,
+    option_id: str,
+    model: str,
+    text: str,
+    filtered: str,
+    context: dict[str, Any] | None,
+    elapsed_ms: int,
+) -> dict[str, Any]:
     changed = filtered.strip() != text.strip()
 
     target_model = (
@@ -570,9 +585,9 @@ def apply_filter(
     )
     append_history(
         config.history_path,
-        direction=norm_direction,
-        option_id=option.id,
-        model=option.model,
+        direction=direction,
+        option_id=option_id,
+        model=model,
         target_model=target_model,
         original=text,
         filtered=filtered,
@@ -598,6 +613,7 @@ def build_manifest(config: FilterConfig) -> dict[str, Any]:
     output_opts = _serialize_options(config.output.options)
     return {
         "name": config.name,
+        "supportsModelSelection": True,
         "options": input_opts,
         "inputOptions": input_opts,
         "outputOptions": output_opts,
@@ -612,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(build_manifest(config), ensure_ascii=False))
         return 0
 
-    if args and args[0] == "apply":
+    if args and args[0] in ("apply", "prepare", "finish"):
         config = load_config()
         raw_stdin = sys.stdin.read()
         try:
@@ -631,6 +647,44 @@ def main(argv: list[str] | None = None) -> int:
         context = payload.get("context") if isinstance(payload.get("context"), dict) else None
         direction = payload.get("direction", "input")
         try:
+            if args[0] == "prepare":
+                direction = normalize_direction(direction)
+                section = direction_config(config, direction)
+                prompt = build_filter_prompt(
+                    section.system_prompt, text, context, direction=direction
+                )
+                prompt += '\n\nReturn only a JSON object with the rewritten text in the "transcription" string field.'
+                print(
+                    json.dumps(
+                        {"prompt": prompt, "timeoutMs": int(section.timeout_sec * 1000)},
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            if args[0] == "finish":
+                filtered, model, elapsed = (
+                    payload.get(key) for key in ("filtered", "model", "elapsedMs")
+                )
+                if (
+                    not isinstance(filtered, str)
+                    or not filtered.strip()
+                    or not isinstance(model, str)
+                    or not isinstance(elapsed, int)
+                ):
+                    print("Invalid filter result.", file=sys.stderr)
+                    return 2
+                result = finish_filter(
+                    config,
+                    normalize_direction(direction),
+                    option_id,
+                    model,
+                    text,
+                    filtered,
+                    context,
+                    elapsed,
+                )
+                print(json.dumps(result, ensure_ascii=False))
+                return 0
             result = apply_filter(
                 config,
                 option_id=option_id,
