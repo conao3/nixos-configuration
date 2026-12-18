@@ -90,7 +90,7 @@
       color: #ffb78b;
     }
     #notice:not(:empty) {
-      margin: 4px 0 10px;
+      margin-block: 4px 10px;
     }
     nav,
     #columns {
@@ -203,9 +203,13 @@
     .queue .busy {
       background: var(--mint);
     }
+    header,
+    #notice,
+    nav,
     #focus,
-    .legend {
-      max-width: 1000px;
+    .legend,
+    details {
+      max-width: 800px;
       margin-inline: auto;
     }
     #focus {
