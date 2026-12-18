@@ -129,11 +129,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797460360,
-        "narHash": "sha256-pJwwn94wfU5JTo9bC3Jo3YgijIrYt5kxPZoUoEY7loI=",
+        "lastModified": 1797570530,
+        "narHash": "sha256-ysP1MmcVwyuNPHqbtbdFFnF1KoLV86ky01P8UyEa59E=",
         "ref": "refs/heads/main",
-        "rev": "a9c160a9801b9a270f7f2a4f37d6fac2c857d34c",
-        "revCount": 21,
+        "rev": "74540bb6bfa7d896b0628b56bc94f80795bfa73d",
+        "revCount": 22,
         "type": "git",
         "url": "ssh://git@github.com/conao3/rust-agent-friction.git"
       },
