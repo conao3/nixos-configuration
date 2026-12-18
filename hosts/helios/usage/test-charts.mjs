@@ -243,6 +243,8 @@ test("history changes color at the intersection and at a new cycle", () => {
       graph,
       /stop-color="var\(--blue\)".*stop-color="var\(--red\)".*stop-color="var\(--blue\)"/,
     );
-    assert.match(graph, /r="2.2" fill="var\(--blue\)"/);
+    // Only the inferred starting point has a marker.
+    assert.equal(graph.match(/<circle /g)?.length, 1);
+    assert.match(graph, /<circle cx="3.00" cy="4.00"/);
   }
 });

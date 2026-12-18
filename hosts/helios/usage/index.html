@@ -606,7 +606,7 @@
         })
         .join("");
       const line = samples.map(([t, u]) => x(t) + " " + y(u));
-      const [t, u] = samples.at(-1);
+      const [t] = samples.at(-1);
       return `<div class="chart" data-origin="${origin ?? ""}">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の残量推移　${fmt(start)}〜${fmt(t)}">
           ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
@@ -615,7 +615,6 @@
           <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
           <path d="${guide}" fill="none" stroke="#b5bfcc" stroke-dasharray="3 3"/>
           <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
-          <circle cx="${x(t)}" cy="${y(u)}" r="2.2" fill="${pointColor(samples.at(-1))}"/>
         </svg>
       </div>${
         expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : ""
