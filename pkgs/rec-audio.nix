@@ -2,27 +2,25 @@
   writeShellApplication,
   ffmpeg,
   pulseaudio,
-  pipewire,
 }:
 writeShellApplication {
   name = "rec-audio";
   runtimeInputs = [
     ffmpeg
     pulseaudio
-    pipewire
   ];
   text = ''
     usage() {
       cat <<'EOF'
     usage: rec-audio [-o DIR] [-s SYSTEM_SOURCE] [-m MIC_SOURCE] [-l]
 
-    システム音声 (すべての出力の monitor をまとめたもの) とマイク (既定の入力) を同時に録音する。Ctrl-C で停止。
-    アプリが既定以外の出力 (イヤホンなど) へ音を送っても、録音中に出力を抜き差ししても、システム音声に入る。
-    DIR/YYYYMMDD-HHMMSS.mka  トラック 1 = system、トラック 2 = mic (分離、Opus)
-    DIR/YYYYMMDD-HHMMSS.opus 2 つをミックスした 1 本
+    開始時に存在する各出力の monitor とマイクを別々に録音する。Ctrl-C で停止後、ミックスを作成する。
+    録音中に新しく追加された出力は対象外。
+    DIR/YYYYMMDD-HHMMSS.mka  出力ごとに 1 トラック、最後が mic (FLAC)
+    DIR/YYYYMMDD-HHMMSS.opus 全トラックのミックス
 
       -o DIR     出力先 (既定 ~/Recordings)
-      -s SOURCE  システム音声のソース名 (既定はすべての出力の monitor をまとめた仮想のソース)
+      -s SOURCE  システム音声のソース名 (既定は各出力の monitor)
       -m SOURCE  マイクのソース名 (既定 @DEFAULT_SOURCE@)
       -l         ソース名の一覧を表示して終了
     EOF
@@ -45,77 +43,53 @@ writeShellApplication {
     mkdir -p "$out_dir"
     base="$out_dir/$(date +%Y%m%d-%H%M%S)"
 
-    combine_pid=""
-    combine_conf=""
-    cleanup() {
-      if [ -n "$combine_pid" ]; then
-        kill "$combine_pid" 2>/dev/null || true
-        wait "$combine_pid" 2>/dev/null || true
-      fi
-      if [ -n "$combine_conf" ]; then
-        rm -f "$combine_conf"
-      fi
-    }
-    trap cleanup EXIT
-
-    if [ -z "$system_src" ]; then
-      system_src="rec-audio-system-$$"
-      combine_conf="$(mktemp --suffix=.conf)"
-      cat > "$combine_conf" <<EOF
-    context.spa-libs = {
-        audio.convert.* = audioconvert/libspa-audioconvert
-        support.*       = support/libspa-support
-    }
-    context.modules = [
-        { name = libpipewire-module-rt flags = [ ifexists nofail ] }
-        { name = libpipewire-module-protocol-native }
-        { name = libpipewire-module-client-node }
-        { name = libpipewire-module-adapter }
-        { name = libpipewire-module-combine-stream
-          args = {
-              combine.mode = source
-              node.name = "$system_src"
-              node.description = "rec-audio system"
-              combine.latency-compensate = false
-              combine.props = { audio.position = [ FL FR ] node.virtual = true }
-              stream.props = { stream.capture.sink = true }
-              stream.rules = [
-                  { matches = [ { media.class = "Audio/Sink" } ]
-                    actions = { create-stream = { } } }
-              ]
-          }
-        }
-    ]
-    EOF
-      pipewire -c "$combine_conf" &
-      combine_pid=$!
-      for _ in $(seq 50); do
-        if pactl list short sources | cut -f2 | grep -qx "$system_src"; then
-          break
+    if [[ -n "$system_src" ]]; then
+      sources=("$system_src")
+    else
+      sinks="$(pactl list short sinks)"
+      sources=()
+      while read -r _ sink _; do
+        if [[ -n "$sink" ]]; then
+          sources+=("$sink.monitor")
         fi
-        sleep 0.1
-      done
-      if ! pactl list short sources | cut -f2 | grep -qx "$system_src"; then
-        echo "rec-audio: システム音声の仮想のソース $system_src ができなかった" >&2
+      done <<< "$sinks"
+      if (( ''${#sources[@]} == 0 )); then
+        echo "rec-audio: 録音できる出力がありません" >&2
         exit 1
       fi
-      echo "system: すべての出力の monitor ($system_src)"
-      pactl list short sinks | cut -f2 | sed 's/^/  - /'
-    else
-      echo "system: $system_src"
     fi
-    echo "mic:    $mic_src"
-    echo "output: $base.mka / $base.opus (Ctrl-C で停止)"
 
-    ffmpeg -hide_banner -loglevel warning -stats \
-      -thread_queue_size 1024 -f pulse -i "$system_src" \
-      -thread_queue_size 1024 -f pulse -i "$mic_src" \
-      -filter_complex "\
-    [0:a]aresample=48000:async=1,aformat=channel_layouts=stereo,asplit=2[s1][s2];\
-    [1:a]aresample=48000:async=1,aformat=channel_layouts=stereo,asplit=2[m1][m2];\
-    [s2][m2]amix=inputs=2:duration=longest:normalize=0[mix]" \
-      -map "[s1]" -map "[m1]" -c:a libopus -b:a 48k \
-      -metadata:s:a:0 title=system -metadata:s:a:1 title=mic "$base.mka" \
-      -map "[mix]" -c:a libopus -b:a 64k "$base.opus"
+    mic_index=''${#sources[@]}
+    sources+=("$mic_src")
+    inputs=()
+    tracks=()
+    for i in "''${!sources[@]}"; do
+      src="''${sources[i]}"
+      title="system: ''${src%.monitor}"
+      if (( i == mic_index )); then
+        title=mic
+      fi
+      echo "track $((i + 1)): $title"
+      # Pulse inputs open sequentially. Keep their start offsets relative to input 0.
+      inputs+=(-thread_queue_size 1024 -isync 0 -f pulse -i "$src")
+      tracks+=(-map "$i:a" "-metadata:s:a:$i" "title=$title")
+    done
+    echo "output: $base.mka (Ctrl-C で停止)"
+
+    # The terminal sends SIGINT to both Bash and FFmpeg. Let FFmpeg finalize the MKA.
+    status=0
+    trap ':' INT
+    ffmpeg -hide_banner -loglevel warning -stats -n "''${inputs[@]}" \
+      "''${tracks[@]}" -af aresample=48000:async=1:first_pts=0 \
+      -c:a flac "$base.mka" || status=$?
+    trap - INT
+    if (( status != 0 && status != 255 )); then
+      exit "$status"
+    fi
+
+    echo "mix: $base.opus"
+    ffmpeg -hide_banner -loglevel warning -stats -n -i "$base.mka" \
+      -filter_complex "amix=inputs=''${#sources[@]}:duration=longest:normalize=0" \
+      -c:a libopus -b:a 64k "$base.opus"
   '';
 }
