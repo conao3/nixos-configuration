@@ -580,7 +580,7 @@
         <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="#99d4ff" stroke-width="1.4"/>`;
     }
     function percent(value) {
-      return +value.toFixed(2) + "%";
+      return Math.round(value) + "%";
     }
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
