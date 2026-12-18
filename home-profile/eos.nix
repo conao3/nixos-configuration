@@ -11,6 +11,7 @@
       (import ../home-manager/features/sanimmerse-agent.nix { anki = true; })
       (import ../home-manager/features/sellaite-dashboard.nix { host = "eos"; })
       ../home-manager/features/mcp-bridges.nix
+      { xdg.configFile."cwire/muse/profile".text = "agent001"; }
       (import ../home-manager/features/agent-board.nix {
         host = "eos";
         boardUrl = "https://conao-nixos-helios.tail6dd115.ts.net/api/board";
