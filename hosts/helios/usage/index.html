@@ -221,9 +221,36 @@
     .duet .meter + .meter {
       margin-top: 14px;
     }
-    .duet .track {
-      height: 4px;
-      margin: 5px 0;
+    .duet .plot {
+      margin-left: 36px;
+      background: #122425;
+      border-radius: 5px;
+    }
+    .plot .scale {
+      position: absolute;
+      right: calc(100% + 5px);
+      color: #a8b5bb;
+      font-size: 10px;
+    }
+    .switch {
+      display: flex;
+      border-radius: 9px;
+      padding: 3px;
+      background: #20292e;
+    }
+    .switch button {
+      width: auto;
+      height: 32px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 7px;
+      font-size: 13px;
+      color: #bbc9cf;
+    }
+    .switch button[aria-pressed="true"] {
+      background: #83e6c0;
+      color: #10231d;
+      font-weight: bold;
     }
     .duet .axis {
       margin-top: 2px;
@@ -287,9 +314,16 @@
     </button>
   </header>
   <p class="alert" id="notice" role="status"></p>
-  <h2>週間残量<span>過去7日間</span></h2>
+  <div class="line" style="margin: 16px 0 10px">
+    <strong>過去7日間</strong>
+    <div class="switch" role="group" aria-label="週間枠の表示">
+      <button id="used" aria-pressed="true">使用量</button>
+      <button id="left" aria-pressed="false">残量</button>
+    </div>
+  </div>
   <div class="legend">
-    <span>残量</span><span class="pace">均等ペース</span><span class="over">目安を下回る</span>
+    <span id="metric">使用率</span><span class="pace">均等ペース</span
+    ><span class="over">使いすぎ</span>
   </div>
   <section id="list">読み込み中…</section>
   <section id="dots" hidden></section>
@@ -303,7 +337,8 @@
     >
   </section>
   <footer>
-    グラフをなぞると、その時点の残量を確認できます。バーの白線は残り時間の割合です。<br />時刻は端末の現地時間です。Muse
+    グラフをなぞると日時と値を確認できます。バーの白線は均等ペースの目安です。Duet
+    は記録のある期間の使用量を表示します。<br />時刻は端末の現地時間です。Muse
     は毎時、ほかの週間残量は約15分ごとに更新されます。<br />Antigravity は同サービス内の Gemini
     枠です。
   </footer>
@@ -390,19 +425,20 @@
       }
       return segments.filter((s) => s.to > start && s.from < end);
     }
-    function chart(name, d, end, usage = false) {
+    let showUsed = true;
+    const quotaValue = (left) => (showUsed ? +(100 - left).toFixed(2) : left);
+    function chart(name, d, end) {
       const period = d.period || week;
       const start = end - period;
       const points = d.history || [];
       const samples = points.filter(([t]) => t >= start && t <= end);
-      if (d.used != null && samples.length < 2) return "";
       if (!samples.length) return "<p>過去7日間の履歴なし</p>";
-      const segments =
-        usage || !Date.parse(d.reset) ? [] : paceSegments(points, Date.parse(d.reset), period, end);
+      const segments = !Date.parse(d.reset)
+        ? []
+        : paceSegments(points, Date.parse(d.reset), period, end);
       const segment = (t) => segments.find((s) => s.from <= t && t < s.to);
       const first = segment(samples[0][0]);
       if (
-        d.used == null &&
         first &&
         !first.flat &&
         samples[0] === points[0] &&
@@ -411,7 +447,7 @@
       )
         samples.unshift([first.from, 100]);
       const x = (t) => ((320 * (t - start)) / period).toFixed(2);
-      const y = (u) => (62 - 0.59 * Math.min(100, Math.max(0, u))).toFixed(2);
+      const y = (u) => (62 - 0.59 * Math.min(100, Math.max(0, quotaValue(u)))).toFixed(2);
       const pace = (s, t) => (s.flat ? 100 : Math.max(0, 100 * (1 - (t - s.from) / period)));
       const guide = segments
         .map((s) => {
@@ -448,9 +484,54 @@
           <polyline points="${line.join(" ")}" fill="none" stroke="#e6e6e6" stroke-linejoin="round" stroke-width="1.5"/>
           <circle cx="${x(t)}" cy="${y(u)}" r="2" fill="#e6e6e6"/>
         </svg>
-        <div class="axis"><span>${period === week ? "7日前" : "24時間前"}</span><output>${usage ? "使用率" : ""}</output><span>現在</span></div>
+        <div class="axis"><span>7日前</span><output></output><span>現在</span></div>
         <i class="cursor" hidden></i>
-        <input type="range" aria-label="${name} の${usage ? "使用率" : "残量"}履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
+        <input type="range" aria-label="${name} の${showUsed ? "使用率" : "残量"}履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
+      </div>`;
+    }
+    function usagePoints(d) {
+      return d.usageHistory?.length ? d.usageHistory : [[Date.parse(d.time), d.used]];
+    }
+    function usageValue(d, v) {
+      return d.limit ? "$" + v.toFixed(2) : v + "%";
+    }
+    function usageChart(name, d, end) {
+      const points = usagePoints(d).filter(([t]) => t >= end - d.period && t <= end);
+      if (!points.length) return "<p>期間内の記録なし</p>";
+      // Fit short histories to their observed interval. Never fill in pre-collection usage.
+      const first = points[0][0];
+      const last = points.at(-1)[0];
+      const single = first === last;
+      const peak = Math.max(d.limit ? 1 : 2, ...points.map(([, v]) => v));
+      const unit = 10 ** Math.floor(Math.log10(peak));
+      const top = (Math.ceil((peak / unit) * 2) * unit) / 2;
+      const x = (t) => (single ? 160 : 5 + (310 * (t - first)) / (last - first));
+      const y = (v) => 59 - (51 * v) / top;
+      const line = points.map(([t, v]) => x(t).toFixed(2) + " " + y(v).toFixed(2)).join(" ");
+      const date = new Date(first).toDateString() !== new Date(last).toDateString();
+      const label = d.limit ? "使用額" : "使用率";
+      const ticks = [top, 0]
+        .map(
+          (v) =>
+            `<span class="scale" style="top:${y(v) - 6}px">${d.limit ? "$" + v : v + "%"}</span>`,
+        )
+        .join("");
+      const marks = points.length <= 16 ? points : [points.at(-1)];
+      return `<div class="chart plot">
+        ${ticks}
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の${label}、${fmt(first)}から${fmt(last)}、直近${usageValue(d, points.at(-1)[1])}">
+          <path d="M5 8H315 M5 33.5H315 M5 59H315" stroke="#395455" stroke-dasharray="3 3"/>
+          ${
+            single
+              ? `<path d="M160 59V${y(points[0][1])}" stroke="#58a6ff" stroke-width="14"/>`
+              : `<polygon points="5,59 ${line} 315,59" fill="#58a6ff" opacity=".28"/>
+          <polyline points="${line}" fill="none" stroke="#99d4ff" stroke-linejoin="round" stroke-width="2"/>`
+          }
+          ${marks.map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="3" fill="#e6f6ff"/>`).join("")}
+        </svg>
+        <div class="axis"><span>${fmt(first, date)}</span><output>${label}</output><span>${single ? "初回" : fmt(last, date)}</span></div>
+        <i class="cursor" hidden></i>
+        <input type="range" aria-label="${name}の${label}履歴" min="${first}" max="${last}" value="${last}" step="any"/>
       </div>`;
     }
     function credit(key, title, d, end) {
@@ -463,15 +544,10 @@
           ? fmt(d.reset) + " リセット"
           : "リセット時刻未定";
       return `<div class="meter" data-service="${key}" style="--tone:${d.left < 5 ? "#ff9082" : "#83e6c0"}">
-        <div class="line">${title}<b>${expired ? "—" : "残り $" + left}</b></div>
-        ${
-          expired
-            ? ""
-            : `<div class="track"><div class="fill" style="width:${d.left}%"></div></div>
-          <div class="info"><span>$${d.used.toFixed(2)} / $${d.limit} 使用</span><span>残り ${d.left}%</span></div>`
-        }
+        <div class="line">${title}<b>${expired ? "—" : usageValue(d, d.used) + " / $" + d.limit + " 使用"}</b></div>
+        ${expired ? "" : `<div class="info"><span>残り $${left}（${d.left}%）</span></div>`}
         <div class="info"><span>${reset}</span>${stamp(d, 35)}</div>
-        ${chart("Duet プロモ " + title, d, end)}
+        ${usageChart("Duet プロモ " + title, d, end)}
       </div>`;
     }
     function duet(items, end) {
@@ -481,7 +557,7 @@
         <div data-service="duet">
           <div class="line"><strong>Claude Duet</strong><b>${active ? plan.used + "% 使用" : "—"}</b></div>
           <div class="info"><span>Claude 通常週間枠の内訳</span>${plan ? stamp(plan, 35) : "取得できません"}</div>
-          ${plan ? chart("Duet 通常枠", plan, end, true) : ""}
+          ${plan ? usageChart("Duet 通常枠", plan, end) : ""}
         </div>
         <h3>Duet プロモクレジット</h3>
         ${credit("duetWeek", "週間", items.duetWeek, end)}
@@ -492,13 +568,20 @@
       const name = labels[k];
       if (!d || !Number.isFinite(d.left) || !Date.parse(d.reset))
         return "<article>" + name + "　取得できません</article>";
-      const pct = Math.min(100, Math.max(0, d.left));
+      const left = Math.min(100, Math.max(0, d.left));
+      const pct = quotaValue(left);
       const pace = Math.min(
         100,
         Math.max(0, (100 * (Date.parse(d.reset) - Date.now())) / (d.period || week)),
       );
       const expired = pace === 0 || Date.parse(d.end) <= Date.now();
-      const color = expired ? "#a8b5bb" : pct < 5 ? "#ff9082" : pct < pace ? "#ffbe77" : "#83e6c0";
+      const color = expired
+        ? "#a8b5bb"
+        : left < 5
+          ? "#ff9082"
+          : left < pace
+            ? "#ffbe77"
+            : "#83e6c0";
       let extra = "";
       if (d.tokens != null)
         extra = "追加トークン　残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億";
@@ -520,7 +603,7 @@
           : '<div class="track"><div class="fill" style="width:' +
             pct +
             '%"></div><i class="tick" style="left:' +
-            pace +
+            quotaValue(pace) +
             '%"></i></div>') +
         '<div class="info"><span>' +
         (expired ? "次の集計待ち" : fmt(d.reset) + " リセット") +
@@ -532,6 +615,50 @@
         "</article>"
       );
     }
+    function renderCharts(items) {
+      const now = Date.now();
+      el("list").innerHTML = Object.keys(labels)
+        .map((k) => row(k, items[k], now) + (k === "claude" ? duet(items, now) : ""))
+        .join("");
+      for (const input of el("list").querySelectorAll("input")) {
+        const box = input.parentElement;
+        const item = items[box.closest("[data-service]").dataset.service];
+        const isUsage = box.classList.contains("plot");
+        const points = (isUsage ? usagePoints(item) : item.history).filter(
+          ([t]) => t >= input.min && t <= input.max,
+        );
+        const cursor = box.querySelector(".cursor");
+        const output = box.querySelector("output");
+        const caption = output.textContent;
+        input.oninput = input.onfocus = () => {
+          const value = input.valueAsNumber;
+          const [t, u] = points.reduce((a, b) =>
+            Math.abs(a[0] - value) < Math.abs(b[0] - value) ? a : b,
+          );
+          const span = input.max - input.min;
+          const fraction = span ? (t - input.min) / span : 0.5;
+          cursor.style.left = 100 * (isUsage ? (5 + 310 * fraction) / 320 : fraction) + "%";
+          cursor.hidden = false;
+          output.textContent =
+            fmt(t) + " · " + (isUsage ? usageValue(item, u) : quotaValue(u) + "%");
+          input.setAttribute("aria-valuetext", output.textContent);
+        };
+        input.onblur = () => {
+          cursor.hidden = true;
+          output.textContent = caption;
+        };
+      }
+    }
+    let latest;
+    for (const id of ["used", "left"]) {
+      el(id).onclick = () => {
+        showUsed = id === "used";
+        el("used").setAttribute("aria-pressed", String(showUsed));
+        el("left").setAttribute("aria-pressed", String(!showUsed));
+        el("metric").textContent = showUsed ? "使用率" : "残量";
+        if (latest) renderCharts(latest);
+      };
+    }
     let busy = false;
     async function refresh() {
       if (busy) return;
@@ -540,33 +667,8 @@
         const res = await fetch("data.json", { cache: "no-store" });
         if (!res.ok) throw Error();
         const { items, at } = await res.json();
-        const now = Date.now();
-        el("list").innerHTML = Object.keys(labels)
-          .map((k) => row(k, items[k], now) + (k === "claude" ? duet(items, now) : ""))
-          .join("");
-        for (const input of el("list").querySelectorAll("input")) {
-          const box = input.parentElement;
-          const points = items[box.closest("[data-service]").dataset.service].history.filter(
-            ([t]) => t >= input.min && t <= input.max,
-          );
-          const cursor = box.querySelector(".cursor");
-          const output = box.querySelector("output");
-          const caption = output.textContent;
-          input.oninput = input.onfocus = () => {
-            const value = input.valueAsNumber;
-            const [t, u] = points.reduce((a, b) =>
-              Math.abs(a[0] - value) < Math.abs(b[0] - value) ? a : b,
-            );
-            cursor.style.left = (100 * (t - input.min)) / (input.max - input.min) + "%";
-            cursor.hidden = false;
-            output.textContent = fmt(t) + " · " + u + "%";
-            input.setAttribute("aria-valuetext", output.textContent);
-          };
-          input.onblur = () => {
-            cursor.hidden = true;
-            output.textContent = caption;
-          };
-        }
+        latest = items;
+        renderCharts(items);
         const d = items.dots;
         el("dots").hidden = !d;
         if (d)
