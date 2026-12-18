@@ -1,0 +1,205 @@
+"""Offline tests for the ACP wire and private delivery adapters."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+SOURCE = Path(__file__).resolve().parents[1] / "cwire-acp"
+sys.path.insert(0, str(SOURCE))
+import agent
+
+
+class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": root}))
+        self.emit = self.enterContext(patch.object(agent, "emit"))
+
+    def test_wire_catalog(self):
+        messages = [
+            {"id": 1, "method": "initialize"},
+            {"id": 2, "method": "session/new"},
+        ]
+        for name, catalog in agent.MODELS.items():
+            result = subprocess.run(
+                [sys.executable, "-I", str(SOURCE / "agent.py"), name],
+                input="".join(json.dumps(m) + "\n" for m in messages),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=5,
+            )
+            init, new = [
+                json.loads(row)["result"] for row in result.stdout.splitlines()
+            ]
+            self.assertEqual(init["protocolVersion"], 1)
+            self.assertEqual(
+                [m["modelId"] for m in new["models"]["availableModels"]], list(catalog)
+            )
+
+    def test_plan_and_non_text(self):
+        state = {}
+        text = "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n<user_request>\nhello\n</user_request>"
+        self.assertEqual(
+            agent.request_text([{"type": "text", "text": text}], state), "hello"
+        )
+        self.assertTrue(state["plan"])
+        with self.assertRaises(ValueError):
+            agent.request_text([{"type": "image"}], state)
+        with self.assertRaises(ValueError):
+            agent.Session("gemini", "../other")
+
+    async def test_same_task_after_restart(self):
+        s = agent.Session("gemini")
+        r = {
+            "Sent": True,
+            "ChatId": "x",
+            "TurnId": "y",
+            "Status": "Completed",
+            "Reply": "42",
+            "Model": "neon",
+            "Mode": "task",
+        }
+        s.call = AsyncMock(return_value=r)
+        self.assertEqual(await s.gemini("test"), "42")
+        s = agent.Session("gemini", s.id)
+        s.call = AsyncMock(return_value=r)
+        self.assertEqual(await s.gemini("again"), "42")
+        self.assertIn("--chat-id", s.call.call_args.args)
+        self.assertIn("x", s.call.call_args.args)
+        s.call = AsyncMock(return_value=dict(r, Model="carbon"))
+        with self.assertRaises(RuntimeError):
+            await s.gemini("wrong model")
+
+    async def test_abort_changed_turn_without_resending(self):
+        s = agent.Session("gemini")
+        s.call = AsyncMock(
+            side_effect=[
+                {
+                    "Sent": True,
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": "a",
+                    "Status": "Running",
+                },
+                {"TurnId": "b", "Reply": "unrelated"},
+            ]
+        )
+        with (
+            patch.object(asyncio, "sleep", AsyncMock()),
+            self.assertRaises(RuntimeError),
+        ):
+            await s.gemini("test")
+        self.assertEqual(
+            [c.args[0] for c in s.call.call_args_list], ["send-message", "get-task"]
+        )
+
+    async def test_native_delegation(self):
+        s = agent.Session("gemini")
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(
+                side_effect=[
+                    {
+                        "structuredContent": {
+                            "providers": [
+                                {
+                                    "providerInstanceId": "cwire_duet",
+                                    "canRunChildTask": True,
+                                }
+                            ]
+                        }
+                    },
+                    {"structuredContent": {"taskId": "test-1"}},
+                ]
+            ),
+        ) as call:
+            reply = await s.delegate(
+                '{"delegate_task":[{"provider":"duet","task":"test"}]}'
+            )
+            self.assertIn("test-1", reply)
+            self.assertEqual(
+                [c.args[2] for c in call.call_args_list],
+                ["orchestrator_capabilities", "delegate_task"],
+            )
+            target = json.loads(call.call_args.kwargs["data"])["target"]
+            self.assertEqual(
+                target, {"providerInstanceId": "cwire_duet", "model": "duet"}
+            )
+            with self.assertRaises(ValueError):
+                await s.delegate('{"delegate_task":[{"provider":"shell","task":"ls"}]}')
+            self.assertEqual(call.await_count, 2)
+
+    async def test_cancel(self):
+        s = agent.Session("muse")
+        s.muse = lambda text: asyncio.sleep(60)
+        s.active = asyncio.create_task(s.prompt(8, [{"type": "text", "text": "test"}]))
+        await asyncio.sleep(0)
+        s.active.cancel()
+        await s.active
+        self.emit.assert_called_with(id=8, result={"stopReason": "cancelled"})
+
+    async def test_duet_waits_for_marker(self):
+        s = agent.Session("duet")
+        s.job = "example"
+        s.call = AsyncMock(
+            side_effect=[
+                {"ChannelId": "chan", "MessageId": "msg", "Status": "Sent"},
+                {"Status": "Completed", "Reply": "42\nDONE:example"},
+            ]
+        )
+        with patch.object(agent, "check_credit"):
+            self.assertEqual(await s.duet("test"), "42")
+        self.assertIn("msg", s.call.call_args.args)
+
+    async def test_muse(self):
+        s = agent.Session("muse")
+        s.call = AsyncMock(
+            return_value={
+                "ThreadId": "example",
+                "Status": "Completed",
+                "Replies": [{"Text": "ok"}],
+            }
+        )
+        self.assertEqual(await s.muse("test"), "ok")
+        self.assertEqual(s.state["chat"], "example")
+
+    async def test_devin_marker(self):
+        s = agent.Session("devinbot")
+        s.job = "example"
+        s.call = AsyncMock(
+            return_value={
+                "Sent": True,
+                "Messages": [
+                    {"Source": "devin", "Message": "noise"},
+                    {"Source": "devin", "Message": "ok\nDONE:example"},
+                ],
+            }
+        )
+        self.assertEqual(await s.devinbot("test"), "ok")
+
+    async def test_dots(self):
+        s = agent.Session("dots")
+        s.job = "example"
+        s.call = AsyncMock(
+            side_effect=[{"JobId": "test"}, {"Status": "Completed", "Reply": "ok"}]
+        )
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(return_value={"model": "test", "reasoning_effort": "test"}),
+        ):
+            self.assertEqual(await s.dots("test"), "ok")
+        self.assertIn("test", s.call.call_args.args)
+
+
+if __name__ == "__main__":
+    unittest.main()

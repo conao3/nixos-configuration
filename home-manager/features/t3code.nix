@@ -87,6 +87,34 @@ let
     };
   };
 
+  cwireAcp = pkgs.writeShellScriptBin "cwire-acp" ''
+    export PATH="/etc/profiles/per-user/conao/bin:$PATH"
+    exec ${pkgs.python3}/bin/python3 -I ${../../pkgs/cwire-acp/agent.py} "$@"
+  '';
+  cwireProviders = lib.optionalAttrs (isNixos && hostName == "conao-nixos-helios") (
+    lib.mapAttrs'
+      (
+        service: label:
+        lib.nameValuePair "cwire_${service}" {
+          driver = "acpRegistry";
+          displayName = label;
+          enabled = true;
+          config = {
+            source = "local";
+            commandPath = lib.getExe' cwireAcp "cwire-acp";
+            commandArgs = [ service ];
+          };
+        }
+      )
+      {
+        gemini = "Gemini Task";
+        duet = "Claude Duet";
+        dots = "Dots";
+        muse = "Muse";
+        devinbot = "Devin Bot";
+      }
+  );
+
   devinProviderInstance = {
     driver = "acpRegistry";
     displayName = "Devin";
@@ -270,6 +298,14 @@ let
           };
         }
       ]
+      ++ lib.mapAttrsToList (name: value: {
+        op = "force";
+        path = [
+          "providerInstances"
+          name
+        ];
+        inherit value;
+      }) cwireProviders
       ++ lib.optional isNixos {
         op = "force";
         path = [
