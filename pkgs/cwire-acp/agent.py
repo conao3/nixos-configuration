@@ -1,4 +1,4 @@
-"""ACP stdio adapter for private cwire conversations on helios."""
+"""ACP stdio adapter for private cwire conversations on helios and eos."""
 
 import argparse
 import asyncio
@@ -24,6 +24,7 @@ MODELS = {
     "devinbot": {"devinbot": "Devin Bot"},
 }
 PROFILE = ("--profile", "conao3")
+HOST = os.uname().nodename.removeprefix("conao-nixos-")
 LIMIT = 7200
 ORCHESTRATE = """You coordinate other agents in T3 Code. For independent work you can
 return ONLY a JSON object {"delegate_task":[{"provider":"dots","task":"..."}]}
@@ -99,9 +100,19 @@ def request_text(blocks, state):
     return first
 
 
-def check_credit():
-    path = Path.home() / ".local/share/llm-usage/data.json"
-    meter = json.loads(path.read_text())["items"]["duetDay"]
+async def check_credit():
+    if HOST == "eos":
+        data = await run(
+            "curl",
+            "-fsS",
+            "--max-time",
+            "10",
+            "https://conao-nixos-helios.tail6dd115.ts.net:8765/usage/data.json",
+        )
+    else:
+        path = Path.home() / ".local/share/llm-usage/data.json"
+        data = json.loads(path.read_text())
+    meter = data["items"]["duetDay"]
     stamp = datetime.datetime.fromisoformat(meter["time"]).timestamp()
     if (
         meter.get("error")
@@ -229,7 +240,7 @@ class Session:
         return r["Reply"]
 
     async def duet(self, text):
-        check_credit()
+        await check_credit()
         marker = "DONE:" + self.job
         r = await self.call(
             "send-message",
@@ -269,7 +280,7 @@ class Session:
             self.state.get("chat", "new"),
             "--wait-seconds",
             str(LIMIT),
-            text="[helios] " + text,
+            text=f"[{HOST}] " + text,
             timeout=LIMIT,
         )
         self.state["chat"] = r["ThreadId"]
@@ -284,7 +295,7 @@ class Session:
         marker = "DONE:" + self.job
         bot = ("--bot-id", "41bc53d63ea8488486671ac5650ad6ea")
         task = (
-            f"[helios] {self.job} / Private task. Use English for all work. "
+            f"[{HOST}] {self.job} / Private task. Use English for all work. "
             f"End the final reply with a standalone line {marker}.\n{text}"
         )
         r = await self.call("send-message", *bot, "--wait-seconds", "10", text=task)

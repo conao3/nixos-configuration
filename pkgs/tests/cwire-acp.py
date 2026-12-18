@@ -1,11 +1,13 @@
 """Offline tests for the ACP wire and private delivery adapters."""
 
 import asyncio
+import datetime
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -160,17 +162,51 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await s.duet("test"), "42")
         self.assertIn("msg", s.call.call_args.args)
 
+    async def test_eos_duet_balance(self):
+        meter = {"used": 1, "limit": 3}
+        data = {"items": {"duetDay": meter}}
+        with (
+            patch.object(agent, "HOST", "eos"),
+            patch.object(agent, "run", AsyncMock(return_value=data)) as run,
+        ):
+            for age, used, error in [
+                (0, 1, None),
+                (1801, 1, None),
+                (0, 3, None),
+                (0, 1, "failed"),
+            ]:
+                meter.update(
+                    time=datetime.datetime.fromtimestamp(
+                        time.time() - age, datetime.UTC
+                    ).isoformat(),
+                    used=used,
+                    error=error,
+                )
+                if age or used == 3 or error:
+                    with self.assertRaises(RuntimeError):
+                        await agent.check_credit()
+                else:
+                    await agent.check_credit()
+            self.assertIn("conao-nixos-helios.", run.call_args.args[-1])
+
     async def test_muse(self):
         s = agent.Session("muse")
-        s.call = AsyncMock(
-            return_value={
-                "ThreadId": "example",
-                "Status": "Completed",
-                "Replies": [{"Text": "ok"}],
-            }
-        )
-        self.assertEqual(await s.muse("test"), "ok")
-        self.assertEqual(s.state["chat"], "example")
+        result = {
+            "ThreadId": "example",
+            "Status": "Completed",
+            "Replies": [{"Text": "ok"}],
+        }
+        for host in ("eos", "helios"):
+            with (
+                patch.object(agent, "HOST", host),
+                patch.object(agent, "run", AsyncMock(return_value=result)) as run,
+            ):
+                self.assertEqual(await s.muse("test"), "ok")
+                self.assertEqual(s.state["chat"], "example")
+                self.assertEqual(
+                    run.call_args.args[:3], ("cwire", "muse", "send-message")
+                )
+                self.assertEqual(run.call_args.kwargs["data"], f"[{host}] test")
 
     async def test_devin_marker(self):
         s = agent.Session("devinbot")
@@ -184,7 +220,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 ],
             }
         )
-        self.assertEqual(await s.devinbot("test"), "ok")
+        with patch.object(agent, "HOST", "eos"):
+            self.assertEqual(await s.devinbot("test"), "ok")
+        self.assertTrue(s.call.call_args.kwargs["text"].startswith("[eos] "))
 
     async def test_dots(self):
         s = agent.Session("dots")

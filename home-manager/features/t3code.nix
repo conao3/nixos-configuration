@@ -91,7 +91,11 @@ let
     export PATH="/etc/profiles/per-user/conao/bin:$PATH"
     exec ${pkgs.python3}/bin/python3 -I ${../../pkgs/cwire-acp/agent.py} "$@"
   '';
-  cwireProviders = lib.optionalAttrs (isNixos && hostName == "conao-nixos-helios") (
+  cwireHosts = [
+    "conao-nixos-helios"
+    "conao-nixos-eos"
+  ];
+  cwireProviders = lib.optionalAttrs (isNixos && builtins.elem hostName cwireHosts) (
     lib.mapAttrs'
       (
         service: label:
