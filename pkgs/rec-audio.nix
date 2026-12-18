@@ -17,7 +17,9 @@ writeShellApplication {
     usage: rec-audio [-o DIR] [-s SYSTEM_SOURCE] [-m MIC_SOURCE] [-l]
 
     開始時に存在する各出力の monitor とマイクを別々に録音する。Ctrl-C で停止後、ミックスを作成する。
-    自動選択の除外リスト (出力名の完全一致、大文字小文字を区別する): ${if excludedSinkNames == [ ] then "なし" else lib.concatStringsSep ", " excludedSinkNames}
+    自動選択の除外リスト (出力名の完全一致、大文字小文字を区別する): ${
+      if excludedSinkNames == [ ] then "なし" else lib.concatStringsSep ", " excludedSinkNames
+    }
     -s の明示指定は除外リストより優先。録音中に新しく追加された出力は対象外。
     DIR/YYYYMMDD-HHMMSS.mka  出力ごとに 1 トラック、最後が mic (FLAC)
     DIR/YYYYMMDD-HHMMSS.opus 全トラックのミックス

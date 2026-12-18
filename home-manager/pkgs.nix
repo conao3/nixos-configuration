@@ -59,11 +59,13 @@
       outbound-manifest = inputs.outbound-manifest.packages.${system}.default;
       portless = pkgs.callPackage ../pkgs/portless.nix { };
       rec-audio = pkgs.callPackage ../pkgs/rec-audio.nix {
-        excludedSinkNames = lib.optionals (osConfig != null && osConfig.networking.hostName == "conao-nixos-eos") [
-          "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI1__sink"
-          "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI2__sink"
-          "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI3__sink"
-        ];
+        excludedSinkNames =
+          lib.optionals (osConfig != null && osConfig.networking.hostName == "conao-nixos-eos")
+            [
+              "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI1__sink"
+              "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI2__sink"
+              "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI3__sink"
+            ];
       };
       sanlab = inputs.sanlab.packages.${system}.cli;
       sanmemory = inputs.sanmemory.packages.${system}.default;
