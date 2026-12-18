@@ -139,6 +139,67 @@
     #notice:empty {
       display: none;
     }
+    .legend,
+    .axis {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #a8b5bb;
+    }
+    .legend {
+      justify-content: flex-start;
+      gap: 14px;
+      margin-bottom: 10px;
+    }
+    .legend span::before {
+      content: "";
+      display: inline-block;
+      vertical-align: middle;
+      width: 14px;
+      border-top: 2px solid #e6e6e6;
+      margin-right: 5px;
+    }
+    .legend .pace::before {
+      border-top: 1px dashed #b5bfcc;
+    }
+    .legend .over::before {
+      width: 8px;
+      border-top: 8px solid #f26d6d;
+      border-radius: 2px;
+    }
+    .chart {
+      position: relative;
+      margin-top: 9px;
+    }
+    .chart svg {
+      display: block;
+      width: 100%;
+      height: 64px;
+    }
+    .chart input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 64px;
+      margin: 0;
+      opacity: 0;
+      cursor: crosshair;
+      touch-action: pan-y;
+    }
+    .chart:has(input:focus-visible) svg {
+      outline: 1px solid #83e6c0;
+    }
+    .chart output {
+      color: #e6e6e6;
+      font-variant-numeric: tabular-nums;
+    }
+    .cursor {
+      position: absolute;
+      top: 0;
+      height: 64px;
+      border-left: 1px solid white;
+      pointer-events: none;
+    }
     #dots {
       margin-top: 12px;
     }
@@ -198,7 +259,10 @@
     </button>
   </header>
   <p class="alert" id="notice" role="status"></p>
-  <h2>週間残量<span>白線は残り時間の割合</span></h2>
+  <h2>週間残量<span>過去7日間</span></h2>
+  <div class="legend">
+    <span>残量</span><span class="pace">均等ペース</span><span class="over">目安を下回る</span>
+  </div>
   <section id="list">読み込み中…</section>
   <section id="dots" hidden></section>
   <h2>サービスで確認<span>別集計の利用枠</span></h2>
@@ -211,8 +275,9 @@
     >
   </section>
   <footer>
-    時刻は端末の現地時間です。Muse は毎時、ほかの週間残量は約15分ごとに更新されます。<br />Antigravity
-    は同サービス内の Gemini 枠です。
+    グラフをなぞると、その時点の残量を確認できます。バーの白線は残り時間の割合です。<br />時刻は端末の現地時間です。Muse
+    は毎時、ほかの週間残量は約15分ごとに更新されます。<br />Antigravity は同サービス内の Gemini
+    枠です。
   </footer>
   <script>
     const el = (id) => document.getElementById(id);
@@ -241,14 +306,130 @@
         " 更新</span>"
       );
     }
-    function row(k, d) {
+    const week = 7 * 86400000;
+    // Match Scriptable's reset detection. The first reading after a reset can
+    // be late, and some services stay at 100% until the next use.
+    function paceSegments(points, reset, period, end) {
+      const start = end - period;
+      const cycle = reset - period;
+      const jumps = [];
+      let nearest = Infinity,
+        snap = -1;
+      for (let i = 1; i < points.length; i++) {
+        const [t, u] = points[i];
+        const [prev, last] = points[i - 1];
+        const delta = u - last;
+        if (!((u >= 99 && delta >= 3) || (u >= 85 && delta >= 5))) continue;
+        const lag = t - cycle;
+        if (
+          ((prev <= cycle && lag >= 0) || (lag >= -60000 && lag <= 7200000)) &&
+          Math.abs(lag) < nearest
+        ) {
+          nearest = Math.abs(lag);
+          snap = jumps.length;
+        }
+        jumps.push(t);
+      }
+      let idle;
+      if (snap >= 0) jumps[snap] = cycle;
+      else {
+        const last = jumps.at(-1);
+        if (
+          last < cycle &&
+          cycle - last < period &&
+          points.every(([t, u]) => t < last || t > cycle || u >= 99)
+        )
+          idle = last;
+        jumps.push(cycle);
+      }
+      if (reset < end && reset > Math.max(...jumps) + 7200000) jumps.push(reset);
+      jumps.sort((a, b) => a - b);
+      const bounds = jumps.filter((t, i) => !i || t - jumps[i - 1] > 1000);
+      if (bounds[0] > start)
+        bounds.unshift(bounds[0] - Math.ceil((bounds[0] - start) / period) * period);
+      const segments = [];
+      for (let i = 0; i < bounds.length; i++) {
+        let from = bounds[i];
+        const next = bounds[i + 1];
+        const to = Math.min(next ?? end, end);
+        if (to <= start || from >= end) continue;
+        // Fill gaps if a full cycle passed between observations.
+        while (next ? next - from >= 1.5 * period : to - from > period) {
+          segments.push({ from, to: from + period });
+          from += period;
+        }
+        segments.push({ from, to, flat: from === idle && next === cycle });
+      }
+      return segments.filter((s) => s.to > start && s.from < end);
+    }
+    function chart(name, d, end) {
+      const period = d.period || week;
+      const start = end - period;
+      const points = d.history || [];
+      const samples = points.filter(([t]) => t >= start && t <= end);
+      if (!samples.length) return "<p>過去7日間の履歴なし</p>";
+      const segments = paceSegments(points, Date.parse(d.reset), period, end);
+      const segment = (t) => segments.find((s) => s.from <= t && t < s.to);
+      const first = segment(samples[0][0]);
+      if (
+        first &&
+        !first.flat &&
+        samples[0] === points[0] &&
+        first.from >= start &&
+        first.from < samples[0][0]
+      )
+        samples.unshift([first.from, 100]);
+      const x = (t) => ((320 * (t - start)) / period).toFixed(2);
+      const y = (u) => (62 - 0.59 * Math.min(100, Math.max(0, u))).toFixed(2);
+      const pace = (s, t) => (s.flat ? 100 : Math.max(0, 100 * (1 - (t - s.from) / period)));
+      const guide = segments
+        .map((s) => {
+          const a = Math.max(s.from, start),
+            b = Math.min(s.to, end);
+          return `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
+        })
+        .join("");
+      const line = samples.map(([t, u]) => x(t) + " " + y(u));
+      let areas = "",
+        begin = 0,
+        color;
+      // Merge adjacent areas of the same color to avoid seams on dense charts.
+      for (let i = 1; i <= samples.length; i++) {
+        let next;
+        if (i < samples.length) {
+          const [a, u] = samples[i - 1],
+            [b, v] = samples[i];
+          const mid = (a + b) / 2,
+            s = segment(mid);
+          next = s && (u + v) / 2 < pace(s, mid) ? "#f26d6d" : "#58a6ff";
+        }
+        if (color && next !== color) {
+          areas += `<path fill="${color}" d="M${x(samples[begin][0])} 64L${line.slice(begin, i).join(" ")}V64Z"/>`;
+          begin = i - 1;
+        }
+        color = next;
+      }
+      const [t, u] = samples.at(-1);
+      return `<div class="chart">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" aria-hidden="true">
+          <g opacity=".32">${areas}</g>
+          <path d="${guide}" fill="none" stroke="#9aa4b2" stroke-dasharray="3 2"/>
+          <polyline points="${line.join(" ")}" fill="none" stroke="#e6e6e6" stroke-linejoin="round" stroke-width="1.5"/>
+          <circle cx="${x(t)}" cy="${y(u)}" r="2" fill="#e6e6e6"/>
+        </svg>
+        <div class="axis"><span>7日前</span><output></output><span>現在</span></div>
+        <i class="cursor" hidden></i>
+        <input type="range" aria-label="${name} の残量履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
+      </div>`;
+    }
+    function row(k, d, end) {
       const name = labels[k];
       if (!d || !Number.isFinite(d.left) || !Date.parse(d.reset))
         return "<article>" + name + "　取得できません</article>";
       const pct = Math.min(100, Math.max(0, d.left));
       const pace = Math.min(
         100,
-        Math.max(0, (100 * (Date.parse(d.reset) - Date.now())) / 604800000),
+        Math.max(0, (100 * (Date.parse(d.reset) - Date.now())) / (d.period || week)),
       );
       const expired = pace === 0 || Date.parse(d.end) <= Date.now();
       const color = expired ? "#a8b5bb" : pct < 5 ? "#ff9082" : pct < pace ? "#ffbe77" : "#83e6c0";
@@ -259,7 +440,9 @@
       if (d.short != null && Date.parse(d.shortReset) > Date.now())
         extra = "5時間枠　残り " + d.short + "%　·　" + fmt(d.shortReset) + " 回復";
       return (
-        '<article style="--tone:' +
+        '<article data-service="' +
+        k +
+        '" style="--tone:' +
         color +
         '"><div class="line"><strong>' +
         name +
@@ -278,6 +461,7 @@
         "</span>" +
         stamp(d, k === "muse" ? 80 : 32) +
         "</div>" +
+        chart(name, d, end) +
         (extra ? "<p>" + extra + "</p>" : "") +
         "</article>"
       );
@@ -290,9 +474,32 @@
         const res = await fetch("data.json", { cache: "no-store" });
         if (!res.ok) throw Error();
         const { items, at } = await res.json();
+        const now = Date.now();
         el("list").innerHTML = Object.keys(labels)
-          .map((k) => row(k, items[k]))
+          .map((k) => row(k, items[k], now))
           .join("");
+        for (const input of el("list").querySelectorAll("input")) {
+          const box = input.parentElement;
+          const points = items[box.closest("article").dataset.service].history.filter(
+            ([t]) => t >= input.min && t <= input.max,
+          );
+          const cursor = box.querySelector(".cursor");
+          const output = box.querySelector("output");
+          input.oninput = input.onfocus = () => {
+            const value = input.valueAsNumber;
+            const [t, u] = points.reduce((a, b) =>
+              Math.abs(a[0] - value) < Math.abs(b[0] - value) ? a : b,
+            );
+            cursor.style.left = (100 * (t - input.min)) / (input.max - input.min) + "%";
+            cursor.hidden = false;
+            output.textContent = fmt(t) + " · " + u + "%";
+            input.setAttribute("aria-valuetext", output.textContent);
+          };
+          input.onblur = () => {
+            cursor.hidden = true;
+            output.textContent = "";
+          };
+        }
         const d = items.dots;
         el("dots").hidden = !d;
         if (d)
