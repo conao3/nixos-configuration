@@ -18,6 +18,7 @@ in
     ./sana-x-daily.nix
     ./github-runners.nix
     ./llm-usage.nix
+    ./usage
     ./sunshine.nix
     ./sysmon.nix
   ];

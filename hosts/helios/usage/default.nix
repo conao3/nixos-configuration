@@ -1,0 +1,45 @@
+{ pkgs, inputs, ... }:
+let
+  cwire = inputs.cwire.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  widget = pkgs.writeText "usage-widget.js" (
+    builtins.readFile "${inputs.agent-tools}/widgets/usage-widget.js"
+  );
+  dashboard = "%h/.local/share/llm-usage";
+in
+{
+  systemd.user.services.llm-usage-serve = {
+    description = "Serve the AI usage dashboard at /usage/ on the tailnet";
+    wantedBy = [ "default.target" ];
+    unitConfig.ConditionUser = "conao";
+    serviceConfig = {
+      Restart = "on-failure";
+      RestartSec = "30s";
+      ExecStartPre = "${pkgs.coreutils}/bin/install -Dm644 ${./index.html} ${dashboard}/index.html";
+      ExecStart = "${pkgs.python3}/bin/python3 -m http.server 18765 --bind 127.0.0.1 --directory ${dashboard}";
+      ExecStartPost = "${pkgs.tailscale}/bin/tailscale serve --bg --https=8765 --set-path=/usage/ http://127.0.0.1:18765";
+    };
+  };
+
+  systemd.user.services.llm-usage-refresh = {
+    description = "Collect weekly AI quotas and Dots queue status";
+    unitConfig.ConditionUser = "conao";
+    path = [
+      pkgs.gh
+      cwire
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${dashboard}";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json";
+    };
+  };
+
+  systemd.user.timers.llm-usage-refresh = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnStartupSec = "10s";
+      OnUnitActiveSec = "3min";
+      AccuracySec = "5s";
+    };
+  };
+}
