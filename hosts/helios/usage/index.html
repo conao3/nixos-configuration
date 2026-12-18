@@ -13,11 +13,7 @@
       color-scheme: dark;
       background: #101417;
       color: #f3f6f5;
-      font:
-        14px -apple-system,
-        BlinkMacSystemFont,
-        "Hiragino Sans",
-        sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
       font-variant-numeric: tabular-nums;
       -webkit-text-size-adjust: 100%;
       --panel: #1b2125;
@@ -75,13 +71,12 @@
     .row,
     summary,
     #reload {
-      font-size: 11px;
+      font-size: 14px;
       color: var(--mute);
       line-height: 1.5;
     }
     #reload {
-      min-height: 40px;
-      font-size: 12px;
+      min-height: 44px;
       gap: 6px;
     }
     #reload:disabled {
@@ -112,8 +107,8 @@
     }
     nav button {
       color: var(--mute);
-      font-size: 12px;
-      min-height: 36px;
+      font-size: 15px;
+      min-height: 40px;
       white-space: nowrap;
       border-bottom: 2px solid transparent;
     }
@@ -143,7 +138,7 @@
     }
     section h2 {
       padding: 8px;
-      font-size: 14px;
+      font-size: 16px;
     }
     .cell {
       display: block;
@@ -163,9 +158,12 @@
       display: block;
     }
     .cell b {
-      font-size: 12px;
+      font-size: 14px;
       white-space: nowrap;
       letter-spacing: -0.2px;
+    }
+    .cell small {
+      font-size: 12px;
     }
     strong {
       color: var(--tone);
@@ -219,15 +217,15 @@
     }
     .company {
       color: #f3f6f5;
-      font-size: 15px;
+      font-size: 16px;
       font-weight: 650;
     }
     #more {
-      padding: 7px;
-      font-size: 12px;
+      padding: 8px;
+      font-size: 15px;
     }
     #focus h2 {
-      font-size: 14px;
+      font-size: 16px;
       color: #f3f6f5;
       margin: 6px 0 9px;
     }
@@ -249,7 +247,7 @@
       margin-top: 12px;
       justify-content: flex-start;
       color: var(--mute);
-      font-size: 11px;
+      font-size: 12px;
       gap: 6px 12px;
       flex-wrap: wrap;
     }
@@ -300,7 +298,7 @@
     }
     dialog p,
     details p {
-      font-size: 13px;
+      font-size: 16px;
       line-height: 1.6;
       margin: 8px 0;
       color: #cfdbde;
@@ -310,15 +308,26 @@
     }
     summary {
       cursor: pointer;
-      padding: 8px 0;
-      font-size: 12px;
+      padding: 10px 0;
+      font-size: 15px;
     }
     a {
       display: inline-block;
       color: #abcfe4;
       text-decoration: none;
       margin: 8px 16px 4px 0;
-      font-size: 13px;
+      font-size: 15px;
+    }
+    @media (max-width: 350px) {
+      nav {
+        gap: 4px;
+      }
+      nav button {
+        font-size: 14.5px;
+      }
+      .legend {
+        column-gap: 8px;
+      }
     }
     @media (max-width: 383px) {
       body {
@@ -351,11 +360,8 @@
         gap: 5px;
         padding: 12px;
       }
-      .cell b,
       .cell small {
         font-size: 14px;
-      }
-      .cell small {
         text-align: right;
       }
       .cell strong {
@@ -366,9 +372,8 @@
       .cell svg {
         height: 30px;
       }
-      .row,
       .legend {
-        font-size: 13px;
+        font-size: 14px;
       }
     }
   </style>
