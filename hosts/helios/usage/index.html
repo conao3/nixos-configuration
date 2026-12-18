@@ -23,7 +23,8 @@
       --panel: #1b2125;
       --edge: #30383d;
       --mute: #a8b5bb;
-      --mint: #85e8c3;
+      --blue: #72bbff;
+      --red: #ff7979;
     }
     body {
       max-width: 1280px;
@@ -44,7 +45,7 @@
       opacity: 0.72;
     }
     button:focus-visible {
-      outline: 2px solid var(--mint);
+      outline: 2px solid currentColor;
       outline-offset: -2px;
     }
     header,
@@ -117,8 +118,8 @@
       border-bottom: 2px solid transparent;
     }
     nav .visible {
-      color: var(--brand);
-      border-color: var(--brand);
+      color: #f3f6f5;
+      border-color: currentColor;
       font-weight: 600;
     }
     #columns {
@@ -133,7 +134,7 @@
       min-width: 0;
       align-self: start;
       background: var(--panel);
-      border-top: 2px solid var(--brand);
+      border-top: 2px solid #53616a;
       border-radius: 3px 3px 9px 9px;
       overflow: hidden;
     }
@@ -141,7 +142,6 @@
       scroll-snap-align: end;
     }
     section h2 {
-      color: var(--brand);
       padding: 8px;
       font-size: 14px;
     }
@@ -156,7 +156,7 @@
     }
     .cell[aria-pressed="true"] {
       background: #ffffff0e;
-      box-shadow: inset 3px 0 var(--brand);
+      box-shadow: inset 3px 0 var(--tone);
     }
     .cell b,
     .cell small {
@@ -201,7 +201,7 @@
       border-radius: 2px;
     }
     .queue .busy {
-      background: var(--mint);
+      background: #dce5ea;
     }
     header,
     #notice,
@@ -218,19 +218,9 @@
       padding-top: 10px;
     }
     .company {
-      color: var(--brand);
+      color: #f3f6f5;
       font-size: 15px;
       font-weight: 650;
-    }
-    .company::before {
-      content: "";
-      display: inline-block;
-      background: currentColor;
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      margin-right: 7px;
-      vertical-align: 2px;
     }
     #more {
       padding: 7px;
@@ -260,7 +250,7 @@
       justify-content: flex-start;
       color: var(--mute);
       font-size: 11px;
-      gap: 14px;
+      gap: 6px 12px;
       flex-wrap: wrap;
     }
     .legend span::before {
@@ -271,8 +261,14 @@
       border-top: 2px solid #d2dce1;
       margin-right: 5px;
     }
+    .legend .above::before {
+      border-color: var(--blue);
+    }
+    .legend .below::before {
+      border-color: var(--red);
+    }
     .legend .origin::before {
-      border-top: 2px dashed #8ac9f6;
+      border-top-style: dashed;
     }
     .legend .pace::before {
       border-top: 1px dashed #b7c4cb;
@@ -401,8 +397,8 @@
     <div id="columns">読み込み中…</div>
     <article id="focus"></article>
     <div class="legend">
-      <span>実測残量</span><span class="origin">計測前の目安</span
-      ><span class="pace">均等ペース</span>
+      <span class="above">均等以上</span><span class="below">均等未満</span>
+      <span class="pace">均等ペース</span><span class="origin">計測前</span>
     </div>
   </main>
   <dialog id="detail" aria-labelledby="detailName"></dialog>
@@ -412,7 +408,10 @@
       会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。
     </p>
     <p>
-      青の破線はリセット時刻から逆算した開始点と最初の計測値を結んでいます。灰色の破線はリセットまで均等に使った場合の目安です。
+      灰色の破線はリセットまで均等に使った場合の残量です。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
+    </p>
+    <p>
+      赤・青の実線は実測値、破線はリセット時刻から逆算した開始点と最初の計測値を結んだ目安です。
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。各枠のデータは約15分ごと、Muse
@@ -426,7 +425,6 @@
     const companies = [
       {
         name: "Anthropic",
-        color: "#ffb391",
         rows: [
           ["duetDay", "Duet プロモ", "24時間"],
           ["duetWeek", "Duet プロモ", "週間"],
@@ -435,7 +433,6 @@
       },
       {
         name: "Google",
-        color: "#8bbcff",
         rows: [
           ["geminiFiveHour", "Gemini アプリ", "5時間"],
           ["geminiWeek", "Gemini アプリ", "週間"],
@@ -444,14 +441,13 @@
       },
       {
         name: "OpenAI",
-        color: "#83e6c0",
         rows: [
           ["codex", "Codex", "週間"],
           ["dots", "Dots", "キュー"],
         ],
       },
-      { name: "Cognition", color: "#c8abff", rows: [["devin", "Devin", "週間"]] },
-      { name: "Meta", color: "#6ddae7", rows: [["muse", "Muse", "週間"]] },
+      { name: "Cognition", rows: [["devin", "Devin", "週間"]] },
+      { name: "Meta", rows: [["muse", "Muse", "週間"]] },
     ];
     let selected = "claude";
     let meters = {};
@@ -538,7 +534,42 @@
         return [...points, [at, d.left]];
       return points;
     }
-    function chart(name, d, end, expanded = false) {
+    function evenPace(remaining, period) {
+      if (!Number.isFinite(remaining)) return 0;
+      return Math.max(0, Math.min(100, (100 * remaining) / period));
+    }
+    function tone(left, pace) {
+      return left < pace ? "var(--red)" : "var(--blue)";
+    }
+    function paceAt(segment, t, period) {
+      return segment.flat ? 100 : evenPace(segment.from + period - t, period);
+    }
+    // Change color exactly where the measured line crosses the guide.
+    // Treat the two sides of a reset separately, since the guide jumps there.
+    function historyColors(samples, segments, period) {
+      const changes = [];
+      function add(t, color) {
+        if (changes.at(-1)?.color !== color) changes.push({ t, color });
+      }
+      for (let i = 1; i < samples.length; i++) {
+        const [a, u] = samples[i - 1],
+          [b, v] = samples[i];
+        for (const segment of segments) {
+          const lo = Math.max(a, segment.from),
+            hi = Math.min(b, segment.to);
+          if (lo >= hi) continue;
+          const diff = (t) => u + (v - u) * ((t - a) / (b - a)) - paceAt(segment, t, period);
+          const start = diff(lo),
+            end = diff(hi);
+          const before = tone(start, 0),
+            after = tone(end, 0);
+          add(lo, before);
+          if (before !== after) add(lo + (hi - lo) * (start / (start - end)), after);
+        }
+      }
+      return changes;
+    }
+    function chart(name, d, end, expanded = false, key = "quota") {
       const period = d.period || week;
       const points = readings(d);
       const samples = points.filter(([t]) => t >= end - period && t <= end);
@@ -551,7 +582,22 @@
         : paceSegments(points, reset, period, end).filter((s) => s.to > start && s.from < end);
       const x = (t) => (3 + (314 * (t - start)) / (end - start)).toFixed(2);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
-      const pace = (s, t) => (s.flat ? 100 : Math.max(0, 100 * (1 - (t - s.from) / period)));
+      const pace = (s, t) => paceAt(s, t, period);
+      const pointColor = ([t, u]) => {
+        const segment = segments.findLast((s) => s.from <= t && t <= s.to);
+        return tone(u, segment ? pace(segment, t) : 0);
+      };
+      const changes = historyColors(samples, segments, period);
+      const id = "history-" + key + (expanded ? "-focus" : "");
+      // Paired stops give the stroke and shaded area the same sharp boundary.
+      const stops = changes
+        .map(({ t, color }, i) => {
+          const offset = (t - start) / (end - start);
+          const stop = (c) => `<stop offset="${offset}" stop-color="${c}"/>`;
+          return (i ? stop(changes[i - 1].color) : "") + stop(color);
+        })
+        .join("");
+      const paint = changes.length > 1 ? `url(#${id})` : pointColor(samples[0]);
       const guide = segments
         .map((s) => {
           const a = Math.max(s.from, start),
@@ -563,21 +609,22 @@
       const [t, u] = samples.at(-1);
       return `<div class="chart" data-origin="${origin ?? ""}">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の残量推移　${fmt(start)}〜${fmt(t)}">
+          ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          ${origin == null ? "" : originLine(x(origin), y(100), line[0])}
-          <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="var(--brand)" opacity=".14"/>
+          ${origin == null ? "" : originLine(x(origin), y(100), line[0], pointColor(samples[0]))}
+          <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
           <path d="${guide}" fill="none" stroke="#b5bfcc" stroke-dasharray="3 3"/>
-          <polyline points="${line.join(" ")}" fill="none" stroke="var(--brand)" stroke-linejoin="round" stroke-width="1.5"/>
-          <circle cx="${x(t)}" cy="${y(u)}" r="2.2" fill="var(--brand)"/>
+          <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
+          <circle cx="${x(t)}" cy="${y(u)}" r="2.2" fill="${pointColor(samples.at(-1))}"/>
         </svg>
       </div>${
         expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : ""
       }`;
     }
     // Only the reset endpoint is known. Never store the guide as measurements.
-    function originLine(x, y, target) {
-      return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="#99d4ff" stroke-width="1.7" stroke-dasharray="6 4"/>
-        <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="#99d4ff" stroke-width="1.4"/>`;
+    function originLine(x, y, target, color) {
+      return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="${color}" stroke-width="1.7" stroke-dasharray="6 4"/>
+        <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="var(--blue)" stroke-width="1.4"/>`;
     }
     function percent(value) {
       return Math.round(value) + "%";
@@ -589,7 +636,7 @@
     // breakdown is a share of Claude usage and never a separate balance.
     function promo(d) {
       if (!Number.isFinite(d?.limit) || d.limit <= 0 || !Number.isFinite(d.used)) return null;
-      const left = (used) => Math.min(100, Math.max(0, 100 * (1 - used / d.limit)));
+      const left = (used) => Math.min(100, Math.max(0, (100 * (d.limit - used)) / d.limit));
       const samples = d.usageHistory || [];
       return {
         ...d,
@@ -617,19 +664,11 @@
       const left = Math.min(100, Math.max(0, d.left));
       const reset = Date.parse(d.reset);
       const period = d.period || week;
-      const pace = Number.isFinite(reset)
-        ? Math.max(0, Math.min(100, (100 * (reset - end)) / period))
-        : null;
+      const pace = evenPace(reset - end, period);
       const planEnds = Date.parse(d.end);
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
       const expired = reset <= end || planEnds <= end;
-      const color = expired
-        ? "#a8b5bb"
-        : left < 5
-          ? "#ff9082"
-          : pace !== null && left < pace
-            ? "#ffbe77"
-            : "#83e6c0";
+      const color = expired ? "var(--mute)" : tone(left, pace);
       const next = expired
         ? "次の集計待ち"
         : expires
@@ -642,8 +681,12 @@
       if (!expired && note) extra.push(note);
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");
-      if (!expired && d.short != null && Date.parse(d.shortReset) > end)
-        extra.push("5時間枠 残り " + percent(d.short) + " · " + fmt(d.shortReset) + " リセット");
+      if (!expired && d.short != null && Date.parse(d.shortReset) > end) {
+        const shortColor = tone(d.short, evenPace(Date.parse(d.shortReset) - end, 5 * 3600000));
+        extra.push(
+          `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span> · ${fmt(d.shortReset)} リセット`,
+        );
+      }
       return {
         ...base,
         old,
@@ -677,7 +720,7 @@
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
-      if (m.key !== "dots") return chart(m.title, m.d, m.end, expanded);
+      if (m.key !== "dots") return chart(m.title, m.d, m.end, expanded, m.key);
       const slots = Array.from({ length: m.d.capacity }, (_, i) =>
         i < m.d.jobs ? '<i class="busy"></i>' : "<i></i>",
       );
@@ -701,7 +744,6 @@
       for (const button of document.querySelectorAll(".cell"))
         button.setAttribute("aria-pressed", button.dataset.service === selected);
       const box = el("focus");
-      box.style.setProperty("--brand", m.company.color);
       box.style.setProperty("--tone", m.tone);
       const warning = m.old ? '<span class="alert">古いデータ</span>' : "";
       box.innerHTML = `<div class="row"><span class="company">${m.company.name}</span>${warning}<button id="more" aria-haspopup="dialog">詳細 ↗</button></div>
@@ -721,7 +763,6 @@
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>
         ${m.missing ? "" : `<small class="${m.old ? "alert" : ""}">${m.old ? "古いデータ · " : ""}${fmt(m.d.time)} 更新</small>`}`;
-      dialog.style.setProperty("--brand", m.company.color);
       dialog.style.setProperty("--tone", m.tone);
       dialog.querySelector("button").onclick = () => dialog.close();
       dialog.showModal();
@@ -741,7 +782,7 @@
       }
     }
     nav.innerHTML = companies
-      .map((c, i) => `<button data-index="${i}" style="--brand:${c.color}">${c.name}</button>`)
+      .map((c, i) => `<button data-index="${i}">${c.name}</button>`)
       .join("");
     nav.onclick = (e) => {
       const index = e.target.dataset.index;
@@ -769,7 +810,7 @@
       deck.innerHTML = companies
         .map(
           (c) =>
-            `<section style="--brand:${c.color}"><h2>${c.name}</h2>${c.rows.map(([key]) => cell(meters[key])).join("")}</section>`,
+            `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cell(meters[key])).join("")}</section>`,
         )
         .join("");
       deck.scrollLeft = x;
