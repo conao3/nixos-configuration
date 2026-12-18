@@ -128,25 +128,6 @@ def update_browser(state, attempt, keys, fetch):
                 items[key]["error"] = True
 
 
-def duet_credits(script):
-    return json.loads(
-        subprocess.check_output(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=5",
-                "conao-nixos-eos",
-                "python3",
-                "-",
-            ],
-            input=script.read_bytes(),
-            timeout=40,
-        )
-    )
-
-
 def update(widget, output, script):
     sources = {
         name: gist
@@ -186,7 +167,10 @@ def update(widget, output, script):
         lambda: get(sys.executable, script, "gemini"),
     )
     update_browser(
-        state, "promoAttempt", ("duetWeek", "duetDay"), lambda: duet_credits(script)
+        state,
+        "promoAttempt",
+        ("duetWeek", "duetDay"),
+        lambda: get(sys.executable, script, "duet"),
     )
     state["at"] = now()
     temp = output.with_suffix(".tmp")

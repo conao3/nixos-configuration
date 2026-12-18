@@ -1,4 +1,4 @@
-"""Read Gemini app limits on helios or Duet credits on eos."""
+"""Read Gemini app limits and Duet credits in the local Chrome profile."""
 
 import datetime as dt
 import json
@@ -10,6 +10,15 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 READ_METERS = r"""async () => {
+  if (location.origin !== "https://claude.ai" || location.pathname === "/login") return null;
+  const expected = EXPECTED_PROFILE;
+  const response = await fetch("/api/account", {credentials: "include"});
+  if (!response.ok) return null;
+  const account = await response.json();
+  if (account.email_address !== expected.Email ||
+      !account.memberships?.some(m => m.organization?.uuid === expected.OrganizationId)) {
+    return null;
+  }
   for (let i = 0; i < 40; i++) {
     const body = document.body?.innerText || "";
     const text = body.split("Claude Duet credit").at(-1);
@@ -62,6 +71,8 @@ def read_meters(url, script):
             data=json.dumps(steps),
         )
         text = response["Steps"][-1]["Result"]["content"][0]["text"]
+        if "```json" not in text:
+            raise ValueError("Browser did not return usage data")
         return json.loads(text.split("```json", 1)[1].split("```", 1)[0])
     finally:
         browser("session", "close-session", "--session-id", session)
@@ -179,7 +190,13 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["gemini"]:
         print(json.dumps(gemini()))
         sys.exit(0)
-    result = read_meters("https://claude.ai/settings/usage", READ_METERS)
+    profile = Path.home() / ".local/share/cwire/duet/conao3/profile.json"
+    account = json.loads(profile.read_text())
+    expected = {key: account[key] for key in ("Email", "OrganizationId")}
+    result = read_meters(
+        "https://claude.ai/settings/usage",
+        READ_METERS.replace("EXPECTED_PROFILE", json.dumps(expected)),
+    )
     if not result:
         raise SystemExit("Duet credit meters unavailable")
     now = dt.datetime.now(ZoneInfo(result["zone"]))
