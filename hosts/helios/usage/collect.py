@@ -76,12 +76,16 @@ def read(name, gist):
     return item
 
 
-def record(items, key, sample, field):
+def record(items, key, sample):
     at = int(datetime.datetime.fromisoformat(sample["time"]).timestamp() * 1000)
     cutoff = at - 2 * sample["period"]
-    points = items.get(key, {}).get("history", [])
-    sample["history"] = [[t, v] for t, v in points if cutoff <= t < at]
-    sample["history"].append([at, sample[field]])
+    # Keep the measured plan percentage or USD amount, including cents.
+    # A rounded percentage of credit left cannot recover the original charge.
+    points = items.get(key, {}).get("usageHistory", [])
+    if points and points[-1][0] > at:
+        return
+    sample["usageHistory"] = [[t, v] for t, v in points if cutoff <= t < at]
+    sample["usageHistory"].append([at, sample["used"]])
     items[key] = sample
 
 
@@ -93,7 +97,7 @@ def update_duet(state, promo_script):
         if not isinstance(plan["used"], (int, float)):
             raise TypeError("Missing Duet share")
         plan["period"] = 604800000
-        record(items, "duet", plan, "used")
+        record(items, "duet", plan)
     except (OSError, ValueError, TypeError, KeyError):
         if "duet" in items:
             items["duet"]["error"] = True
@@ -122,7 +126,7 @@ def update_duet(state, promo_script):
         )
         meters = json.loads(result)
         for key in keys:
-            record(items, key, meters[key], "left")
+            record(items, key, meters[key])
     except (
         OSError,
         subprocess.SubprocessError,
