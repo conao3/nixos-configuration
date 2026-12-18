@@ -200,6 +200,34 @@
       border-left: 1px solid white;
       pointer-events: none;
     }
+    .duet {
+      background: #162c2d;
+      margin: 0 -8px 10px;
+      padding: 12px 8px;
+      border-radius: 12px;
+    }
+    .duet .line {
+      flex-wrap: wrap;
+    }
+    .duet b {
+      font-size: 16px;
+    }
+    .duet h3 {
+      font-size: 14px;
+      margin: 12px 0 6px;
+      border-top: 1px solid #2e4749;
+      padding-top: 12px;
+    }
+    .duet .meter + .meter {
+      margin-top: 14px;
+    }
+    .duet .track {
+      height: 4px;
+      margin: 5px 0;
+    }
+    .duet .axis {
+      margin-top: 2px;
+    }
     #dots {
       margin-top: 12px;
     }
@@ -265,13 +293,13 @@
   </div>
   <section id="list">読み込み中…</section>
   <section id="dots" hidden></section>
-  <h2>サービスで確認<span>別集計の利用枠</span></h2>
+  <h2>サービスで確認<span>利用状況の詳細</span></h2>
   <section>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener"
       >Gemini アプリ<span>5時間・週間</span></a
     >
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener"
-      >Claude Duet<span>24時間・週間プロモ</span></a
+      >Claude<span>通常枠・Duet プロモ</span></a
     >
   </section>
   <footer>
@@ -362,16 +390,19 @@
       }
       return segments.filter((s) => s.to > start && s.from < end);
     }
-    function chart(name, d, end) {
+    function chart(name, d, end, usage = false) {
       const period = d.period || week;
       const start = end - period;
       const points = d.history || [];
       const samples = points.filter(([t]) => t >= start && t <= end);
+      if (d.used != null && samples.length < 2) return "";
       if (!samples.length) return "<p>過去7日間の履歴なし</p>";
-      const segments = paceSegments(points, Date.parse(d.reset), period, end);
+      const segments =
+        usage || !Date.parse(d.reset) ? [] : paceSegments(points, Date.parse(d.reset), period, end);
       const segment = (t) => segments.find((s) => s.from <= t && t < s.to);
       const first = segment(samples[0][0]);
       if (
+        d.used == null &&
         first &&
         !first.flat &&
         samples[0] === points[0] &&
@@ -417,10 +448,45 @@
           <polyline points="${line.join(" ")}" fill="none" stroke="#e6e6e6" stroke-linejoin="round" stroke-width="1.5"/>
           <circle cx="${x(t)}" cy="${y(u)}" r="2" fill="#e6e6e6"/>
         </svg>
-        <div class="axis"><span>7日前</span><output></output><span>現在</span></div>
+        <div class="axis"><span>${period === week ? "7日前" : "24時間前"}</span><output>${usage ? "使用率" : ""}</output><span>現在</span></div>
         <i class="cursor" hidden></i>
-        <input type="range" aria-label="${name} の残量履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
+        <input type="range" aria-label="${name} の${usage ? "使用率" : "残量"}履歴" min="${start}" max="${end}" value="${t}" step="60000"/>
       </div>`;
+    }
+    function credit(key, title, d, end) {
+      if (!d) return `<p>${title}　取得できません</p>`;
+      const expired = Date.parse(d.reset) <= end;
+      const left = Math.max(0, d.limit - d.used).toFixed(2);
+      const reset = expired
+        ? "次の集計待ち"
+        : d.reset
+          ? fmt(d.reset) + " リセット"
+          : "リセット時刻未定";
+      return `<div class="meter" data-service="${key}" style="--tone:${d.left < 5 ? "#ff9082" : "#83e6c0"}">
+        <div class="line">${title}<b>${expired ? "—" : "残り $" + left}</b></div>
+        ${
+          expired
+            ? ""
+            : `<div class="track"><div class="fill" style="width:${d.left}%"></div></div>
+          <div class="info"><span>$${d.used.toFixed(2)} / $${d.limit} 使用</span><span>残り ${d.left}%</span></div>`
+        }
+        <div class="info"><span>${reset}</span>${stamp(d, 35)}</div>
+        ${chart("Duet プロモ " + title, d, end)}
+      </div>`;
+    }
+    function duet(items, end) {
+      const plan = items.duet;
+      const active = plan && Date.parse(plan.reset) > end;
+      return `<article class="duet">
+        <div data-service="duet">
+          <div class="line"><strong>Claude Duet</strong><b>${active ? plan.used + "% 使用" : "—"}</b></div>
+          <div class="info"><span>Claude 通常週間枠の内訳</span>${plan ? stamp(plan, 35) : "取得できません"}</div>
+          ${plan ? chart("Duet 通常枠", plan, end, true) : ""}
+        </div>
+        <h3>Duet プロモクレジット</h3>
+        ${credit("duetWeek", "週間", items.duetWeek, end)}
+        ${credit("duetDay", "24時間", items.duetDay, end)}
+      </article>`;
     }
     function row(k, d, end) {
       const name = labels[k];
@@ -476,15 +542,16 @@
         const { items, at } = await res.json();
         const now = Date.now();
         el("list").innerHTML = Object.keys(labels)
-          .map((k) => row(k, items[k], now))
+          .map((k) => row(k, items[k], now) + (k === "claude" ? duet(items, now) : ""))
           .join("");
         for (const input of el("list").querySelectorAll("input")) {
           const box = input.parentElement;
-          const points = items[box.closest("article").dataset.service].history.filter(
+          const points = items[box.closest("[data-service]").dataset.service].history.filter(
             ([t]) => t >= input.min && t <= input.max,
           );
           const cursor = box.querySelector(".cursor");
           const output = box.querySelector("output");
+          const caption = output.textContent;
           input.oninput = input.onfocus = () => {
             const value = input.valueAsNumber;
             const [t, u] = points.reduce((a, b) =>
@@ -497,7 +564,7 @@
           };
           input.onblur = () => {
             cursor.hidden = true;
-            output.textContent = "";
+            output.textContent = caption;
           };
         }
         const d = items.dots;

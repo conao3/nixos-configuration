@@ -4,6 +4,7 @@ import math
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -75,7 +76,67 @@ def read(name, gist):
     return item
 
 
-def update(widget, output):
+def record(items, key, sample, field):
+    at = int(datetime.datetime.fromisoformat(sample["time"]).timestamp() * 1000)
+    cutoff = at - 2 * sample["period"]
+    points = items.get(key, {}).get("history", [])
+    sample["history"] = [[t, v] for t, v in points if cutoff <= t < at]
+    sample["history"].append([at, sample[field]])
+    items[key] = sample
+
+
+def update_duet(state, promo_script):
+    items = state["items"]
+    try:
+        path = Path.home() / ".local/share/claude-usage/duet.json"
+        plan = json.loads(path.read_text())
+        if not isinstance(plan["used"], (int, float)):
+            raise TypeError("Missing Duet share")
+        plan["period"] = 604800000
+        record(items, "duet", plan, "used")
+    except (OSError, ValueError, TypeError, KeyError):
+        if "duet" in items:
+            items["duet"]["error"] = True
+
+    # The Claude CLI reports the plan share, but only the web UI shows credits.
+    # Throttle browser visits independently of the dashboard's 3-minute timer.
+    current = int(time.time())
+    if current - state.get("promoAttempt", 0) < 14 * 60:
+        return
+    state["promoAttempt"] = current
+    keys = ("duetWeek", "duetDay")
+    try:
+        result = subprocess.check_output(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "conao-nixos-eos",
+                "python3",
+                "-",
+            ],
+            input=promo_script.read_bytes(),
+            timeout=40,
+        )
+        meters = json.loads(result)
+        for key in keys:
+            record(items, key, meters[key], "left")
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ) as exc:
+        print(f"Duet credits: {type(exc).__name__}", file=sys.stderr)
+        for key in keys:
+            if key in items:
+                items[key]["error"] = True
+
+
+def update(widget, output, promo_script):
     sources = {
         name: gist
         for gist, name in re.findall(
@@ -86,7 +147,8 @@ def update(widget, output):
     if not {"claude", "codex", "devin", "muse", "antigravity"} <= sources.keys():
         raise ValueError("Missing usage widget sources")
     sources["dots"] = None
-    items = json.loads(output.read_text())["items"] if output.exists() else {}
+    state = json.loads(output.read_text()) if output.exists() else {"items": {}}
+    items = state["items"]
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = {
             name: pool.submit(read, name, gist) for name, gist in sources.items()
@@ -105,14 +167,12 @@ def update(widget, output):
                 if name in items:
                     items[name]["error"] = True
 
+    update_duet(state, promo_script)
+    state["at"] = now()
     temp = output.with_suffix(".tmp")
-    temp.write_text(
-        json.dumps(
-            {"at": now(), "items": items}, allow_nan=False, separators=(",", ":")
-        )
-    )
+    temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")))
     temp.replace(output)
 
 
 if __name__ == "__main__":
-    update(Path(sys.argv[1]), Path(sys.argv[2]))
+    update(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
