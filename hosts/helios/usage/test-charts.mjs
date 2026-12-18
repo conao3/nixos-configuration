@@ -82,7 +82,7 @@ test("round only displayed percentages, preserving readings and cents", () => {
   const m = page.meter("duetDay", "Duet", "24時間", promo, end);
   assert.equal(m.value, "99%");
   assert.match(m.extra, /\$74\.26/);
-  assert.equal(page.readings(promo)[0][1], 100 * (1 - 0.74 / 75));
+  assert.equal(page.readings(promo)[0][1], (100 * (75 - 0.74)) / 75);
   assert.equal(page.percent(99.5), "100%");
 });
 
@@ -173,4 +173,76 @@ test("expanded history keeps its time labels without a slider or cursor", () => 
   const start = page.fmt(Date.parse(data.reset) - data.period);
   assert.ok(expanded.includes(`<span>${start}</span><span>${page.fmt(end)}</span>`));
   assert.doesNotMatch(expanded + page.cell(m), /<input|<output|class="cursor"/);
+});
+
+test("only balances strictly below even pace are red, before rounding", () => {
+  const data = { ...sample, period: 5 * hour };
+  const row = (left, reset = data.reset) =>
+    page.meter("test", "Test", "5時間", { ...data, left, reset }, end);
+  assert.equal(row(19.99).value, "20%");
+  assert.equal(row(19.99).tone, "var(--red)");
+  assert.equal(row(20).tone, "var(--blue)");
+  assert.equal(row(21).tone, "var(--blue)");
+  assert.equal(row(2, iso(end + 60000)).tone, "var(--blue)");
+  assert.equal(row(0, null).tone, "var(--blue)");
+  const promo = page.promo({ ...data, limit: 75, used: 60 });
+  assert.equal(row(promo.left).tone, "var(--blue)");
+  const ag = page.meter(
+    "antigravity",
+    "AG",
+    "週間",
+    { ...sample, left: 70, short: 19.99, shortReset: data.reset },
+    end,
+  );
+  assert.equal(ag.tone, "var(--blue)");
+  assert.match(ag.extra, /var\(--red\)">20%/);
+  assert.doesNotMatch(html, /--brand/);
+});
+
+test("history changes color at the intersection and at a new cycle", () => {
+  const changes = page.historyColors(
+    [
+      [0, 100],
+      [20, 60],
+      [60, 60],
+      [100, 60],
+      [110, 60],
+    ],
+    [
+      { from: 0, to: 100 },
+      { from: 100, to: 110 },
+    ],
+    100,
+  );
+  assert.deepEqual(
+    Array.from(changes, (c) => [c.t, c.color]),
+    [
+      [0, "var(--blue)"],
+      [0, "var(--red)"],
+      [40, "var(--blue)"],
+      [100, "var(--red)"],
+    ],
+  );
+  const data = {
+    ...sample,
+    period: 5 * hour,
+    history: [
+      [end - 2 * hour, 70],
+      [end - hour, 30],
+      [end, 30],
+    ],
+    left: 30,
+  };
+  const m = page.meter("example", "Test", "5時間", data, end);
+  for (const expanded of [false, true]) {
+    const graph = page.plot(m, expanded);
+    const id = "history-example" + (expanded ? "-focus" : "");
+    assert.ok(graph.includes('id="' + id + '"'));
+    assert.equal(graph.split("url(#" + id + ")").length, 3);
+    assert.match(
+      graph,
+      /stop-color="var\(--blue\)".*stop-color="var\(--red\)".*stop-color="var\(--blue\)"/,
+    );
+    assert.match(graph, /r="2.2" fill="var\(--blue\)"/);
+  }
 });
