@@ -25,7 +25,6 @@ in
     unitConfig.ConditionUser = "conao";
     path = [
       pkgs.gh
-      pkgs.openssh
       inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default
       cwire
     ];
