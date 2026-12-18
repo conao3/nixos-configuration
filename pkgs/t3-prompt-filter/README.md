@@ -5,7 +5,9 @@ Bidirectional call-center prompt filter plugin for T3 Code and standalone CLI.
 - **Input filter (human -> agent)**: rewrites raw human messages into calm, constructive, high-expectation prompts while preserving all technical details.
 - **Output filter (agent -> human)**: trims defensive filler and verbosity while preserving conclusions, file links, code blocks, errors, and next actions.
 
-Uses Antigravity (`gemini-4-hydrogen` / `gemini-4-neon`) with selectable effort presets (`low`, `medium`, `high`). `low` is the lowest effort Antigravity supports for Hydrogen and Neon.
+In the T3 Code composer, Input and Output each have a model picker and model-specific controls. Each selection is saved per thread and uses the selected provider instance for text generation. Choose Off to clear it. Models without text generation support are disabled.
+
+The standalone CLI and preset filters use Antigravity (`gemini-4-hydrogen` / `gemini-4-neon`) with selectable effort presets (`low`, `medium`, `high`). `low` is the lowest effort Antigravity supports for Hydrogen and Neon.
 
 ## T3 Code Plugin Protocol
 
@@ -21,6 +23,7 @@ A plugin executable implements two subcommands:
   ```json
   {
     "name": "Call Center Filter",
+    "supportsModelSelection": true,
     "options": [...],
     "inputOptions": [
       { "id": "hydrogen", "label": "Hydrogen (Low)", "description": "..." },
@@ -38,6 +41,8 @@ A plugin executable implements two subcommands:
   }
   ```
 - `<plugin> apply` -> reads JSON on stdin (`{ "direction": "input" | "output", "optionId", "text", "context" }`) and prints JSON on stdout (`{ "text", "changed" }`).
+
+For plugins advertising `supportsModelSelection`, T3 stores `t3-model:` followed by a JSON model selection (instance, model and options) as the option ID. For these selections, `prepare` takes the same request as `apply` and returns `{ prompt, timeoutMs }`. T3 requests structured output with a `transcription` string from the provider. Then `finish` receives the request plus `model`, `filtered` and `elapsedMs`, records history, and returns the same result as `apply`.
 
 ## Configuration
 
