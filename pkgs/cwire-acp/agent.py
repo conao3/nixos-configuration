@@ -107,6 +107,19 @@ def request_text(blocks, state, service=None):
         )
     if not first.strip():
         raise ValueError("Empty request")
+    # Gemini selects connected apps by @handle. A bare name can route to Drive.
+    if service == "gemini" and re.search(
+        r"\b(?:sanmemory|memory_(?:decide|search|read|list|apply|propose|log|check))\b",
+        first,
+        re.IGNORECASE | re.ASCII,
+    ):
+        app = "Sanmemory" if "@Sanmemory" in first else "@Sanmemory"
+        first = (
+            f"Use the {app} connected app for Sanmemory requests. For an access check, "
+            'call memory_list with prefix "public/" and report the actual totalCount or error. '
+            "Do not search Drive, Keep, local files or the web to determine access.\n\n"
+            + first
+        )
     return first
 
 
