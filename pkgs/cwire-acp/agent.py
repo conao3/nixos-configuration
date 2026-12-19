@@ -107,20 +107,32 @@ def request_text(blocks, state, service=None):
         )
     if not first.strip():
         raise ValueError("Empty request")
-    # Gemini selects connected apps by @handle. A bare name can route to Drive.
-    if service == "gemini" and re.search(
-        r"\b(?:sanmemory|memory_(?:decide|search|read|list|apply|propose|log|check))\b",
-        first,
+    return first
+
+
+def gemini_request(text, startup):
+    # The remote Task never sees local AGENTS.md. Select its native connector.
+    if not startup and not re.search(
+        r"記憶|覚えて|思い出して|\b(?:sanmemory|memory|memory_[a-z_]+)\b",
+        text,
         re.IGNORECASE | re.ASCII,
     ):
-        app = "Sanmemory" if "@Sanmemory" in first else "@Sanmemory"
-        first = (
-            f"Use the {app} connected app for Sanmemory requests. For an access check, "
-            'call memory_list with prefix "public/" and report the actual totalCount or error. '
-            "Do not search Drive, Keep, local files or the web to determine access.\n\n"
-            + first
+        return text
+    app = "Sanmemory" if "@Sanmemory" in text else "@Sanmemory"
+    instructions = f"Use the {app} connected app as your long-term memory (記憶)."
+    if startup:
+        instructions += (
+            " Before handling the first request, even a greeting, call memory_read_batch "
+            'with paths ["public/MEMORY.md", "personal/MEMORY-personal.md"] and '
+            "max_bytes_per_item 32768. Read both documents in full and follow their rules. "
+            "If either read fails, report the error. Do not repeat the documents in the reply."
         )
-    return first
+    return (
+        instructions
+        + ' For an access check, call memory_list with prefix "public/" and report the actual '
+        "totalCount or error. Do not search Drive, Keep, local files or the web to determine access."
+        "\n\n" + text
+    )
 
 
 async def check_credit():
@@ -161,6 +173,7 @@ class Session:
             else {"model": next(iter(self.models))}
         )
         self.active = None
+        self.startup = True
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -195,6 +208,7 @@ class Session:
     async def gemini(self, text):
         model = self.state["model"]
         remote = model.split("-")[0]
+        text = gemini_request(text, self.startup)
         if model == "neon-orchestrator" and not self.state.get("plan"):
             text = ORCHESTRATE + "\n\n" + text
         chat = self.state.get("chat")
@@ -221,6 +235,7 @@ class Session:
             if r.get("PendingConfirmations") or r["Status"] == "WaitingForUser":
                 return "Gemini needs confirmation in the browser: " + r["Url"]
             if r["Status"] == "Completed":
+                self.startup = False
                 return r.get("Reply")
             if r["Status"] in ("Failed", "Cancelled", "Stopped"):
                 raise RuntimeError("Gemini Task " + r["Status"] + ": " + r["Url"])
