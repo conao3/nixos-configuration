@@ -113,7 +113,6 @@ def meter(text, now, days):
         "period": days * 86400000,
         "used": used,
         "limit": limit,
-        "left": round(100 * max(0, limit - used) / limit, 2),
     }
 
 
