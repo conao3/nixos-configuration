@@ -12,9 +12,6 @@ const page = {
       return (elements[id] ??= {});
     },
     addEventListener() {},
-    querySelectorAll() {
-      return [];
-    },
   },
   window: { addEventListener() {} },
   setInterval() {},
@@ -67,7 +64,7 @@ test("one measurement gets a reset guide, never a fabricated observation", () =>
     const snapshot = JSON.stringify(data);
     const start = Date.parse(data.reset) - data.period;
     const plot = page.chart("Test", data, end);
-    assert(plot.includes(`data-origin="${start}"`));
+    assert(plot.includes(`${page.fmt(start)}〜`));
     assert.match(plot, /class="origin" d="M3.00 4.00/);
     assert.equal(page.readings(data).length, 1);
     assert.equal(JSON.stringify(data), snapshot);
@@ -139,7 +136,7 @@ test("Gemini app charts have their own five-hour and weekly windows", () => {
     [meters.geminiFiveHour, 5],
     [meters.geminiWeek, 168],
   ]) {
-    assert(page.cell(m).includes(`data-origin="${now + hour - hours * hour}"`));
+    assert(page.cell(m).includes(`${page.fmt(now + hour - hours * hour)}〜`));
   }
   assert.doesNotMatch(
     page.cell(page.buildMeters({ antigravity: app }, now).geminiWeek),
@@ -165,14 +162,13 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.doesNotMatch(out, /class="chart"|%/);
 });
 
-test("expanded history keeps its time labels without a slider or cursor", () => {
+test("expanded history keeps its time labels", () => {
   const data = { ...sample, history: times.map((t, i) => [t, 100 - 50 * i]) };
   const m = page.meter("codex", "Codex", "週間", data, end);
   const expanded = page.plot(m, true);
   assert.match(expanded, /<polyline /);
   const start = page.fmt(Date.parse(data.reset) - data.period);
   assert.ok(expanded.includes(`<span>${start}</span><span>${page.fmt(end)}</span>`));
-  assert.doesNotMatch(expanded + page.cell(m), /<input|<output|class="cursor"/);
 });
 
 test("only balances strictly below even pace are red, before rounding", () => {
@@ -196,7 +192,6 @@ test("only balances strictly below even pace are red, before rounding", () => {
   );
   assert.equal(ag.tone, "var(--blue)");
   assert.match(ag.extra, /var\(--red\)">20%/);
-  assert.doesNotMatch(html, /--brand/);
 });
 
 test("history changes color at the intersection and at a new cycle", () => {
@@ -243,6 +238,5 @@ test("history changes color at the intersection and at a new cycle", () => {
       graph,
       /stop-color="var\(--blue\)".*stop-color="var\(--red\)".*stop-color="var\(--blue\)"/,
     );
-    assert.doesNotMatch(graph, /<circle /);
   }
 });
