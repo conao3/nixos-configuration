@@ -183,8 +183,7 @@
       overflow: hidden;
     }
     .chart polyline,
-    .chart path,
-    .chart circle {
+    .chart path {
       vector-effect: non-scaling-stroke;
     }
     .queue {
@@ -627,8 +626,7 @@
     }
     // Only the reset endpoint is known. Never store the guide as measurements.
     function originLine(x, y, target, color) {
-      return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="${color}" stroke-width="1.7" stroke-dasharray="6 4"/>
-        <circle cx="${x}" cy="${y}" r="2.6" fill="#122425" stroke="var(--blue)" stroke-width="1.4"/>`;
+      return `<path class="origin" d="M${x} ${y} L${target}" fill="none" stroke="${color}" stroke-width="1.7" stroke-dasharray="6 4"/>`;
     }
     function percent(value) {
       return Math.round(value) + "%";
