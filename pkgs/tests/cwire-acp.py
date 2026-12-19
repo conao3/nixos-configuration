@@ -150,6 +150,108 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 await s.delegate('{"delegate_task":[{"provider":"shell","task":"ls"}]}')
             self.assertEqual(call.await_count, 2)
 
+    async def test_gemini_receives_large_result_and_can_recover_last_notice(self):
+        s = agent.Session("gemini")
+        s.state.update(model="neon-orchestrator", chat="same")
+        s.save()
+        task = "node:delegated-task:command%3Amcp%3Atest"
+        child = "thread:delegated-task:command%3Amcp%3Atest"
+        notice = (
+            f"Delegated task {task} in child thread {child} [completed]. "
+            f"Use task_status with taskId {task} to read the result."
+        )
+        summary = "実測" * 4500 + "末尾"
+        result = {
+            "taskId": task,
+            "childThreadId": child,
+            "providerInstanceId": "cwire_duet",
+            "status": "completed",
+            "summary": summary,
+            "other": "private",
+        }
+        for request in (notice, "委任結果を再取得"):
+            s = agent.Session("gemini", s.id)
+            s.call = AsyncMock(
+                return_value={
+                    "Prompt": agent.ORCHESTRATE + "\n\n" + notice,
+                    "Status": "Completed",
+                }
+            )
+            s.gemini = AsyncMock(return_value="done")
+            with patch.object(
+                agent, "run", AsyncMock(return_value={"structuredContent": result})
+            ) as call:
+                await s.prompt(1, [{"type": "text", "text": request}])
+                call.assert_awaited_once()
+                self.assertEqual(
+                    call.call_args.args, ("t3", "acp-mcp-call", "task_status", "-")
+                )
+                self.assertEqual(
+                    json.loads(call.call_args.kwargs["data"]), {"taskId": task}
+                )
+                self.assertTrue(call.call_args.kwargs["mcp"])
+            self.assertEqual(s.call.await_count, int(request != notice))
+            sent = s.gemini.call_args.args[0]
+            self.assertIn(summary, sent)
+            self.assertNotIn("private", sent)
+            self.assertNotIn("Use task_status", sent)
+            self.assertNotIn(summary, s.path.read_text())
+
+    async def test_completion_batch_and_ordinary_text(self):
+        a, b = "node:delegated-task:a", "node:delegated-task:b"
+        notice = f"Delegated task {a} (title) in child thread t [completed]. Use task_status with taskId {a} to read the result."
+        batch = f"Delegated tasks {a}, {b} reached terminal states. Use task_status with each taskId to read the results."
+        s = agent.Session("gemini")
+        s.state.update(model="neon-orchestrator", chat="same")
+        s.gemini = AsyncMock(return_value="done")
+
+        async def send(text):
+            await s.prompt(1, [{"type": "text", "text": text}])
+
+        with patch.object(agent, "run", AsyncMock()) as call:
+            for text in (
+                "Explain: " + notice,
+                notice.replace("taskId " + a, "taskId " + b),
+                f"Delegated task {a} [completed]:\ninline",
+            ):
+                await send(text)
+                self.assertTrue(s.gemini.call_args.args[0].endswith(text))
+            call.assert_not_awaited()
+            call.side_effect = [
+                {
+                    "taskId": t,
+                    "providerInstanceId": "cwire_dots",
+                    "status": "completed",
+                    "summary": "answer " + t,
+                }
+                for t in (a, b)
+            ]
+            await send(batch)
+            self.assertEqual(call.await_count, 2)
+            for t in (a, b):
+                self.assertIn("answer " + t, s.gemini.call_args.args[0])
+            s.gemini.reset_mock()
+            call.side_effect = RuntimeError("failed")
+            await send(notice)
+            s.gemini.assert_not_awaited()
+            self.assertIn("error", self.emit.call_args.kwargs)
+
+    async def test_recovery_requires_a_completed_notification(self):
+        s = agent.Session("gemini")
+        s.state.update(model="neon-orchestrator", chat="same")
+        s.call = AsyncMock(
+            side_effect=[
+                {"Status": "Running"},
+                {"Status": "Completed", "Prompt": "unrelated"},
+            ]
+        )
+        with patch.object(agent, "run", AsyncMock()) as call:
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    await s.orchestration_request("委任結果を再取得")
+            call.assert_not_awaited()
+        self.assertEqual([c.args[0] for c in s.call.call_args_list], ["get-task"] * 2)
+
     async def test_cancel(self):
         s = agent.Session("muse")
         s.muse = lambda text: asyncio.sleep(60)
