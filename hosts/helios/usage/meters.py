@@ -85,14 +85,15 @@ def reset_at(text, now):
     if not match:
         return None
     word, date, hour, minute, ampm = match.groups()
-    time = dict(
-        hour=int(hour) % 12 + (12 if ampm == "PM" else 0),
-        minute=int(minute),
-        second=0,
-        microsecond=0,
-    )
-    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
-    days = "Mon Tue Wed Thu Fri Sat Sun".split()
+    time = {
+        "hour": int(hour) % 12 + (12 if ampm == "PM" else 0),
+        "minute": int(minute),
+        "second": 0,
+        "microsecond": 0,
+    }
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+    months += ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     if date:
         if word[:3] not in months:
             return None

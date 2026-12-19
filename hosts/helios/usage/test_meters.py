@@ -21,34 +21,24 @@ class DuetTests(unittest.TestCase):
         )
         self.assertIsNone(reset_at("Starts when you use Claude Duet", self.now))
 
-    def test_keeps_collected_resets_after_the_reset_disappears(self):
+    def test_each_row_keeps_the_reset_collected_with_it(self):
         items = {}
         day = 86400000
         sample = {"used": 1, "limit": 75, "period": day}
+        times = ["2026-12-19T10:00:00+09:00", "2026-12-20T05:00:00+09:00"]
         record(
             items,
             "duetDay",
-            {
-                **sample,
-                "time": "2026-12-19T10:00:00+09:00",
-                "reset": "2026-12-19T20:00:00+09:00",
-            },
+            {**sample, "time": times[0], "reset": "2026-12-19T20:00:00+09:00"},
         )
-        record(
-            items,
-            "duetDay",
-            {**sample, "time": "2026-12-20T05:00:00+09:00", "reset": None},
-        )
+        record(items, "duetDay", {**sample, "time": times[1], "reset": None})
+        ms = [int(dt.datetime.fromisoformat(t).timestamp() * 1000) for t in times]
         reset = int(
             dt.datetime.fromisoformat("2026-12-19T20:00:00+09:00").timestamp() * 1000
         )
-        self.assertEqual(items["duetDay"]["resets"], [reset])
-        record(
-            items,
-            "duetDay",
-            {**sample, "time": "2026-12-23T05:00:00+09:00", "reset": None},
+        self.assertEqual(
+            items["duetDay"]["usageHistory"], [[ms[0], 1, reset], [ms[1], 1, None]]
         )
-        self.assertEqual(items["duetDay"]["resets"], [])
 
 
 class GeminiTests(unittest.TestCase):
@@ -96,6 +86,6 @@ class GeminiTests(unittest.TestCase):
             self.assertEqual(len(items[key]["history"]), 1)
         update(30)
         self.assertNotIn("error", items[keys[0]])
-        self.assertEqual([v for _, v in items[keys[0]]["history"]], [100, 70])
-        self.assertEqual([v for _, v in items[keys[1]]["history"]], [100, 100])
+        self.assertEqual([row[1] for row in items[keys[0]]["history"]], [100, 70])
+        self.assertEqual([row[1] for row in items[keys[1]]["history"]], [100, 100])
         self.assertEqual(items["antigravity"], {"left": 0.27})

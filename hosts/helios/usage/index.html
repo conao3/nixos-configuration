@@ -262,9 +262,6 @@
     .legend .below::before {
       border-color: var(--red);
     }
-    .legend .origin::before {
-      border-top-style: dashed;
-    }
     .legend .pace::before {
       border-top: 1px dashed #b7c4cb;
     }
@@ -400,7 +397,7 @@
     <article id="focus"></article>
     <div class="legend">
       <span class="above">均等以上</span><span class="below">均等未満</span>
-      <span class="pace">均等ペース</span><span class="origin">計測前</span>
+      <span class="pace">均等ペース</span>
     </div>
   </main>
   <dialog id="detail" aria-labelledby="detailName"></dialog>
@@ -410,10 +407,9 @@
       会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。
     </p>
     <p>
-      灰色の破線はリセットまで均等に使った場合の残量で、リセット時刻を取得できた期間だけ表示します。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
-    </p>
-    <p>
-      赤・青の実線は実測値、破線はリセット時刻から逆算した開始点と最初の計測値を結んだ目安です。
+      グラフの右端は最新の実測、左端はそこから枠の周期を引いた時刻です。灰色の破線は、各実測で取得したリセット時刻まで均等に使った場合の残量です。リセット時刻が無いところだけ、次に取得したリセット時刻の周期の始まり
+      (100%)
+      まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。各枠のデータは約15分ごと、Muse
@@ -461,37 +457,43 @@
       );
     }
     const week = 7 * 86400000;
-    // Draw the guide only for cycles whose reset time was collected.
-    function paceSegments(d, period) {
-      const resets = [...new Set([...(d.resets || []), Date.parse(d.reset)])]
-        .filter(Number.isFinite)
-        .sort((a, b) => a - b);
+    // Rows are [time, value, reset]. Between rows keep the earlier row's reset
+    // until it passes. Only where no reset is known, extend the next known reset
+    // back to the start of its cycle (100%).
+    function paceSegments(rows, start, end, period) {
+      const reset = (i) => rows[i]?.[2] ?? null;
       const segments = [];
-      let last = -Infinity;
-      for (const to of resets) {
-        const from = Math.max(to - period, last);
-        if (from > last) segments.push({ from: last, to: from, unknown: true });
-        segments.push({ from, to });
-        last = to;
+      function add(from, to, r) {
+        if (from >= to) return;
+        const last = segments.at(-1);
+        if (last?.reset === r && last.to === from) last.to = to;
+        else segments.push({ from, to, reset: r });
       }
-      segments.push({ from: last, to: Infinity, unknown: true });
+      const known = [];
+      for (let i = rows.length - 1, r = null; i >= 0; i--) known[i] = r = reset(i) ?? r;
+      let lo = start;
+      for (let i = rows.findLastIndex(([t]) => t <= start); lo < end; i++) {
+        const hi = Math.min(rows[i + 1]?.[0] ?? end, end);
+        const held = reset(i);
+        if (held != null && lo < held) {
+          add(lo, Math.min(hi, held), held);
+          lo = Math.min(hi, held);
+        }
+        const next = known[i + 1] ?? null;
+        const from = next == null ? hi : Math.min(hi, Math.max(lo, next - period));
+        add(lo, from, null);
+        if (next != null) add(from, hi, next);
+        lo = hi;
+      }
       return segments;
     }
-    function resetOrigin(d, end, firstReading) {
-      const period = d.period || week;
-      const start = Date.parse(d.reset) - period;
-      return start >= end - period && start < firstReading ? start : null;
-    }
     function readings(d) {
-      const points = d.history || [];
+      const rows = d.history || [];
       const at = Date.parse(d.time);
-      if (
-        Number.isFinite(at) &&
-        Number.isFinite(d.left) &&
-        (!points.length || points.at(-1)[0] < at)
-      )
-        return [...points, [at, d.left]];
-      return points;
+      const reset = Date.parse(d.reset);
+      if (Number.isFinite(at) && Number.isFinite(d.left) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, d.left, Number.isFinite(reset) ? reset : null]];
+      return rows;
     }
     function evenPace(remaining, period) {
       if (!Number.isFinite(remaining)) return 0;
@@ -501,7 +503,7 @@
       return left < pace ? "var(--red)" : "var(--blue)";
     }
     function paceAt(segment, t, period) {
-      return segment.unknown ? 0 : evenPace(segment.to - t, period);
+      return segment.reset == null ? 0 : evenPace(segment.reset - t, period);
     }
     // Change color exactly where the measured line crosses the guide.
     // Treat the two sides of a reset separately, since the guide jumps there.
@@ -528,14 +530,14 @@
       }
       return changes;
     }
-    function chart(name, d, end, expanded = false, key = "quota") {
+    function chart(name, d, expanded = false, key = "quota") {
       const period = d.period || week;
-      const points = readings(d);
-      const samples = points.filter(([t]) => t >= end - period && t <= end);
-      if (!samples.length) return "<p>期間内の記録なし</p>";
-      const origin = resetOrigin(d, end, samples[0][0]);
-      const start = origin ?? end - period;
-      const segments = paceSegments(d, period);
+      const rows = readings(d);
+      if (!rows.length) return "<p>期間内の記録なし</p>";
+      const end = rows.at(-1)[0];
+      const start = end - period;
+      const samples = rows.filter(([t]) => t >= start);
+      const segments = paceSegments(rows, start, end, period);
       const x = (t) => (3 + (314 * (t - start)) / (end - start)).toFixed(2);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
       const pace = (s, t) => paceAt(s, t, period);
@@ -558,7 +560,9 @@
         .map((s) => {
           const a = Math.max(s.from, start),
             b = Math.min(s.to, end);
-          return s.unknown || a >= b ? "" : `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
+          return s.reset == null || a >= b
+            ? ""
+            : `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
         })
         .join("");
       const line = samples.map(([t, u]) => x(t) + " " + y(u));
@@ -567,7 +571,6 @@
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の残量推移　${fmt(start)}〜${fmt(t)}">
           ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          ${origin == null ? "" : `<path class="origin" d="M${x(origin)} ${y(100)} L${line[0]}" fill="none" stroke="${pointColor(samples[0])}" stroke-width="1.7" stroke-dasharray="6 4"/>`}
           <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
           <path d="${guide}" fill="none" stroke="#b5bfcc" stroke-dasharray="3 3"/>
           <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
@@ -591,11 +594,11 @@
       return {
         ...d,
         left: left(d.used),
-        history: samples.map(([t, used]) => [t, left(used)]),
+        history: samples.map(([t, used, reset]) => [t, left(used), reset ?? null]),
       };
     }
-    function meter(key, name, periodName, d, end, note = "") {
-      const base = { key, name, periodName, d, end, title: name + " · " + periodName };
+    function meter(key, name, periodName, d, note = "") {
+      const base = { key, name, periodName, d, title: name + " · " + periodName };
       if (
         !d ||
         !Number.isFinite(Date.parse(d.time)) ||
@@ -614,7 +617,8 @@
       const left = Math.min(100, Math.max(0, d.left));
       const reset = Date.parse(d.reset);
       const period = d.period || week;
-      const pace = evenPace(reset - end, period);
+      const time = Date.parse(d.time);
+      const pace = evenPace(reset - time, period);
       const planEnds = Date.parse(d.end);
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
       const next = expires
@@ -628,7 +632,7 @@
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");
       if (d.short != null) {
-        const shortColor = tone(d.short, evenPace(Date.parse(d.shortReset) - end, 5 * 3600000));
+        const shortColor = tone(d.short, evenPace(Date.parse(d.shortReset) - time, 5 * 3600000));
         extra.push(
           `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span> · ${fmt(d.shortReset)} リセット`,
         );
@@ -642,7 +646,7 @@
         extra: extra.join("　"),
       };
     }
-    function buildMeters(items, end) {
+    function buildMeters(items) {
       const data = { ...items, duetDay: promo(items.duetDay), duetWeek: promo(items.duetWeek) };
       const plan = items.duet;
       let share = "";
@@ -658,14 +662,14 @@
       for (const company of companies)
         for (const [key, name, period] of company.rows)
           result[key] = {
-            ...meter(key, name, period, data[key], end, key === "claude" ? share : ""),
+            ...meter(key, name, period, data[key], key === "claude" ? share : ""),
             company,
           };
       return result;
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
-      if (m.key !== "dots") return chart(m.title, m.d, m.end, expanded, m.key);
+      if (m.key !== "dots") return chart(m.title, m.d, expanded, m.key);
       const slots = Array.from({ length: m.d.capacity }, (_, i) =>
         i < m.d.jobs ? '<i class="busy"></i>' : "<i></i>",
       );
@@ -750,7 +754,7 @@
     function renderCharts(items) {
       const focusedKey = document.activeElement?.dataset.service;
       const x = deck.scrollLeft;
-      meters = buildMeters(items, Date.now());
+      meters = buildMeters(items);
       deck.innerHTML = companies
         .map(
           (c) =>
