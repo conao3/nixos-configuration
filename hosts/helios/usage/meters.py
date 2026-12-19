@@ -79,21 +79,32 @@ def read_meters(url, script):
 
 
 def reset_at(text, now):
-    # Interpret the displayed weekday in the browser's time zone, not helios's.
-    match = re.search(r"Resets (\w+) (\d{1,2}):(\d\d) (AM|PM)", text)
+    # Interpret the displayed date in the browser's time zone, not helios's.
+    # claude.ai shows either "Resets Sat 5:00 AM" or "Resets Dec 27, 5:00 AM".
+    match = re.search(r"Resets (\w+)( \d{1,2},)? (\d{1,2}):(\d\d) (AM|PM)", text)
     if not match:
         return None
-    day, hour, minute, ampm = match.groups()
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    if day[:3] not in days:
-        return None
-    delta = (days.index(day[:3]) - now.weekday()) % 7
-    reset = (now + dt.timedelta(days=delta)).replace(
+    word, date, hour, minute, ampm = match.groups()
+    time = dict(
         hour=int(hour) % 12 + (12 if ampm == "PM" else 0),
         minute=int(minute),
         second=0,
         microsecond=0,
     )
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    days = "Mon Tue Wed Thu Fri Sat Sun".split()
+    if date:
+        if word[:3] not in months:
+            return None
+        month = months.index(word[:3]) + 1
+        year = now.year + (month < now.month)
+        return now.replace(
+            year=year, month=month, day=int(date[:-1]), **time
+        ).isoformat()
+    if word[:3] not in days:
+        return None
+    delta = (days.index(word[:3]) - now.weekday()) % 7
+    reset = (now + dt.timedelta(days=delta)).replace(**time)
     if reset < now:
         reset += dt.timedelta(days=7)
     return reset.isoformat()

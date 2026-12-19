@@ -2,8 +2,53 @@ import datetime as dt
 import unittest
 from unittest.mock import patch
 
-from collect import update_browser
-from meters import gemini_meter
+from collect import record, update_browser
+from meters import gemini_meter, reset_at
+
+
+class DuetTests(unittest.TestCase):
+    now = dt.datetime.fromisoformat("2026-12-20T05:10:00+09:00")
+
+    def test_reads_weekday_and_dated_resets(self):
+        self.assertEqual(
+            reset_at("Resets Sat 5:00 AM", self.now), "2026-12-26T05:00:00+09:00"
+        )
+        self.assertEqual(
+            reset_at("Resets Dec 27, 5:00 AM", self.now), "2026-12-27T05:00:00+09:00"
+        )
+        self.assertEqual(
+            reset_at("Resets Jan 3, 4:30 PM", self.now), "2027-01-03T16:30:00+09:00"
+        )
+        self.assertIsNone(reset_at("Starts when you use Claude Duet", self.now))
+
+    def test_keeps_collected_resets_after_the_reset_disappears(self):
+        items = {}
+        day = 86400000
+        sample = {"used": 1, "limit": 75, "period": day}
+        record(
+            items,
+            "duetDay",
+            {
+                **sample,
+                "time": "2026-12-19T10:00:00+09:00",
+                "reset": "2026-12-19T20:00:00+09:00",
+            },
+        )
+        record(
+            items,
+            "duetDay",
+            {**sample, "time": "2026-12-20T05:00:00+09:00", "reset": None},
+        )
+        reset = int(
+            dt.datetime.fromisoformat("2026-12-19T20:00:00+09:00").timestamp() * 1000
+        )
+        self.assertEqual(items["duetDay"]["resets"], [reset])
+        record(
+            items,
+            "duetDay",
+            {**sample, "time": "2026-12-23T05:00:00+09:00", "reset": None},
+        )
+        self.assertEqual(items["duetDay"]["resets"], [])
 
 
 class GeminiTests(unittest.TestCase):
