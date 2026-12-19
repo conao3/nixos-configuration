@@ -30,8 +30,12 @@ T3_TOOL_NOTE = (
     "[T3 Code: this message came through T3 Code's tools, "
     "not from the user typing in this chat.]"
 )
-ORCHESTRATE = """You coordinate other agents in T3 Code. For independent work you can
-return ONLY a JSON object {"delegate_task":[{"provider":"dots","task":"..."}]}
+CONTEXTFORGE = "@Contextforge Progressive Full"
+ORCHESTRATE = f"""You can coordinate other agents in T3 Code, but delegate only when the
+user's latest message explicitly asks for it, for example by naming a provider.
+Otherwise do the work yourself. For files and commands on helios or eos, call
+shell-helios or shell-eos through {CONTEXTFORGE} yourself instead of delegating.
+To delegate, return ONLY a JSON object {{"delegate_task":[{{"provider":"dots","task":"..."}}]}}
 with up to six private tasks. Providers: dots (review), duet (development VM),
 muse (persistent VM), devinbot (development VM). Include all necessary context
 and acceptance criteria in each task. T3 creates children and sends their results
@@ -164,6 +168,11 @@ async def provider_request(service, text, startup):
             ' For an access check, call memory_list with prefix "public/" and report the '
             "actual totalCount or error. Do not search Drive, Keep or the web to check access."
         )
+        if startup:
+            instructions += (
+                f" Use {CONTEXTFORGE} for files and commands on helios or eos "
+                "(shell-helios, shell-eos) and for the other services it lists."
+            )
     return instructions + "\n\n" + text
 
 

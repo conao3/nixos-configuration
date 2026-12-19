@@ -388,7 +388,14 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         for text in ("記憶を読んで", "覚えて", "@Sanmemory", "memory_read"):
             prompt = await agent.provider_request("gemini", text, False)
             self.assertEqual(prompt.count("@Sanmemory"), 1)
+            self.assertNotIn(agent.CONTEXTFORGE, prompt)
             self.assertTrue(prompt.endswith(text))
+        prompt = await agent.provider_request("gemini", "こんにちは", True)
+        self.assertIn(agent.CONTEXTFORGE, prompt)
+        self.assertIn("shell-helios", prompt)
+        self.assertIn(agent.CONTEXTFORGE, agent.ORCHESTRATE)
+        self.assertIn("explicitly asks", agent.ORCHESTRATE)
+        self.assertIn('{"delegate_task":[{"provider":"dots"', agent.ORCHESTRATE)
 
     async def test_delegation_scope(self):
         with patch.object(agent, "run", AsyncMock(return_value=RULES)):
