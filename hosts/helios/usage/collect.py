@@ -1,6 +1,5 @@
 import datetime
 import json
-import math
 import re
 import subprocess
 import sys
@@ -24,27 +23,6 @@ def remaining(window):
     raise ValueError("Missing usage percentage")
 
 
-def history(data, period):
-    # Keep the preceding week too, to locate resets just before the chart.
-    cutoff = datetime.datetime.now(datetime.UTC).timestamp() - 2 * period
-    points = []
-    for point in data.get("history") or []:
-        try:
-            at = datetime.datetime.fromisoformat(point["at"]).timestamp()
-            if at < cutoff:
-                continue
-            left = (
-                float(point["u"])
-                if "u" in point
-                else 100 - float(point["weekly_percent_used"])
-            )
-            if math.isfinite(left):
-                points.append((int(at * 1000), round(left, 2)))
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
-            continue
-    return sorted(points)
-
-
 def read(name, gist):
     if name == "dots":
         queue = get("cwire", "dots", "status")
@@ -65,7 +43,6 @@ def read(name, gist):
         "left": remaining(week),
         "reset": week["resets_at"],
         "period": period * 1000,
-        "history": history(data, period),
     }
     if short := data.get("five_hour"):
         item.update(short=remaining(short), shortReset=short["resets_at"])
@@ -76,19 +53,13 @@ def read(name, gist):
     return item
 
 
-def remember_resets(old, item):
-    # Keep every collected reset so past cycles keep their pace guide.
-    resets = set((old or {}).get("resets", []))
-    if item.get("reset"):
-        resets.add(
-            int(datetime.datetime.fromisoformat(item["reset"]).timestamp() * 1000)
-        )
-    at = datetime.datetime.fromisoformat(item["time"]).timestamp() * 1000
-    item["resets"] = sorted(r for r in resets if r >= at - 2 * item["period"])
+def ms(text):
+    return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
 
 
 def record(items, key, sample):
-    at = int(datetime.datetime.fromisoformat(sample["time"]).timestamp() * 1000)
+    # Each row keeps the reset collected with it, so past rows keep their cycle.
+    at = ms(sample["time"])
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
@@ -96,9 +67,9 @@ def record(items, key, sample):
     points = items.get(key, {}).get(field, [])
     if points and points[-1][0] > at:
         return
-    sample[field] = [[t, v] for t, v in points if cutoff <= t < at]
-    sample[field].append([at, sample[value]])
-    remember_resets(items.get(key), sample)
+    sample[field] = [row for row in points if cutoff <= row[0] < at]
+    reset = ms(sample["reset"]) if sample.get("reset") else None
+    sample[field].append([at, sample[value], reset])
     items[key] = sample
 
 
@@ -160,9 +131,10 @@ def update(widget, output, script):
         for name, future in futures.items():
             try:
                 item = future.result()
-                if name != "dots":
-                    remember_resets(items.get(name), item)
-                items[name] = item
+                if name == "dots":
+                    items[name] = item
+                else:
+                    record(items, name, item)
             except (
                 OSError,
                 subprocess.SubprocessError,

@@ -43,7 +43,7 @@ test("both credit windows and weekly balances fall from full through half to emp
     meters.push(promo);
   }
   for (const data of meters) {
-    const output = page.chart("Test", data, end);
+    const output = page.chart("Test", data);
     const coords = output
       .match(/<polyline points="([^"]+)"/)[1]
       .split(" ")
@@ -51,32 +51,36 @@ test("both credit windows and weekly balances fall from full through half to emp
     const [full, half, empty] = coords.filter((_, i) => i % 2);
     assert(full < half && half < empty);
     assert.equal((full + empty) / 2, half);
-    assert.equal(page.meter("test", "Test", "週間", data, end).value, "0%");
+    assert.equal(page.meter("test", "Test", "週間", data).value, "0%");
     assert.doesNotMatch(output, /NaN|undefined|Infinity/);
   }
 });
 
-test("one measurement gets a reset guide, never a fabricated observation", () => {
+const guide = (plot) => plot.match(/<path d="([^"]*)" fill="none" stroke="#b5bfcc"/)[1];
+
+test("one measurement extends its guide back to 100% and fabricates no reading", () => {
   for (const data of [
     { ...sample, left: 25 },
     page.promo({ ...sample, period: 24 * hour, used: 10, limit: 75 }),
   ]) {
     const snapshot = JSON.stringify(data);
-    const start = Date.parse(data.reset) - data.period;
-    const plot = page.chart("Test", data, end);
-    assert(plot.includes(`${page.fmt(start)}〜`));
-    assert.match(plot, /class="origin" d="M3.00 4.00/);
-    assert.equal(page.readings(data).length, 1);
+    const plot = page.chart("Test", data);
+    // The window ends at the reading and starts one period earlier.
+    assert(plot.includes(`${page.fmt(end - data.period)}〜${page.fmt(end)}`));
+    assert.match(guide(plot), / 4\.00L317\.00 /);
+    assert.deepEqual(
+      Array.from(page.readings(data), (r) => Array.from(r)),
+      [[end, data.left, end + hour]],
+    );
     assert.equal(JSON.stringify(data), snapshot);
-    for (const reset of [null, iso(end - hour), iso(end + data.period + hour)]) {
-      assert.doesNotMatch(page.chart("Test", { ...data, reset }, end), /class="origin"/);
-    }
+    assert.doesNotMatch(plot, /class="origin"/);
+    assert.equal(guide(page.chart("Test", { ...data, reset: null })), "");
   }
 });
 
 test("round only displayed percentages, preserving readings and cents", () => {
   const promo = page.promo({ ...sample, limit: 75, used: 0.74 });
-  const m = page.meter("duetDay", "Duet", "24時間", promo, end);
+  const m = page.meter("duetDay", "Duet", "24時間", promo);
   assert.equal(m.value, "99%");
   assert.match(m.extra, /\$74\.26/);
   assert.equal(page.readings(promo)[0][1], (100 * (75 - 0.74)) / 75);
@@ -89,29 +93,26 @@ test("Duet plan usage never creates an additional balance", () => {
   const duet = { time: claude.time, reset: claude.reset, used: 1 };
   const credit = { ...duet, used: 10, limit: 75, period: 24 * hour };
   assert.equal(page.promo(duet), null);
-  const meters = page.buildMeters(
-    {
-      claude,
-      duet,
-      duetDay: credit,
-      duetWeek: { ...credit, limit: 500, period: sample.period },
-    },
-    now,
-  );
+  const meters = page.buildMeters({
+    claude,
+    duet,
+    duetDay: credit,
+    duetWeek: { ...credit, limit: 500, period: sample.period },
+  });
   assert.equal(meters.claude.value, "15%");
   assert.match(meters.claude.extra, /週間上限の 1%/);
   assert.equal(meters.duet, undefined);
   assert.equal(meters.duetDay.value, "87%");
   assert.equal(meters.duetWeek.value, "98%");
   assert.match(meters.duetDay.extra, /\$65\.00/);
-  const missing = page.buildMeters({ claude, duet: { ...duet, error: true } }, now);
+  const missing = page.buildMeters({ claude, duet: { ...duet, error: true } });
   assert.equal(missing.claude.extra, "");
   assert.match(page.cell(missing.duetDay), /取得できません/);
 });
 
 test("collected values are shown as is and earlier plan expiry takes priority", () => {
   const data = { ...sample, left: 10, end: iso(end + hour / 2) };
-  const row = (d) => page.meter("devin", "Devin", "週間", d, end);
+  const row = (d) => page.meter("devin", "Devin", "週間", d);
   assert.match(row(data).next, /契約終了/);
   assert.doesNotMatch(row(data).next, /リセット/);
   assert.equal(row({ ...data, reset: iso(end - hour), end: iso(end - 1) }).value, "10%");
@@ -122,14 +123,11 @@ test("collected values are shown as is and earlier plan expiry takes priority", 
 test("Gemini app charts have their own five-hour and weekly windows", () => {
   const now = Date.now();
   const app = { ...sample, time: iso(now - 60000), reset: iso(now + hour) };
-  const meters = page.buildMeters(
-    {
-      geminiFiveHour: { ...app, period: 5 * hour, left: 99 },
-      geminiWeek: { ...app, left: 100 },
-      antigravity: { ...app, left: 0.27 },
-    },
-    now,
-  );
+  const meters = page.buildMeters({
+    geminiFiveHour: { ...app, period: 5 * hour, left: 99 },
+    geminiWeek: { ...app, left: 100 },
+    antigravity: { ...app, left: 0.27 },
+  });
   assert.equal(meters.geminiFiveHour.value, "99%");
   assert.equal(meters.geminiWeek.value, "100%");
   assert.equal(meters.antigravity.value, "0%");
@@ -137,17 +135,17 @@ test("Gemini app charts have their own five-hour and weekly windows", () => {
     [meters.geminiFiveHour, 5],
     [meters.geminiWeek, 168],
   ]) {
-    assert(page.cell(m).includes(`${page.fmt(now + hour - hours * hour)}〜`));
+    assert(page.cell(m).includes(`${page.fmt(now - 60000 - hours * hour)}〜`));
   }
   assert.doesNotMatch(
-    page.cell(page.buildMeters({ antigravity: app }, now).geminiWeek),
+    page.cell(page.buildMeters({ antigravity: app }).geminiWeek),
     /class="chart"/,
   );
 });
 
 test("provider columns keep their order and Dots uses capacity instead of a percentage", () => {
   const dots = { jobs: 2, capacity: 6, running: true, time: iso(end) };
-  const meters = page.buildMeters({ dots }, end);
+  const meters = page.buildMeters({ dots });
   const groups = {};
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(groups, {
@@ -165,17 +163,17 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
 
 test("expanded history keeps its time labels", () => {
   const data = { ...sample, history: times.map((t, i) => [t, 100 - 50 * i]) };
-  const m = page.meter("codex", "Codex", "週間", data, end);
+  const m = page.meter("codex", "Codex", "週間", data);
   const expanded = page.plot(m, true);
   assert.match(expanded, /<polyline /);
-  const start = page.fmt(Date.parse(data.reset) - data.period);
+  const start = page.fmt(end - data.period);
   assert.ok(expanded.includes(`<span>${start}</span><span>${page.fmt(end)}</span>`));
 });
 
 test("only balances strictly below even pace are red, before rounding", () => {
   const data = { ...sample, period: 5 * hour };
   const row = (left, reset = data.reset) =>
-    page.meter("test", "Test", "5時間", { ...data, left, reset }, end);
+    page.meter("test", "Test", "5時間", { ...data, left, reset });
   assert.equal(row(19.99).value, "20%");
   assert.equal(row(19.99).tone, "var(--red)");
   assert.equal(row(20).tone, "var(--blue)");
@@ -205,8 +203,8 @@ test("history changes color at the intersection and at a new cycle", () => {
       [110, 60],
     ],
     [
-      { from: 0, to: 100 },
-      { from: 100, to: 200 },
+      { from: 0, to: 100, reset: 100 },
+      { from: 100, to: 110, reset: 200 },
     ],
     100,
   );
@@ -223,13 +221,13 @@ test("history changes color at the intersection and at a new cycle", () => {
     ...sample,
     period: 5 * hour,
     history: [
-      [end - 2 * hour, 70],
-      [end - hour, 30],
-      [end, 30],
+      [end - 2 * hour, 70, end + hour],
+      [end - hour, 30, end + hour],
+      [end, 30, end + hour],
     ],
     left: 30,
   };
-  const m = page.meter("example", "Test", "5時間", data, end);
+  const m = page.meter("example", "Test", "5時間", data);
   for (const expanded of [false, true]) {
     const graph = page.plot(m, expanded);
     const id = "history-example" + (expanded ? "-focus" : "");
@@ -242,16 +240,181 @@ test("history changes color at the intersection and at a new cycle", () => {
   }
 });
 
-test("the pace guide covers only cycles with a collected reset", () => {
-  const guide = (d) =>
-    page.chart("Test", d, end).match(/<path d="([^"]*)" fill="none" stroke="#b5bfcc"/)[1];
-  const history = times.map((t, i) => [t, 100 - 10 * i]);
-  const past = end - hour;
-  const data = { ...sample, period: 2 * hour, history, reset: null, resets: [past] };
-  // The cycle ending an hour ago has a guide. Nothing after it is known.
-  assert.equal(guide(data).match(/M/g).length, 1);
-  assert.match(guide(data), /L160\.00 60\.00$/);
-  assert.equal(guide({ ...data, resets: [] }), "");
-  // The latest collected reset adds the following cycle.
-  assert.equal(guide({ ...data, reset: iso(end + hour) }).match(/M/g).length, 2);
+test("the pace guide follows the reset collected with each row", () => {
+  const at = (h, m = 0) => (h * 60 + m) * 60000;
+  const P = 5 * hour;
+  const rows = (list) => list.map(([h, m, u, r]) => [at(h, m), u, r]);
+  const segments = (list) =>
+    Array.from(page.paceSegments(rows(list), at(1, 30), at(6, 30), P), (s) => [
+      s.from,
+      s.to,
+      s.reset,
+    ]);
+  const cases = {
+    // 1. The previous reset falls inside the window.
+    basic: [
+      [
+        [1, 30, 30, at(3)],
+        [2, 0, 20, at(3)],
+        [2, 30, 10, at(3)],
+        [3, 0, 100, at(8)],
+        [6, 30, 58, at(8)],
+      ],
+      [
+        [at(1, 30), at(3), at(3)],
+        [at(3), at(6, 30), at(8)],
+      ],
+    ],
+    // 2. Readings start mid-window: extend the first reset back to 100%.
+    lateStart: [
+      [
+        [4, 0, 92, at(8)],
+        [6, 30, 62, at(8)],
+      ],
+      [
+        [at(1, 30), at(3), null],
+        [at(3), at(6, 30), at(8)],
+      ],
+    ],
+    // 3. No reset was ever collected.
+    noReset: [
+      [
+        [1, 30, 30, null],
+        [3, 0, 100, null],
+        [6, 30, 58, null],
+      ],
+      [[at(1, 30), at(6, 30), null]],
+    ],
+    // 4. The reset stops being collected: draw up to the last known reset only.
+    lostReset: [
+      [
+        [1, 30, 60, at(5)],
+        [4, 30, 12, at(5)],
+        [5, 0, 100, null],
+        [6, 30, 100, null],
+      ],
+      [
+        [at(1, 30), at(5), at(5)],
+        [at(5), at(6, 30), null],
+      ],
+    ],
+    // 5. Idle at 100% without a reset until first use.
+    idle: [
+      [
+        [1, 30, 10, at(2)],
+        [2, 0, 100, null],
+        [2, 30, 100, null],
+        [3, 0, 100, at(8)],
+        [6, 30, 58, at(8)],
+      ],
+      [
+        [at(1, 30), at(2), at(2)],
+        [at(2), at(3), null],
+        [at(3), at(6, 30), at(8)],
+      ],
+    ],
+    // 6. An early reset: the old guide stops before 0% and never extends back.
+    earlyReset: [
+      [
+        [1, 30, 30, at(3)],
+        [2, 0, 18, at(3)],
+        [2, 30, 100, at(7, 30)],
+        [6, 30, 52, at(7, 30)],
+      ],
+      [
+        [at(1, 30), at(2, 30), at(3)],
+        [at(2, 30), at(6, 30), at(7, 30)],
+      ],
+    ],
+    // 6b. Two early resets.
+    twoEarlyResets: [
+      [
+        [1, 30, 30, at(3)],
+        [2, 0, 18, at(3)],
+        [2, 30, 100, at(7, 30)],
+        [3, 30, 88, at(7, 30)],
+        [4, 0, 100, at(9)],
+        [6, 30, 70, at(9)],
+      ],
+      [
+        [at(1, 30), at(2, 30), at(3)],
+        [at(2, 30), at(4), at(7, 30)],
+        [at(4), at(6, 30), at(9)],
+      ],
+    ],
+    // 7. A gap between readings keeps the earlier reset until it passes.
+    gap: [
+      [
+        [1, 30, 30, at(3)],
+        [2, 30, 10, at(3)],
+        [3, 30, 94, at(8)],
+        [5, 30, 70, at(8)],
+        [6, 30, 58, at(8)],
+      ],
+      [
+        [at(1, 30), at(3), at(3)],
+        [at(3), at(6, 30), at(8)],
+      ],
+    ],
+    // A row before the window still provides the reset at the left edge.
+    beforeWindow: [
+      [
+        [1, 0, 40, at(3)],
+        [4, 0, 92, at(8)],
+        [6, 30, 62, at(8)],
+      ],
+      [
+        [at(1, 30), at(3), at(3)],
+        [at(3), at(6, 30), at(8)],
+      ],
+    ],
+  };
+  for (const [name, [list, expected]] of Object.entries(cases))
+    assert.deepEqual(segments(list), expected, name);
+  // Rows written before resets were collected have only two columns.
+  assert.deepEqual(
+    segments([
+      [1, 30, 30],
+      [4, 0, 92, at(8)],
+      [6, 30, 62, at(8)],
+    ]),
+    [
+      [at(1, 30), at(3), null],
+      [at(3), at(6, 30), at(8)],
+    ],
+  );
+  // A reading exactly at the reset starts the new cycle at 100%.
+  const [, next] = page.paceSegments(
+    rows([
+      [1, 30, 30, at(3)],
+      [3, 0, 100, at(8)],
+      [6, 30, 58, at(8)],
+    ]),
+    at(1, 30),
+    at(6, 30),
+    P,
+  );
+  assert.equal(page.paceAt(next, at(3), P), 100);
+  assert.equal(page.paceAt(next, at(6, 30), P), 30);
+});
+
+test("the chart draws one dashed piece per reset and colors against it", () => {
+  const P = 5 * hour;
+  const t0 = end - P;
+  const data = {
+    period: P,
+    time: iso(end),
+    left: 52,
+    reset: iso(t0 + 6 * hour),
+    history: [
+      [t0, 30, t0 + 1.5 * hour],
+      [t0 + 0.5 * hour, 18, t0 + 1.5 * hour],
+      [t0 + hour, 100, t0 + 6 * hour],
+    ],
+  };
+  const plot = page.chart("Test", data);
+  assert.equal(guide(plot).match(/M/g).length, 2);
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity/);
+  // 18% is below the old guide (20%) and the new cycle starts above its guide.
+  assert.match(plot, /stop-color="var\(--red\)".*stop-color="var\(--blue\)"/);
 });
