@@ -76,6 +76,17 @@ def read(name, gist):
     return item
 
 
+def remember_resets(old, item):
+    # Keep every collected reset so past cycles keep their pace guide.
+    resets = set((old or {}).get("resets", []))
+    if item.get("reset"):
+        resets.add(
+            int(datetime.datetime.fromisoformat(item["reset"]).timestamp() * 1000)
+        )
+    at = datetime.datetime.fromisoformat(item["time"]).timestamp() * 1000
+    item["resets"] = sorted(r for r in resets if r >= at - 2 * item["period"])
+
+
 def record(items, key, sample):
     at = int(datetime.datetime.fromisoformat(sample["time"]).timestamp() * 1000)
     cutoff = at - 2 * sample["period"]
@@ -87,6 +98,7 @@ def record(items, key, sample):
         return
     sample[field] = [[t, v] for t, v in points if cutoff <= t < at]
     sample[field].append([at, sample[value]])
+    remember_resets(items.get(key), sample)
     items[key] = sample
 
 
@@ -147,7 +159,10 @@ def update(widget, output, script):
         }
         for name, future in futures.items():
             try:
-                items[name] = future.result()
+                item = future.result()
+                if name != "dots":
+                    remember_resets(items.get(name), item)
+                items[name] = item
             except (
                 OSError,
                 subprocess.SubprocessError,

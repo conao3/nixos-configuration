@@ -206,7 +206,7 @@ test("history changes color at the intersection and at a new cycle", () => {
     ],
     [
       { from: 0, to: 100 },
-      { from: 100, to: 110 },
+      { from: 100, to: 200 },
     ],
     100,
   );
@@ -240,4 +240,18 @@ test("history changes color at the intersection and at a new cycle", () => {
       /stop-color="var\(--blue\)".*stop-color="var\(--red\)".*stop-color="var\(--blue\)"/,
     );
   }
+});
+
+test("the pace guide covers only cycles with a collected reset", () => {
+  const guide = (d) =>
+    page.chart("Test", d, end).match(/<path d="([^"]*)" fill="none" stroke="#b5bfcc"/)[1];
+  const history = times.map((t, i) => [t, 100 - 10 * i]);
+  const past = end - hour;
+  const data = { ...sample, period: 2 * hour, history, reset: null, resets: [past] };
+  // The cycle ending an hour ago has a guide. Nothing after it is known.
+  assert.equal(guide(data).match(/M/g).length, 1);
+  assert.match(guide(data), /L160\.00 60\.00$/);
+  assert.equal(guide({ ...data, resets: [] }), "");
+  // The latest collected reset adds the following cycle.
+  assert.equal(guide({ ...data, reset: iso(end + hour) }).match(/M/g).length, 2);
 });

@@ -410,7 +410,7 @@
       会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。
     </p>
     <p>
-      灰色の破線はリセットまで均等に使った場合の残量です。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
+      灰色の破線はリセットまで均等に使った場合の残量で、リセット時刻を取得できた期間だけ表示します。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
       赤・青の実線は実測値、破線はリセット時刻から逆算した開始点と最初の計測値を結んだ目安です。
@@ -461,59 +461,20 @@
       );
     }
     const week = 7 * 86400000;
-    // Match Scriptable's reset detection. The first reading after a reset can
-    // be late, and some services stay at 100% until the next use.
-    function paceSegments(points, reset, period, end) {
-      const start = end - period;
-      const cycle = reset - period;
-      const jumps = [];
-      let nearest = Infinity,
-        snap = -1;
-      for (let i = 1; i < points.length; i++) {
-        const [t, u] = points[i];
-        const [prev, last] = points[i - 1];
-        const delta = u - last;
-        if (!((u >= 99 && delta >= 3) || (u >= 85 && delta >= 5))) continue;
-        const lag = t - cycle;
-        if (
-          ((prev <= cycle && lag >= 0) || (lag >= -60000 && lag <= 7200000)) &&
-          Math.abs(lag) < nearest
-        ) {
-          nearest = Math.abs(lag);
-          snap = jumps.length;
-        }
-        jumps.push(t);
-      }
-      let idle;
-      if (snap >= 0) jumps[snap] = cycle;
-      else {
-        const last = jumps.at(-1);
-        if (
-          last < cycle &&
-          cycle - last < period &&
-          points.every(([t, u]) => t < last || t > cycle || u >= 99)
-        )
-          idle = last;
-        jumps.push(cycle);
-      }
-      if (reset < end && reset > Math.max(...jumps) + 7200000) jumps.push(reset);
-      jumps.sort((a, b) => a - b);
-      const bounds = jumps.filter((t, i) => !i || t - jumps[i - 1] > 1000);
-      if (bounds[0] > start)
-        bounds.unshift(bounds[0] - Math.ceil((bounds[0] - start) / period) * period);
+    // Draw the guide only for cycles whose reset time was collected.
+    function paceSegments(d, period) {
+      const resets = [...new Set([...(d.resets || []), Date.parse(d.reset)])]
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
       const segments = [];
-      for (let i = 0; i < bounds.length; i++) {
-        let from = bounds[i];
-        const next = bounds[i + 1];
-        const to = Math.min(next ?? end, end);
-        if (to <= start || from >= end) continue;
-        // Fill gaps if a full cycle passed between observations.
-        while (next ? next - from >= 1.5 * period : to - from > period) {
-          segments.push({ from, to: from + period });
-          from += period;
-        }
-        segments.push({ from, to, flat: from === idle && next === cycle });
+      let last = -Infinity;
+      for (const to of resets) {
+        const from = Math.max(to - period, last);
+        if (from > last) segments.push({ from: last, to: from, unknown: true });
+        segments.push({ from, to });
+        last = to;
       }
+      segments.push({ from: last, to: Infinity, unknown: true });
       return segments;
     }
     function resetOrigin(d, end, firstReading) {
@@ -540,7 +501,7 @@
       return left < pace ? "var(--red)" : "var(--blue)";
     }
     function paceAt(segment, t, period) {
-      return segment.flat ? 100 : evenPace(segment.from + period - t, period);
+      return segment.unknown ? 0 : evenPace(segment.to - t, period);
     }
     // Change color exactly where the measured line crosses the guide.
     // Treat the two sides of a reset separately, since the guide jumps there.
@@ -574,10 +535,7 @@
       if (!samples.length) return "<p>期間内の記録なし</p>";
       const origin = resetOrigin(d, end, samples[0][0]);
       const start = origin ?? end - period;
-      const reset = Date.parse(d.reset);
-      const segments = !Number.isFinite(reset)
-        ? []
-        : paceSegments(points, reset, period, end).filter((s) => s.to > start && s.from < end);
+      const segments = paceSegments(d, period);
       const x = (t) => (3 + (314 * (t - start)) / (end - start)).toFixed(2);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
       const pace = (s, t) => paceAt(s, t, period);
@@ -600,7 +558,7 @@
         .map((s) => {
           const a = Math.max(s.from, start),
             b = Math.min(s.to, end);
-          return `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
+          return s.unknown || a >= b ? "" : `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
         })
         .join("");
       const line = samples.map(([t, u]) => x(t) + " " + y(u));
