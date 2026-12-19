@@ -9,9 +9,9 @@ bb_provider = "codex"
 launch = "delegate"
 series = "astra"
 fixed_effort = "high"
-status = "available"
-until = ""
-note = ""
+status = "limited"
+until = "2026-12-23T01:20:00Z"
+note = "Codex usage limit (Dec 22 8:20 PM)"
 
 [[route]]
 id = "fable-claude"
