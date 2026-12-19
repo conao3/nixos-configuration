@@ -1,7 +1,6 @@
 # T3 Code のセッションで常に守ること
 
-- 返答の言語と B1 英語での書き換えは `public/MEMORY.md` および `personal/MEMORY-personal.md` に従う。
-- 記憶の読み書きは `sanmemory` MCP (`memory_decide`, `memory_search`, `memory_read`, `memory_list`, `memory_apply`, `memory_propose`, `memory_log`, `memory_check`) 経由で行う。人間の閲覧と管理は https://sanmemory.sancode.dev の Web Console で行う。
+- セッション開始時に [sanmemory MCP](https://sanmemory.sancode.dev/mcp) の `memory_read(path="personal/AGENTS.md")` で共通起動プロトコルを全文読み、指定された文書の読み込みと手順を実行する。取得済みなら再読不要。
 - 返答内のファイルリンクは Markdown リンク `[<名前>](<パス>)` で書く (地の文やコード表記にパスを書いただけではファイルチップにならない)。
   - スレッドの作業ディレクトリ配下のファイルは相対パス、作業ディレクトリ外のファイルは絶対パスで書く。
 - 返答内の参照先 URL はクリック可能な Markdown リンクまたはそのままの URL で書き、コマンド例や書式見本以外ではインラインコード (バッククォート) で囲まない。

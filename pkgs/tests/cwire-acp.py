@@ -17,6 +17,16 @@ sys.path.insert(0, str(SOURCE))
 import agent
 
 
+RULES = {
+    "path": "personal/AGENTS.md",
+    "truncated": False,
+    "content": (
+        "1: private\n2: <!-- delegated-begin -->\n3: use your VM\n"
+        "4: <!-- delegated-end -->\n5: more private text\n"
+    ),
+}
+
+
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
@@ -240,6 +250,59 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             request(note)
 
+    async def test_startup_and_followup(self):
+        for service in ("gemini", "muse", "devinbot"):
+            s = agent.Session(service)
+            handler = AsyncMock(
+                return_value={
+                    "gemini": dict(
+                        Sent=True,
+                        ChatId="g",
+                        Status="Completed",
+                        Reply="ok",
+                        Model="neon",
+                        Mode="task",
+                    ),
+                    "muse": dict(
+                        ThreadId="m", Status="Completed", Replies=[{"Text": "ok"}]
+                    ),
+                    "devinbot": {},
+                }[service]
+            )
+            if service == "devinbot":
+                s.devinbot = AsyncMock(return_value="ok")
+                handler = s.devinbot
+            else:
+                s.call = handler
+            for i in range(2):
+                await s.prompt(i, [{"type": "text", "text": "こんにちは"}])
+            first, second = [
+                call.kwargs.get("text", call.args[0]) for call in handler.call_args_list
+            ]
+            self.assertIn('memory_read(path="personal/AGENTS.md")', first)
+            self.assertNotIn("MEMORY-personal.md", first)
+            self.assertEqual("personal/AGENTS.md" in second, service == "devinbot")
+            self.assertTrue(agent.Session(service, s.id).startup)
+        for text in ("記憶を読んで", "覚えて", "@Sanmemory", "memory_read"):
+            prompt = await agent.provider_request("gemini", text, False)
+            self.assertEqual(prompt.count("@Sanmemory"), 1)
+            self.assertTrue(prompt.endswith(text))
+
+    async def test_delegation_scope(self):
+        with patch.object(agent, "run", AsyncMock(return_value=RULES)):
+            for service in ("dots", "duet"):
+                prompt = await agent.provider_request(service, "hi", True)
+                self.assertEqual(prompt, "use your VM\n\nhi")
+        for invalid in (
+            {"truncated": True},
+            {"path": "other"},
+            {"content": RULES["content"] * 2},
+            {"content": RULES["content"].replace("use your VM", "x\nprivate")},
+            {"content": "private"},
+        ):
+            with self.assertRaises(ValueError):
+                agent.delegation_rules(RULES | invalid)
+
     async def test_dots(self):
         s = agent.Session("dots")
         s.job = "example"
@@ -249,7 +312,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             agent,
             "run",
-            AsyncMock(return_value={"model": "test", "reasoning_effort": "test"}),
+            AsyncMock(
+                side_effect=[RULES, {"model": "test", "reasoning_effort": "test"}]
+            ),
         ):
             text = (
                 "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n"
@@ -260,7 +325,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         sent = s.call.call_args_list[0].kwargs["text"]
         self.assertIn("委任元エージェント", sent)
         self.assertNotIn("T3 Code", sent)
-        self.assertIn(agent.SCOPE, sent)
+        self.assertIn("use your VM", sent)
         self.assertTrue(sent.endswith("Plan only. Do not modify anything.\n18 + 24"))
         self.assertIn("test", s.call.call_args.args)
         self.emit.assert_called_with(id=1, result={"stopReason": "end_turn"})
