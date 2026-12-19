@@ -109,12 +109,13 @@ test("Duet plan usage never creates an additional balance", () => {
   assert.match(page.cell(missing.duetDay), /取得できません/);
 });
 
-test("an expired allowance is not advertised and earlier plan expiry takes priority", () => {
+test("collected values are shown as is and earlier plan expiry takes priority", () => {
   const data = { ...sample, left: 10, end: iso(end + hour / 2) };
   const row = (d) => page.meter("devin", "Devin", "週間", d, end);
   assert.match(row(data).next, /契約終了/);
   assert.doesNotMatch(row(data).next, /リセット/);
-  assert.equal(row({ ...data, end: iso(end - 1) }).value, "—");
+  assert.equal(row({ ...data, reset: iso(end - hour), end: iso(end - 1) }).value, "10%");
+  assert.doesNotMatch(page.cell(row({ ...data, time: iso(end - 24 * hour) })), /古いデータ/);
   assert.match(page.cell(row({ ...data, error: true })), /古いデータ/);
 });
 

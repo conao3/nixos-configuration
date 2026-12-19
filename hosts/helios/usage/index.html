@@ -460,10 +460,6 @@
         [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":")
       );
     }
-    function stale(key, d, end) {
-      const minutes = key === "muse" ? 80 : key === "dots" ? 8 : 35;
-      return d.error || end - Date.parse(d.time) > minutes * 60000;
-    }
     const week = 7 * 86400000;
     // Match Scriptable's reset detection. The first reading after a reset can
     // be late, and some services stay at 100% until the next use.
@@ -648,7 +644,7 @@
         (key === "dots" ? !Number.isFinite(d.jobs) : !Number.isFinite(d.left))
       )
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
-      const old = stale(key, d, end);
+      const old = d.error;
       if (key === "dots")
         return {
           ...base,
@@ -663,21 +659,17 @@
       const pace = evenPace(reset - end, period);
       const planEnds = Date.parse(d.end);
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
-      const expired = reset <= end || planEnds <= end;
-      const color = expired ? "var(--mute)" : tone(left, pace);
-      const next = expired
-        ? "次の集計待ち"
-        : expires
-          ? fmt(planEnds) + " 契約終了"
-          : Number.isFinite(reset)
-            ? fmt(reset) + " リセット"
-            : "リセット時刻未定";
+      const next = expires
+        ? fmt(planEnds) + " 契約終了"
+        : Number.isFinite(reset)
+          ? fmt(reset) + " リセット"
+          : "リセット時刻未定";
       const extra = [];
-      if (!expired && d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
-      if (!expired && note) extra.push(note);
+      if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
+      if (note) extra.push(note);
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");
-      if (!expired && d.short != null && Date.parse(d.shortReset) > end) {
+      if (d.short != null) {
         const shortColor = tone(d.short, evenPace(Date.parse(d.shortReset) - end, 5 * 3600000));
         extra.push(
           `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span> · ${fmt(d.shortReset)} リセット`,
@@ -686,10 +678,9 @@
       return {
         ...base,
         old,
-        expired,
-        value: expired ? "—" : percent(left),
+        value: percent(left),
         next,
-        tone: color,
+        tone: tone(left, pace),
         extra: extra.join("　"),
       };
     }
@@ -701,7 +692,7 @@
         Number.isFinite(plan?.used) &&
         Date.parse(plan.reset) === Date.parse(items.claude?.reset) &&
         !items.claude?.error &&
-        !stale("duet", plan, end) &&
+        !plan.error &&
         Number.isFinite(Date.parse(plan.time))
       )
         share = "Duet で週間上限の " + percent(plan.used) + " を使用";
@@ -723,14 +714,13 @@
       return `<div class="queue" aria-hidden="true">${slots.join("")}</div>`;
     }
     function cell(m) {
-      const warning =
-        m.missing || m.expired
-          ? m.next
-          : m.old
-            ? "古いデータ"
-            : m.key === "dots" && !m.d.running
-              ? "停止中"
-              : "";
+      const warning = m.missing
+        ? m.next
+        : m.old
+          ? "古いデータ"
+          : m.key === "dots" && !m.d.running
+            ? "停止中"
+            : "";
       return `<button class="cell" style="--tone:${m.tone}" aria-pressed="${m.key === selected}" data-service="${m.key}">
         <b>${m.name}</b><small>${m.periodName}</small><strong>${m.value}</strong>
         ${warning ? `<small class="alert">${warning}</small>` : ""}${plot(m)}</button>`;
@@ -825,8 +815,7 @@
         const { items, at } = await res.json();
         el("collected").textContent = fmt(at, false) + " 集計";
         renderCharts(items);
-        el("notice").textContent =
-          Date.now() - Date.parse(at) > 480000 ? "データの自動更新が遅れています。" : "";
+        el("notice").textContent = "";
       } catch {
         el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
         if (!deck.children.length) deck.textContent = "";
