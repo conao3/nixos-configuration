@@ -1353,7 +1353,7 @@ def make_handler(app: ProxyApp) -> type[BaseHTTPRequestHandler]:
             if profile:
                 raw_bearer = self._extract_bearer()
                 if not raw_bearer:
-                    self._send_empty(HTTPStatus.NOT_IMPLEMENTED)
+                    self._send_empty(401, {"WWW-Authenticate": self._www_authenticate(profile)})
                     return
                 self._send_empty(200)
                 return

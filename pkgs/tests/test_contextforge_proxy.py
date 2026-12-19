@@ -493,8 +493,9 @@ class ContextForgeProxyTests(unittest.TestCase):
         status, _, _ = self.request("HEAD", "/p/health")
         self.assertEqual(status, 200)
 
-        status, _, _ = self.request("HEAD", "/p/general/mcp")
-        self.assertEqual(status, 501)
+        status, hdrs, _ = self.request("HEAD", "/p/general/mcp")
+        self.assertEqual(status, 401)
+        self.assertIn("resource_metadata=", hdrs.get("WWW-Authenticate", ""))
 
         status, _, _ = self.request(
             "HEAD", "/p/general/mcp", headers={"Authorization": "Bearer static-general-jwt"}
