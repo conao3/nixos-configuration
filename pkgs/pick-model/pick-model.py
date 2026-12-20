@@ -228,8 +228,9 @@ T3_EFFORT = {
     "antigravity": ("thought_level", ["low", "medium", "high", "xhigh"]),
     "claude": ("effort", ["low", "medium", "high", "xhigh", "max"]),
     "codex": ("reasoningEffort", None),
+    "opencode": ("variant", ["low", "medium", "high"]),
 }
-REASONING_DESCRIPTOR_IDS = ("reasoningEffort", "effort", "thought_level")
+REASONING_DESCRIPTOR_IDS = ("reasoningEffort", "effort", "thought_level", "variant")
 
 
 def _load_json(path):
@@ -344,6 +345,8 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
                     options = {"effort": route_effort}
             elif "model" in route:
                 resolved_model = route["model"]
+                if driver in T3_EFFORT and T3_EFFORT[driver][1] and route_effort in T3_EFFORT[driver][1]:
+                    options = {T3_EFFORT[driver][0]: route_effort}
             else:
                 fail_reason = "T3 cache not found"
 
