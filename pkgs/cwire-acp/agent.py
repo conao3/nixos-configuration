@@ -5,6 +5,7 @@ import asyncio
 import datetime
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -26,6 +27,13 @@ MODELS = {
 PROFILE = ("--profile", "conao3")
 HOST = os.uname().nodename.removeprefix("conao-nixos-")
 LIMIT = 7200
+GEMINI_POLL_INTERVALS = (10, 15, 20, 30)
+GEMINI_LIST_ESCAPE = re.compile(r"(?m)^\u200b(?=[ \t]*(?:[-*]|\d+\.) )")
+
+
+def normalize_gemini_prompt(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return GEMINI_LIST_ESCAPE.sub("", text).strip()
 T3_TOOL_NOTE = (
     "[T3 Code: this message came through T3 Code's tools, "
     "not from the user typing in this chat.]"
@@ -341,6 +349,7 @@ class Session:
         self.save()
         turn = r.get("TurnId")
         last = None
+        attempt = 0
         while True:
             if r.get("Mode") != "task" or r.get("Model") != remote:
                 raise RuntimeError("Unexpected Gemini model or mode")
@@ -356,13 +365,17 @@ class Session:
             if title and title != last:
                 self.update("tool_call_update", toolCallId=self.job, title=title)
                 last = title
-            await asyncio.sleep(6)
+            interval = GEMINI_POLL_INTERVALS[min(attempt, len(GEMINI_POLL_INTERVALS) - 1)]
+            attempt += 1
+            await asyncio.sleep(interval * random.uniform(0.8, 1.2))
             current = await self.call(
                 "get-task", *PROFILE, "--chat-id", self.state["chat"]
             )
             if turn and current.get("TurnId") != turn:
                 raise RuntimeError("Gemini Task changed while waiting")
-            if not turn and current.get("Prompt", "").strip() != text.strip():
+            if not turn and normalize_gemini_prompt(
+                current.get("Prompt", "")
+            ) != normalize_gemini_prompt(text):
                 continue
             r = current
             turn = r.get("TurnId")

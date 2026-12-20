@@ -113,6 +113,56 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             [c.args[0] for c in s.call.call_args_list], ["send-message", "get-task"]
         )
 
+    async def test_gemini_poll_backoff(self):
+        s = agent.Session("gemini")
+        running = {
+            "Sent": True,
+            "ChatId": "x",
+            "Mode": "task",
+            "Model": "neon",
+            "TurnId": "a",
+            "Status": "Running",
+        }
+        done = dict(running, Status="Completed", Reply="ok")
+        s.call = AsyncMock(side_effect=[running, running, running, running, running, done])
+        sleep = AsyncMock()
+        with (
+            patch.object(asyncio, "sleep", sleep),
+            patch.object(agent.random, "uniform", return_value=1.0),
+        ):
+            self.assertEqual(await s.gemini("test"), "ok")
+        self.assertEqual(
+            [c.args[0] for c in sleep.call_args_list], [10.0, 15.0, 20.0, 30.0, 30.0]
+        )
+
+    async def test_gemini_prompt_list_escape_match(self):
+        s = agent.Session("gemini")
+        prompt = "Intro\n- item 1\n* heading\n1. first"
+        escaped = "Intro\n\u200b- item 1\n\u200b* heading\n\u200b1. first"
+        s.call = AsyncMock(
+            side_effect=[
+                {
+                    "Sent": True,
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": None,
+                    "Status": "Sent",
+                },
+                {
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": "t1",
+                    "Status": "Completed",
+                    "Prompt": escaped,
+                    "Reply": "done",
+                },
+            ]
+        )
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await s.gemini(prompt), "done")
+
     async def test_native_delegation(self):
         s = agent.Session("gemini")
         with patch.object(
