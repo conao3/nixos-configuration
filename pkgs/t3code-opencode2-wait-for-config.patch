@@ -1,0 +1,149 @@
+--- a/packages/provider-opencode/src/server/driver.ts
++++ b/packages/provider-opencode/src/server/driver.ts
+@@ -34,7 +34,7 @@
+ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+ import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
+ import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
+-import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
++import { loadOpenCode2ProbeCatalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
+ import {
+   checkOpenCodeProviderStatus,
+   loadOpenCode2Workspace,
+@@ -398,9 +398,8 @@
+       ),
+     });
+     const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
+-      // An external server may not have the host's cwd; without a location it uses its own default.
+-      openCode2Server.withConnection(({ client, external }) =>
+-        loadOpenCode2Catalog(client, external ? undefined : host.paths.cwd),
++      openCode2Server.withConnection((connection) =>
++        loadOpenCode2ProbeCatalog(connection, pathService.resolve(host.paths.cwd)),
+       ),
+       processEnv,
+     );
+--- a/packages/provider-opencode/src/server/openCode2Catalog.ts
++++ b/packages/provider-opencode/src/server/openCode2Catalog.ts
+@@ -1,7 +1,9 @@
+ import type { OpenCodeClient } from "@opencode/client/effect";
+ import * as Effect from "effect/Effect";
++import * as Stream from "effect/Stream";
+
+ import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
++import type { OpenCode2Connection } from "./v2/OpenCode2Server.ts";
+ import { openCodePrice, type OpenCode2Model } from "./status.ts";
+
+ // Cold catalogs take seconds; model reads already retry empty catalogs.
+@@ -65,6 +67,37 @@
+     listProviders(client, directory).pipe(Effect.orElseSucceed(() => [])),
+   );
+
++/** A cold location can serve identical built-in catalogs until remote config arrives. */
++export const loadOpenCode2ProbeCatalog = Effect.fn("OpenCodeRuntime.loadOpenCode2ProbeCatalog")(
++  function* ({ client, external, events }: OpenCode2Connection, directory: string) {
++    // An external server uses its own default location.
++    if (external) return yield* loadOpenCode2Catalog(client, undefined);
++    const read = loadOpenCode2Catalog(client, directory);
++    const loaded = yield* client.debug.location.list().pipe(
++      Effect.map((locations) => locations.some((entry) => entry.directory === directory)),
++      Effect.timeout("2 seconds"),
++      Effect.orElseSucceed(() => true),
++    );
++    if (loaded) return yield* read;
++
++    // Subscribe before the first read boots the location. Only post-update reads
++    // should participate in the loader's fingerprint comparison.
++    const stream = yield* events.pipe(Effect.timeout("2 seconds"), Effect.option);
++    if (stream._tag === "None") return yield* read;
++    yield* read;
++    yield* stream.value.pipe(
++      Stream.filter(
++        (event) => event.type === "model.updated" && event.location?.directory === directory,
++      ),
++      Stream.runHead,
++      Effect.timeout("5 seconds"),
++      Effect.ignore,
++    );
++    return yield* read;
++  },
++  Effect.scoped,
++);
++
+ /** Missing provider names would relabel every model, so a directory read needs them. */
+ export const loadOpenCode2DirectoryCatalog = Effect.fn(
+   "OpenCodeRuntime.loadOpenCode2DirectoryCatalog",
+--- a/packages/provider-opencode/src/server/openCode2Catalog.test.ts
++++ b/packages/provider-opencode/src/server/openCode2Catalog.test.ts
+@@ -1,13 +1,16 @@
+ import { assert, it } from "@effect/vitest";
++import { OpenCodeEvent } from "@opencode/protocol/groups/event";
+ import * as Clock from "effect/Clock";
+ import * as Effect from "effect/Effect";
+ import * as Fiber from "effect/Fiber";
+ import * as Layer from "effect/Layer";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
+ import * as TestClock from "effect/testing/TestClock";
+ import { HttpClient, HttpClientResponse } from "effect/http";
+ import { describe } from "vite-plus/test";
+
+-import { loadOpenCode2Catalog } from "./openCode2Catalog.ts";
++import { loadOpenCode2Catalog, loadOpenCode2ProbeCatalog } from "./openCode2Catalog.ts";
+ import { makeOpenCode2ModelLoader } from "./status.ts";
+ import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
+
+@@ -64,6 +67,55 @@
+   );
+
+ describe("loadOpenCode2Catalog", () => {
++  it.effect("ignores matching built-in catalogs until this location updates", () =>
++    Effect.gen(function* () {
++      const start = yield* Clock.currentTimeMillis;
++      const url = "http://127.0.0.1:4096";
++      const update = (directory: string) =>
++        Schema.decodeSync(OpenCodeEvent)({
++          id: "evt_1",
++          created: 1,
++          type: "model.updated",
++          location: { directory },
++          data: {},
++        });
++      const http = layerServerReplying({
++        "/api/debug/location": Clock.currentTimeMillis.pipe(
++          Effect.map((now) => (now === start ? "[]" : '[{"directory":"/project"}]')),
++        ),
++        "/api/provider": PROVIDERS_BODY,
++        "/api/model": Clock.currentTimeMillis.pipe(
++          Effect.map((now) =>
++            now - start < 1000 ? MODELS_BODY.replaceAll("opencode-go", "builtin") : MODELS_BODY,
++          ),
++        ),
++      });
++      const api = yield* OpenCode2Client.make.pipe(
++        Effect.flatMap((service) => service.connect({ baseUrl: url, password: "secret" })),
++        Effect.provide(http),
++      );
++      const connection = {
++        ...api,
++        url,
++        external: false,
++        version: "2.5.1",
++        events: Effect.succeed(
++          Stream.concat(
++            Stream.make(update("/other")),
++            Stream.fromEffect(Effect.as(Effect.sleep("1 second"), update("/project"))),
++          ),
++        ),
++      };
++      const load = yield* makeOpenCode2ModelLoader(
++        loadOpenCode2ProbeCatalog(connection, "/project"),
++      );
++      const fiber = yield* Effect.forkChild(load);
++      yield* TestClock.adjust("2 seconds");
++      const models = yield* Fiber.join(fiber);
++      assert.strictEqual(models[0]?.providerID, "opencode-go");
++    }),
++  );
++
+   it.effect("names the provider each listed model came from", () =>
+     Effect.gen(function* () {
+       const models = yield* readCatalog({
