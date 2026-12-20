@@ -24,8 +24,6 @@ pkgs.writeShellScript "agent-model-hook" ''
         elif ($i.model | blank) then "Agent の `model`" else "" end
       elif .tool == "invoke_subagent" then
         if ($i.Model | blank) or $i.Model == "inherit" then "invoke_subagent の `Model` (inherit 以外)" else "" end
-      elif .tool == "delegate_task" then
-        if ($i.target.model | blank) then "delegate_task の `target.model`" else "" end
       elif .tool == "t3_thread_launch" then
         if ($i.modelSelection.model | blank) then "t3_thread_launch の `modelSelection.model`" else "" end
       elif .tool == "create_threads" then
