@@ -88,6 +88,16 @@ until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
 
 [[route]]
+id = "sonnet-boundless"
+class = "sonnet"
+provider = "opencode_agent001"
+launch = "delegate"
+model = "boundless/deepseek/deepseek-v4.1-flash-1214"
+status = "available"
+until = ""
+note = "Boundless Max Unlimited (agent001@sancode.dev)"
+
+[[route]]
 id = "sonnet-nexus"
 class = "sonnet"
 provider = "opencode_agent001"
@@ -140,6 +150,16 @@ series = "sol"
 status = "no-balance"
 until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
+
+[[route]]
+id = "haiku-boundless"
+class = "haiku"
+provider = "opencode_agent001"
+launch = "delegate"
+model = "boundless/deepseek/deepseek-v4.1-flash-1214"
+status = "available"
+until = ""
+note = "Boundless Max Unlimited (agent001@sancode.dev)"
 
 [[route]]
 id = "haiku-devin"
