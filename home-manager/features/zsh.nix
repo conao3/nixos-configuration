@@ -26,6 +26,7 @@
       ''
     ];
     envExtra = ''
+      [[ -z "$XDG_RUNTIME_DIR" && -d "/run/user/$UID" ]] && export XDG_RUNTIME_DIR="/run/user/$UID"
       [[ -s "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
       [[ -r "$HOME/.config/flovia/key" ]] && export FLOVIA_KEY="$(<"$HOME/.config/flovia/key")"
     '';
