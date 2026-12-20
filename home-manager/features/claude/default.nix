@@ -97,6 +97,15 @@ in
           };
           "opencode.json" = {
             settings = {
+              plugin = agentsLib.force [ "@boundless.md/opencode" ];
+              provider.boundless = agentsLib.force {
+                npm = "@ai-sdk/openai-compatible";
+                name = "Boundless";
+                options = {
+                  baseURL = "https://api.inference.boundless.network/v1";
+                  apiKey = "{file:${config.home.homeDirectory}/.config/boundless/agent001.key}";
+                };
+              };
               provider."nexus-fireworks" = agentsLib.force {
                 npm = "@ai-sdk/openai-compatible";
                 name = "Nexus Fireworks";
