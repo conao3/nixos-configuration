@@ -52,9 +52,9 @@ bb_provider = "codex"
 launch = "delegate"
 series = "astra"
 fixed_effort = "medium"
-status = "limited"
-until = "2026-12-23T01:20:00Z"
-note = "Codex usage limit (Dec 22 8:20 PM)"
+status = "available"
+until = ""
+note = ""
 
 [[route]]
 id = "opus-claude"
