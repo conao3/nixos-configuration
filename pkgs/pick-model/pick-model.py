@@ -5,7 +5,7 @@
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
     pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
-    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
+    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all] [--history-file PATH | --no-history]
     pick-model.py prefer TARGET [--class CLASS|all] [--effort medium] [--t3-dir DIR] [--no-sync]
     pick-model.py prompt [--class opus] [--effort medium] [--t3-dir DIR]
     pick-model.py board opus --harness t3 [--effort medium]
@@ -74,6 +74,8 @@ sys.dont_write_bytecode = True
 ROUTES = pathlib.Path(__file__).resolve().parent / "model-routes.toml"
 LAST = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "pick-model/last.json"
 VERTEX_TOKEN_CACHE = LAST.parent / "vertex-token.json"
+ROUTE_HISTORY = LAST.parent / "route-history.jsonl"
+_DEFAULT_HISTORY = object()
 STATUSES = ("available", "limited", "no-balance")
 CLI_COMMANDS = {
     "opencode": lambda model: ["opencode", "run", "--auto", "--archived", "-m", model],
@@ -551,6 +553,22 @@ def call_decision_api(route, task, questions, timeout=15):
     return data, latency_ms
 
 
+def append_route_history(history_path, record):
+    if history_path is None:
+        return
+    path = pathlib.Path(history_path).expanduser()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def build_route_payload(
     task,
     *,
@@ -564,6 +582,7 @@ def build_route_payload(
     include_all=False,
     timeout=15,
     now=None,
+    history_path=_DEFAULT_HISTORY,
 ):
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
     if classes:
@@ -669,6 +688,31 @@ def build_route_payload(
         include_all=include_all,
     )
     payload["decision"] = decision_meta
+    resolved_history_path = ROUTE_HISTORY if history_path is _DEFAULT_HISTORY else history_path
+    append_route_history(
+        resolved_history_path,
+        {
+            "timestamp": current_time.isoformat(),
+            "task": task,
+            "request": {
+                "questions": questions,
+                "classes": list(class_criteria),
+                "requestedEffort": effort,
+                "defaultClass": default_class,
+                "minConfidence": min_confidence,
+                "decisionRoute": decision_route_id,
+            },
+            "decision": decision_meta,
+            "rawResponse": decision_result,
+            "result": {
+                "ok": ok,
+                "class": payload["class"],
+                "effort": chosen_effort,
+                "route": payload["route"],
+                "target": payload["target"],
+            },
+        },
+    )
     return payload, ok
 
 
@@ -815,6 +859,13 @@ def cmd_route(args):
     if not task.strip():
         sys.exit("task description must not be empty")
     classes = [c.strip() for c in args.classes.split(",") if c.strip()] if args.classes else None
+    if args.no_history:
+        history_path = None
+    elif args.history_file is not None:
+        raw_history = args.history_file.strip()
+        history_path = pathlib.Path(raw_history).expanduser() if raw_history else None
+    else:
+        history_path = _DEFAULT_HISTORY
     payload, ok = build_route_payload(
         task,
         classes=classes,
@@ -826,6 +877,7 @@ def cmd_route(args):
         skip=args.skip,
         include_all=args.all,
         timeout=args.timeout,
+        history_path=history_path,
     )
     if not ok:
         if args.all:
@@ -961,6 +1013,8 @@ def main():
     route_cmd.add_argument("--skip", action="append", default=[])
     route_cmd.add_argument("--all", action="store_true")
     route_cmd.add_argument("--timeout", type=float, default=15.0)
+    route_cmd.add_argument("--history-file", help="append JSONL routing history to PATH (empty string disables)")
+    route_cmd.add_argument("--no-history", action="store_true", help="do not append to routing history")
     route_cmd.set_defaults(func=cmd_route)
     prefer = sub.add_parser("prefer")
     prefer.add_argument("target", metavar="TARGET")
