@@ -76,7 +76,6 @@ let
           patches = (old.patches or [ ]) ++ [
             ./t3code-full-access-no-approval.patch
             ./t3code-codex-full-access-no-approval.patch
-            ./t3code-new-thread-primary-environment.patch
             ./t3code-done-thread-traversal.patch
             ./t3code-sidebar-host-filter.patch
             ./t3code-sidebar-row-host-chip.patch
@@ -100,6 +99,7 @@ let
             ./t3code-antigravity-hooks.patch
             ./t3code-search-sort-order.patch
             ./t3code-prompt-filter.patch
+            ./t3code-new-thread-default-host.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \

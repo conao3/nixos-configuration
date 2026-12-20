@@ -1,0 +1,613 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -1204,7 +1204,9 @@ export default function ChatView(props: ChatViewProps) {
+       ? draftFallback.selection
+       : activeProjectSettings.settings.defaultModelSelection;
+   const handleNewThreadInActiveProject = () => {
+-    startNewThreadForProject(activeProjectRef, handleNewThread);
++    startNewThreadForProject(activeProjectRef, (projectRef) =>
++      handleNewThread(projectRef, { preferDefaultHost: true }),
++    );
+   };
+   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
+   const projectGroupingSettings = selectProjectGroupingSettings(settings);
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -736,7 +736,9 @@ function OpenCommandPaletteDialog(props: {
+   const currentProjectEnvironmentId =
+     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
+   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
+-  const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
++  const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId, {
++    preferDefaultHost: true,
++  });
+   const supportsTriage = (environmentId: EnvironmentId | null) =>
+     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
+       ?.environment.capabilities.triage === true;
+@@ -870,7 +872,9 @@ function OpenCommandPaletteDialog(props: {
+       return;
+     }
+ 
+-    await handleNewThread(scopeProjectRef(project.environmentId, project.id));
++    await handleNewThread(scopeProjectRef(project.environmentId, project.id), {
++      preferDefaultHost: true,
++    });
+   };
+ 
+   // Pinning from a row keeps rows in place while the palette is open.
+@@ -919,6 +923,7 @@ function OpenCommandPaletteDialog(props: {
+             contextualProjectIsEligible
+               ? contextualProjectRef
+               : scopeProjectRef(project.environmentId, project.id),
++            { preferDefaultHost: true },
+           );
+         },
+       });
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -1377,7 +1377,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   );
+   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+     if (isMobile) setOpenMobile(false);
+-    void handleNewThread(scopeProjectRef(group.environmentId, group.id));
++    void handleNewThread(scopeProjectRef(group.environmentId, group.id), {
++      preferDefaultHost: true,
++    });
+   });
+   const handleProjectFolderContextMenu = useStableCallback(
+     (
+@@ -1765,7 +1767,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     return nextThread
+       ? () => navigateToThread(scopeThreadRef(nextThread.environmentId, nextThread.id))
+       : shell
+-        ? () => void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId))
++        ? () =>
++            void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId), {
++              preferDefaultHost: true,
++            })
+         : () => void router.navigate({ to: "/" });
+   };
+ 
+@@ -3176,7 +3181,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     });
+     if (scopedProjectRef) {
+       if (isMobile) setOpenMobile(false);
+-      void handleNewThread(scopedProjectRef);
++      void handleNewThread(scopedProjectRef, { preferDefaultHost: true });
+       return;
+     }
+     if (
+diff --git a/apps/web/src/components/chat/DraftHeroHeadline.tsx b/apps/web/src/components/chat/DraftHeroHeadline.tsx
+--- a/apps/web/src/components/chat/DraftHeroHeadline.tsx
++++ b/apps/web/src/components/chat/DraftHeroHeadline.tsx
+@@ -11,7 +11,7 @@ import { useRef, useState } from "react";
+ import { openCommandPalette } from "~/commandPaletteBus";
+ import { shortcutLabelForCommand } from "~/keybindings";
+ import { primaryServerKeybindingsAtom } from "~/state/server";
+-import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
++import { preferDefaultHostProjectRef, useNewThreadHandler } from "~/hooks/useHandleNewThread";
+ import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
+ import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
+ import { useScratchProject } from "~/hooks/useScratchProject";
+@@ -135,7 +135,9 @@ export function DraftHeroHeadline({
+             project.environmentId === activeProjectRef.environmentId &&
+             project.id === activeProjectRef.projectId,
+         ) ?? null);
+-  const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
++  const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null, {
++    preferDefaultHost: true,
++  });
+   const scratchWorkspaceRoot = scratchWorkspaceRootFor(scratchTargetEnvironmentId);
+   const isScratchDraft =
+     activeProject !== null &&
+@@ -178,11 +180,15 @@ export function DraftHeroHeadline({
+       return;
+     }
+     pendingScratchRef.current = null;
+-    const projectRef = scopeProjectRef(project.environmentId, project.id);
+     if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
+-      void openProjectDraft(projectRef);
++      void openProjectDraft(scopeProjectRef(project.environmentId, project.id), {
++        preferDefaultHost: true,
++      });
+       return;
+     }
++    const projectRef = preferDefaultHostProjectRef(
++      scopeProjectRef(project.environmentId, project.id),
++    );
+     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
+     seedDraftModelSelection(draftId, projectRef);
+   };
+diff --git a/apps/web/src/hooks/useHandleNewThread.test.ts b/apps/web/src/hooks/useHandleNewThread.test.ts
+--- a/apps/web/src/hooks/useHandleNewThread.test.ts
++++ b/apps/web/src/hooks/useHandleNewThread.test.ts
+@@ -241,6 +241,9 @@ vi.mock("../state/entities", () => {
+ });
+ vi.mock("../state/projects", () => ({ defaultProjectFallbackReadyAtom: () => true }));
+ vi.mock("../state/olderSettledShelf", () => ({ readUnloadedThreadCount: () => 0 }));
++vi.mock("../state/defaultThreadEnvironment", () => ({
++  defaultThreadEnvironmentIdAtom: "default-thread-environment-id",
++}));
+ vi.mock("../state/presentation", () => ({
+   environmentSummaries: { connectedEnvironmentIdsAtom: "connected-environment-ids" },
+ }));
+diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHandleNewThread.ts
+--- a/apps/web/src/hooks/useHandleNewThread.ts
++++ b/apps/web/src/hooks/useHandleNewThread.ts
+@@ -39,8 +39,10 @@ import {
+   threadHasStarted,
+ } from "../lib/chatThreadActions";
+ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
++import { moveProjectRefToHost } from "../lib/defaultThreadHost";
+ import { readT3ProjectFile } from "../lib/t3ProjectFileDefaults";
+ import { appAtomRegistry } from "../rpc/atomRegistry";
++import { defaultThreadEnvironmentIdAtom } from "../state/defaultThreadEnvironment";
+ import { environmentSummaries } from "../state/presentation";
+ import { environmentServerConfigsAtom } from "../state/server";
+ import { resolveThreadRouteTarget } from "../threadRoutes";
+@@ -82,6 +84,23 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
+   };
+ }
+ 
++/**
++ * The same logical project on the default thread host (helios while it is connected, else the
++ * primary environment), or `projectRef` itself when that host has no live member of the project.
++ */
++export function preferDefaultHostProjectRef(
++  projectRef: ScopedProjectRef,
++  projects: ReadonlyArray<EnvironmentProject> = readProjects(),
++  settings: ProjectGroupingSettings = selectProjectGroupingSettings(getClientSettings()),
++): ScopedProjectRef {
++  return moveProjectRefToHost({
++    projectRef,
++    targetEnvironmentId: appAtomRegistry.get(defaultThreadEnvironmentIdAtom),
++    projects,
++    settings,
++  });
++}
++
+ export function useNewThreadHandler() {
+   return createNewThreadHandler(useRouter());
+ }
+@@ -95,8 +114,10 @@ export function createNewThreadHandler(router: AnyRouter) {
+   };
+ 
+   return (
+-    projectRef: ScopedProjectRef,
++    requestedProjectRef: ScopedProjectRef,
+     options?: {
++      /** Default-host entry points: move to the same project on helios when it can. */
++      preferDefaultHost?: boolean;
+       branch?: string | null;
+       worktreePath?: string | null;
+       envMode?: DraftThreadEnvMode;
+@@ -108,6 +129,9 @@ export function createNewThreadHandler(router: AnyRouter) {
+   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
+     const projects = readProjects();
+     const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
++    const projectRef = options?.preferDefaultHost
++      ? resolveDefaultHostRequest(requestedProjectRef, projects, projectGroupingSettings)
++      : requestedProjectRef;
+     // Read at call time; status pushes replace the config map and would recreate every sidebar handler.
+     const environmentServerConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+     const targetServerSettings =
+@@ -462,6 +486,38 @@ export function createNewThreadHandler(router: AnyRouter) {
+   };
+ }
+ 
++// An empty draft of the project, about to be reused, keeps the machine the user picked for it.
++function resolveDefaultHostRequest(
++  projectRef: ScopedProjectRef,
++  projects: ReadonlyArray<EnvironmentProject>,
++  settings: ProjectGroupingSettings,
++): ScopedProjectRef {
++  const project = projects.find(
++    (candidate) =>
++      candidate.environmentId === projectRef.environmentId && candidate.id === projectRef.projectId,
++  );
++  if (project) {
++    const drafts = useComposerDraftStore.getState();
++    const draft = drafts.getDraftSessionByLogicalProjectKey(
++      deriveLogicalProjectKeyFromSettings(project, settings),
++    );
++    if (
++      draft !== null &&
++      draft.promotedTo == null &&
++      draft.environmentSelection === "manual" &&
++      !composerDraftHasUserContent(drafts.getComposerDraft(draft.draftId)) &&
++      readThreadShell(scopeThreadRef(draft.environmentId, draft.threadId)) === null &&
++      projects.some(
++        (candidate) =>
++          candidate.environmentId === draft.environmentId && candidate.id === draft.projectId,
++      )
++    ) {
++      return scopeProjectRef(draft.environmentId, draft.projectId);
++    }
++  }
++  return preferDefaultHostProjectRef(projectRef, projects, settings);
++}
++
+ export function resolveDefaultProjectRef(
+   projects: ReadonlyArray<EnvironmentProject>,
+   projectOrder: readonly string[],
+diff --git a/apps/web/src/hooks/useScratchProject.test.ts b/apps/web/src/hooks/useScratchProject.test.ts
+--- a/apps/web/src/hooks/useScratchProject.test.ts
++++ b/apps/web/src/hooks/useScratchProject.test.ts
+@@ -47,3 +47,34 @@ describe("scratchEnvironmentId", () => {
+     expect(actions(local, null).scratchEnvironmentId(null)).toBeNull();
+   });
+ });
++
++describe("scratchEnvironmentId with the default thread host", () => {
++  function withDefaultHost(defaultHost: EnvironmentId | null, remoteRoot: string | null) {
++    const environments = [
++      scratchEnvironment(local, "/local/scratch"),
++      scratchEnvironment(remote, remoteRoot),
++    ];
++    return createScratchProjectActions({
++      environments: () => environments,
++      primaryEnvironmentId: () => local,
++      defaultThreadEnvironmentId: () => defaultHost,
++      registry: AtomRegistry.make(),
++      handleNewThread: async () => null,
++    });
++  }
++
++  it("uses the default host only for entry points that ask for it", () => {
++    const scratch = withDefaultHost(remote, "/remote/scratch");
++    expect(scratch.scratchEnvironmentId(null, { preferDefaultHost: true })).toBe(remote);
++    expect(scratch.scratchEnvironmentId(null)).toBe(local);
++  });
++
++  it("falls back to the primary when the default host offers no scratch root", () => {
++    expect(
++      withDefaultHost(remote, null).scratchEnvironmentId(null, { preferDefaultHost: true }),
++    ).toBe(local);
++    expect(withDefaultHost(null, null).scratchEnvironmentId(null, { preferDefaultHost: true })).toBe(
++      local,
++    );
++  });
++});
+diff --git a/apps/web/src/hooks/useScratchProject.ts b/apps/web/src/hooks/useScratchProject.ts
+--- a/apps/web/src/hooks/useScratchProject.ts
++++ b/apps/web/src/hooks/useScratchProject.ts
+@@ -1,5 +1,5 @@
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+-import { RegistryContext } from "@effect/atom-react";
++import { RegistryContext, useAtomValue } from "@effect/atom-react";
+ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+ import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
+ import {
+@@ -20,6 +20,7 @@ import {
+   useEnvironments,
+   usePrimaryEnvironmentId,
+ } from "~/state/environments";
++import { defaultThreadEnvironmentIdAtom } from "~/state/defaultThreadEnvironment";
+ import { projectEnvironment } from "~/state/projects";
+ import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
+ 
+@@ -40,6 +41,8 @@ type ScratchEnvironment = Pick<EnvironmentPresentation, "connection" | "serverCo
+ export function createScratchProjectActions(input: {
+   readonly environments: () => Iterable<ScratchEnvironment>;
+   readonly primaryEnvironmentId: () => EnvironmentId | null;
++  /** Where new threads go by default (helios while connected, else the primary). */
++  readonly defaultThreadEnvironmentId?: () => EnvironmentId | null;
+   readonly registry: AtomRegistry.AtomRegistry;
+   readonly handleNewThread: NewThreadHandler;
+ }) {
+@@ -52,7 +55,15 @@ export function createScratchProjectActions(input: {
+   };
+ 
+   // The primary (local) environment wins; `fallback` only applies when it offers no scratch root.
+-  const scratchEnvironmentId = (fallback: EnvironmentId | null): EnvironmentId | null => {
++  // `preferDefaultHost` entry points try the default thread host before the primary.
++  const scratchEnvironmentId = (
++    fallback: EnvironmentId | null,
++    options?: { readonly preferDefaultHost?: boolean },
++  ): EnvironmentId | null => {
++    const defaultHost = options?.preferDefaultHost
++      ? (input.defaultThreadEnvironmentId?.() ?? null)
++      : null;
++    if (defaultHost !== null && scratchWorkspaceRootFor(defaultHost) !== null) return defaultHost;
+     const primary = input.primaryEnvironmentId();
+     if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
+     if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;
+@@ -97,11 +108,13 @@ export function createScratchProjectActions(input: {
+ export function useScratchProject() {
+   const { environments } = useEnvironments();
+   const primaryEnvironmentId = usePrimaryEnvironmentId();
++  const defaultThreadEnvironmentId = useAtomValue(defaultThreadEnvironmentIdAtom);
+   const registry = useContext(RegistryContext);
+   const handleNewThread = useNewThreadHandler();
+   return createScratchProjectActions({
+     environments: () => environments,
+     primaryEnvironmentId: () => primaryEnvironmentId,
++    defaultThreadEnvironmentId: () => defaultThreadEnvironmentId,
+     registry,
+     handleNewThread,
+   });
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -452,7 +452,9 @@ export function useThreadActions() {
+ 
+     if (shouldNavigateToDraft && router.state.location.href === requestingRouteHref) {
+       const navigationResult = await settlePromise(() =>
+-        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId)),
++        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId), {
++          preferDefaultHost: true,
++        }),
+       );
+       if (navigationResult._tag === "Failure") {
+         return navigationResult;
+diff --git a/apps/web/src/lib/chatThreadActions.ts b/apps/web/src/lib/chatThreadActions.ts
+--- a/apps/web/src/lib/chatThreadActions.ts
++++ b/apps/web/src/lib/chatThreadActions.ts
+@@ -22,6 +22,7 @@ interface NewThreadHandler {
+   (
+     projectRef: ScopedProjectRef,
+     options?: {
++      preferDefaultHost?: boolean;
+       branch?: string | null;
+       worktreePath?: string | null;
+       envMode?: DraftThreadEnvMode;
+@@ -109,6 +110,6 @@ export async function startNewThreadFromContext(
+     return false;
+   }
+ 
+-  await context.handleNewThread(projectRef);
++  await context.handleNewThread(projectRef, { preferDefaultHost: true });
+   return true;
+ }
+diff --git a/apps/web/src/lib/defaultThreadHost.test.ts b/apps/web/src/lib/defaultThreadHost.test.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/lib/defaultThreadHost.test.ts
+@@ -0,0 +1,111 @@
++import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
++import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  findConnectedDefaultHost,
++  isDefaultThreadHostLabel,
++  moveProjectRefToHost,
++} from "./defaultThreadHost";
++
++const eos = EnvironmentId.make("environment-eos");
++const helios = EnvironmentId.make("environment-helios");
++const settings = {
++  sidebarProjectGroupingMode: "repository" as const,
++  sidebarProjectGroupingOverrides: {},
++};
++const repositoryIdentity = {
++  canonicalKey: "github.com/conao3/app",
++  locator: {
++    source: "git-remote" as const,
++    remoteName: "origin",
++    remoteUrl: "https://github.com/conao3/app.git",
++  },
++  provider: SourceControlProviderKind.make("github"),
++  owner: "conao3",
++  name: "app",
++  displayName: "app",
++};
++
++function makeProject(
++  environmentId: EnvironmentId,
++  id: string,
++  workspaceRoot: string,
++  overrides: Partial<EnvironmentProject> = {},
++): EnvironmentProject {
++  return {
++    environmentId,
++    id: ProjectId.make(id),
++    title: id,
++    workspaceRoot,
++    repositoryIdentity,
++    defaultModelSelection: null,
++    scripts: [],
++    createdAt: "2026-07-01T00:00:00.000Z",
++    updatedAt: "2026-07-01T00:00:00.000Z",
++    ...overrides,
++  };
++}
++
++const eosApp = makeProject(eos, "eos-app", "/home/conao/ghq/app");
++const heliosApp = makeProject(helios, "helios-app", "/home/conao/ghq/app");
++const eosRef = { environmentId: eos, projectId: eosApp.id };
++
++describe("default thread host", () => {
++  it("matches the raw and aliased helios labels", () => {
++    expect(isDefaultThreadHostLabel("conao-nixos-helios")).toBe(true);
++    expect(isDefaultThreadHostLabel("Helios")).toBe(true);
++    expect(isDefaultThreadHostLabel("eos")).toBe(false);
++    expect(isDefaultThreadHostLabel(undefined)).toBe(false);
++  });
++
++  it("uses helios only while it is connected", () => {
++    const identities = [
++      { environmentId: eos, label: "eos" },
++      { environmentId: helios, label: "helios" },
++    ];
++    expect(findConnectedDefaultHost(identities, [eos, helios])).toBe(helios);
++    expect(findConnectedDefaultHost(identities, [eos])).toBeNull();
++  });
++
++  it("moves a project to the same logical project on helios", () => {
++    expect(
++      moveProjectRefToHost({
++        projectRef: eosRef,
++        targetEnvironmentId: helios,
++        projects: [eosApp, heliosApp],
++        settings,
++      }),
++    ).toEqual({ environmentId: helios, projectId: heliosApp.id });
++  });
++
++  it("keeps the project when helios is unavailable or lacks it", () => {
++    expect(
++      moveProjectRefToHost({
++        projectRef: eosRef,
++        targetEnvironmentId: null,
++        projects: [eosApp, heliosApp],
++        settings,
++      }),
++    ).toBe(eosRef);
++    expect(
++      moveProjectRefToHost({
++        projectRef: eosRef,
++        targetEnvironmentId: helios,
++        projects: [eosApp, { ...heliosApp, archivedAt: "2026-07-02T00:00:00.000Z" }],
++        settings,
++      }),
++    ).toBe(eosRef);
++    const other = makeProject(helios, "helios-other", "/home/conao/ghq/other", {
++      repositoryIdentity: { ...repositoryIdentity, canonicalKey: "github.com/conao3/other" },
++    });
++    expect(
++      moveProjectRefToHost({
++        projectRef: eosRef,
++        targetEnvironmentId: helios,
++        projects: [eosApp, other],
++        settings,
++      }),
++    ).toBe(eosRef);
++  });
++});
+diff --git a/apps/web/src/lib/defaultThreadHost.ts b/apps/web/src/lib/defaultThreadHost.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/lib/defaultThreadHost.ts
+@@ -0,0 +1,63 @@
++import { scopeProjectRef } from "@t3tools/client-runtime/environment";
++import {
++  deriveLogicalProjectKeyFromSettings,
++  resolveGroupDefaultProject,
++  type ProjectGroupingSettings,
++} from "@t3tools/client-runtime/state/project-grouping";
++import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
++import type { EnvironmentId, ScopedProjectRef } from "@t3tools/contracts";
++
++// New threads go to this host by default: its raw catalog label, or the display alias.
++const DEFAULT_THREAD_HOST_LABELS: ReadonlySet<string> = new Set(["conao-nixos-helios", "helios"]);
++
++export function isDefaultThreadHostLabel(label: string | null | undefined): boolean {
++  return label != null && DEFAULT_THREAD_HOST_LABELS.has(label.trim().toLowerCase());
++}
++
++/** The connected environment labelled as the default thread host, if any. */
++export function findConnectedDefaultHost(
++  identities: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>,
++  connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
++): EnvironmentId | null {
++  return (
++    identities.find(
++      (identity) =>
++        isDefaultThreadHostLabel(identity.label) &&
++        connectedEnvironmentIds.includes(identity.environmentId),
++    )?.environmentId ?? null
++  );
++}
++
++/**
++ * The same logical project on `targetEnvironmentId`, or `projectRef` itself when there is no
++ * target or it has no live member of the project.
++ */
++export function moveProjectRefToHost(input: {
++  readonly projectRef: ScopedProjectRef;
++  readonly targetEnvironmentId: EnvironmentId | null;
++  readonly projects: ReadonlyArray<EnvironmentProject>;
++  readonly settings: ProjectGroupingSettings;
++}): ScopedProjectRef {
++  const { projectRef, targetEnvironmentId, projects, settings } = input;
++  if (targetEnvironmentId === null || projectRef.environmentId === targetEnvironmentId) {
++    return projectRef;
++  }
++  const source = projects.find(
++    (project) =>
++      project.environmentId === projectRef.environmentId && project.id === projectRef.projectId,
++  );
++  if (!source) return projectRef;
++  const logicalKey = deriveLogicalProjectKeyFromSettings(source, settings);
++  const candidates = projects.filter(
++    (project) =>
++      project.environmentId === targetEnvironmentId &&
++      project.archivedAt == null &&
++      deriveLogicalProjectKeyFromSettings(project, settings) === logicalKey,
++  );
++  const [firstCandidate] = candidates;
++  if (!firstCandidate) return projectRef;
++  const target =
++    candidates.find((project) => project.workspaceRoot === source.workspaceRoot) ??
++    resolveGroupDefaultProject(firstCandidate, candidates, settings);
++  return scopeProjectRef(target.environmentId, target.id);
++}
+diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.index.tsx
+--- a/apps/web/src/routes/_chat.index.tsx
++++ b/apps/web/src/routes/_chat.index.tsx
+@@ -64,7 +64,7 @@ function IndexDraftLanding() {
+       return;
+     }
+     startedAttemptRef.current = attempt;
+-    void handleNewThread(projectRef, { replace: true })
++    void handleNewThread(projectRef, { replace: true, preferDefaultHost: true })
+       .then((opened) => {
+         if (opened === null) {
+           setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+diff --git a/apps/web/src/shortcuts/chatRouteCommands.ts b/apps/web/src/shortcuts/chatRouteCommands.ts
+--- a/apps/web/src/shortcuts/chatRouteCommands.ts
++++ b/apps/web/src/shortcuts/chatRouteCommands.ts
+@@ -25,6 +25,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+ import { readProjects, readThreadShell } from "../state/entities";
+ import { defaultProjectFallbackReadyAtom } from "../state/projects";
++import { defaultThreadEnvironmentIdAtom } from "../state/defaultThreadEnvironment";
+ import { environmentPresentations } from "../state/presentation";
+ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+ import { readEnvironmentScope } from "../state/session";
+@@ -49,6 +50,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
+         ([environmentId, presentation]) => ({ ...presentation, environmentId }),
+       ),
+     primaryEnvironmentId: () => appAtomRegistry.get(primaryEnvironmentIdAtom),
++    defaultThreadEnvironmentId: () => appAtomRegistry.get(defaultThreadEnvironmentIdAtom),
+     registry: appAtomRegistry,
+     handleNewThread,
+   });
+@@ -143,6 +145,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
+         const { activeThread, activeDraftThread } = readThreadContext();
+         const environmentId = scratch.scratchEnvironmentId(
+           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
++          { preferDefaultHost: true },
+         );
+         if (environmentId === null) return;
+         claim(event);
+diff --git a/apps/web/src/state/defaultThreadEnvironment.ts b/apps/web/src/state/defaultThreadEnvironment.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/state/defaultThreadEnvironment.ts
+@@ -0,0 +1,21 @@
++import type { EnvironmentId } from "@t3tools/contracts";
++import { Atom } from "effect/reactivity";
++
++import { environmentCatalog } from "../connection/catalog";
++import { findConnectedDefaultHost } from "../lib/defaultThreadHost";
++import { environmentSummaries } from "./presentation";
++import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
++
++/** The connected default host, else the primary environment. */
++export const defaultThreadEnvironmentIdAtom = Atom.make((get): EnvironmentId | null => {
++  const catalog = get(environmentCatalog.catalogValueAtom);
++  const defaultHost = findConnectedDefaultHost(
++    [...catalog.entries]
++      .filter(([, entry]) => entry.enabled)
++      .map(([environmentId, entry]) => ({ environmentId, label: entry.target.label })),
++    get(environmentSummaries.connectedEnvironmentIdsAtom),
++  );
++  if (defaultHost !== null) return defaultHost;
++  return get(primaryEnvironmentIdAtom);
++}).pipe(Atom.withLabel("web-default-thread-environment-id"));
++
