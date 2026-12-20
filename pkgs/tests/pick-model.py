@@ -488,6 +488,87 @@ class PickModelTest(unittest.TestCase):
                 },
             )
 
+    def test_opencode_variant_fixed_effort_across_resolve_pick_and_board(self) -> None:
+        write_json(
+            self.t3_dir / "caches" / "opencode_agent001.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "nexus-fireworks/auto",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "variant",
+                                    "label": "Reasoning",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "t3:default"},
+                                        {"id": "low"},
+                                        {"id": "medium"},
+                                        {"id": "high"},
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                ],
+            },
+        )
+        routes = pick_model.load()
+        routes.append(
+            {
+                "id": "sonnet-nexus",
+                "class": "sonnet",
+                "provider": "opencode_agent001",
+                "launch": "delegate",
+                "model": "nexus-fireworks/auto",
+                "fixed_effort": "high",
+                "status": "available",
+                "until": "",
+                "note": "",
+            }
+        )
+        pick_model.save(routes)
+
+        stdout, _ = self.run_command("resolve", "sonnet", "--effort", "medium", "--t3-dir", str(self.t3_dir))
+        resolved = json.loads(stdout)
+        self.assertEqual(resolved["route"], "sonnet-nexus")
+        self.assertEqual(
+            resolved["target"],
+            {
+                "providerInstanceId": "opencode_agent001",
+                "model": "nexus-fireworks/auto",
+                "options": {"variant": "high"},
+            },
+        )
+
+        stdout, _ = self.run_command("pick", "sonnet")
+        picked = json.loads(stdout)
+        self.assertEqual(picked["route"], "sonnet-nexus")
+        self.assertEqual(
+            picked["target"],
+            {
+                "providerInstanceId": "opencode_agent001",
+                "model": "nexus-fireworks/auto",
+                "options": {"variant": "high"},
+            },
+        )
+
+        with mock.patch.object(pathlib.Path, "home", return_value=self.home_dir):
+            stdout, _ = self.run_command("board", "sonnet", "--harness", "t3", "--effort", "medium")
+            self.assertEqual(
+                json.loads(stdout),
+                {
+                    "route": "sonnet-nexus",
+                    "provider": "opencode_agent001",
+                    "model": "nexus-fireworks/auto",
+                    "effort": "high",
+                    "option": "variant=high",
+                },
+            )
+
     def test_prefer_and_mark_commit_only_the_route_table(self) -> None:
         self.init_git()
         with mock.patch.object(pick_model.shutil, "which") as which, mock.patch.object(pick_model, "sync_repo") as sync:

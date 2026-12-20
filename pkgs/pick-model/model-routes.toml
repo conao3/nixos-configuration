@@ -88,6 +88,17 @@ until = ""
 note = "OpenCode Models (opencode/*) の従量課金の残高なし"
 
 [[route]]
+id = "sonnet-nexus"
+class = "sonnet"
+provider = "opencode_agent001"
+launch = "delegate"
+model = "nexus-fireworks/auto"
+fixed_effort = "high"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
 id = "sonnet-codex"
 class = "sonnet"
 provider = "codex_agent001"
