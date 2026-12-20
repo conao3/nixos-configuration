@@ -309,9 +309,6 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(payload["fallbacks"][0]["route"], "opus-claude")
         self.assertEqual(payload["fallbacks"][0]["target"]["options"], {"effort": "high"})
 
-        prompt = pick_model.render_prompt("opus", effort="high", t3_dir=self.t3_dir)
-        self.assertIn("`effort=medium`, route `opus-codex`", prompt)
-
     def test_board_uses_fixed_effort_for_t3_and_bb(self) -> None:
         routes = pick_model.load()
         codex = next(route for route in routes if route["id"] == "opus-codex")
@@ -619,17 +616,17 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("warning: ghq-sync on conao-nixos-helios: peer offline", stderr)
         self.assert_route_commit("pick-model: prefer claude (opus)")
 
-    def test_prompt_output_size_and_targets(self) -> None:
+    def test_prompt_output_size_and_auto_routing_policy(self) -> None:
         rendered = pick_model.render_prompt(cls="opus", effort="high", t3_dir=self.t3_dir)
         self.assertLess(len(rendered.encode("utf-8")), 3800)
         self.assertNotIn("·", rendered)
         self.assertNotIn("—", rendered)
         self.assertIn("delegate_task", rendered)
+        self.assertIn("pick-model route", rendered)
+        self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
-        self.assertIn('"providerInstanceId": "codex_agent001"', rendered)
-        self.assertIn('"model": "gpt-6.2-sol"', rendered)
-        self.assertIn('"providerInstanceId": "claude_conao3"', rendered)
-        self.assertIn('"model": "claude-opus-5-5"', rendered)
+        self.assertNotIn('"providerInstanceId": "codex_agent001"', rendered)
+        self.assertNotIn('"model": "gpt-6.2-sol"', rendered)
         self.assertIn("model-routes.toml", rendered)
         self.assertNotIn("personal/notes/model-selection.md", rendered)
         self.assertIn("t3_thread_configure", rendered)

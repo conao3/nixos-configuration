@@ -1,0 +1,282 @@
+diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
+index 927c98f..b7671ee 100644
+--- a/apps/server/src/mcp/OrchestratorMcpService.ts
++++ b/apps/server/src/mcp/OrchestratorMcpService.ts
+@@ -140,6 +140,11 @@ import {
+   runtimeModeRank,
+   taskPrompt,
+ } from "./delegatedTaskModes.ts";
++import {
++  mergeAutoRoutedTarget,
++  routeDelegateTaskTarget,
++  shouldAutoRouteTarget,
++} from "./delegateTaskAutoRoute.ts";
+ import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
+ import * as SecretRequests from "../secrets/SecretRequests.ts";
+ import * as PeerForwarding from "../peer/PeerForwarding.ts";
+@@ -2861,10 +2866,14 @@ const make = Effect.gen(function* () {
+       if (input.target !== undefined && environmentId !== undefined) {
+         yield* requireCapability(callerScope);
+         const scope = yield* requireThreadScope(callerScope, "delegate_task");
++        const [routed] = shouldAutoRouteTarget(input.target)
++          ? yield* routeDelegateTaskTarget(taskPrompt(input))
++          : [];
++        const target = routed ? mergeAutoRoutedTarget(input.target, routed) : input.target;
+         // The task's child runs as an ordinary thread there; this thread keeps the task.
+         const { taskId } = yield* remoteDelegation.delegate(scope, {
+           ...input,
+-          target: { ...input.target, environmentId },
++          target: { ...target, environmentId },
+         });
+         return yield* input.mode === "wait"
+           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+@@ -2901,12 +2910,36 @@ const make = Effect.gen(function* () {
+         operation: "delegate-task",
+       });
+       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+-      const target = yield* resolveTargetRechecking({
+-        parent,
+-        target: input.target,
+-        providers,
+-        cwd: yield* parentWorkspaceCwd(parent),
+-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
++      const cwd = yield* parentWorkspaceCwd(parent);
++      const target = yield* Effect.gen(function* () {
++        if (!isRetryOfAcceptedDelegation && shouldAutoRouteTarget(input.target)) {
++          const candidates = yield* routeDelegateTaskTarget(taskPrompt(input));
++          for (const candidate of candidates) {
++            const resolved = yield* resolveTargetRechecking({
++              parent,
++              target: mergeAutoRoutedTarget(input.target, candidate),
++              providers,
++              cwd,
++              skipProjectEnablementFilter: false,
++            }).pipe(
++              Effect.catchIf(
++                (error) =>
++                  error.code === "provider_unavailable" ||
++                  error.code === "model_unavailable" ||
++                  error.code === "invalid_request",
++                () => Effect.undefined,
++              ),
++            );
++            if (resolved !== undefined) return resolved;
++          }
++        }
++        return yield* resolveTargetRechecking({
++          parent,
++          target: input.target,
++          providers,
++          cwd,
++          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
++        });
+       });
+       const runtimeMode = yield* resolveRuntimeMode(
+         parent.thread.runtimeMode,
+diff --git a/apps/server/src/mcp/delegateTaskAutoRoute.test.ts b/apps/server/src/mcp/delegateTaskAutoRoute.test.ts
+new file mode 100644
+index 0000000..482ebcc
+--- /dev/null
++++ b/apps/server/src/mcp/delegateTaskAutoRoute.test.ts
+@@ -0,0 +1,93 @@
++// @effect-diagnostics nodeBuiltinImport:off - the fixture is an executable on the host filesystem.
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, expect, it, vi } from "@effect/vitest";
++import {
++  EnvironmentId,
++  ProjectId,
++  ProviderDriverKind,
++  ProviderInstanceId,
++} from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import {
++  mergeAutoRoutedTarget,
++  routeDelegateTaskTarget,
++  shouldAutoRouteTarget,
++} from "./delegateTaskAutoRoute.ts";
++
++const environmentId = EnvironmentId.make("remote");
++const projectId = ProjectId.make("project");
++const providerInstanceId = ProviderInstanceId.make("primary");
++const options = [{ id: "effort", value: "medium" }];
++const routed = { providerInstanceId, model: "model-a", options };
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++});
++
++it("routes only when no provider, driver or model is specified", () => {
++  expect(shouldAutoRouteTarget(undefined)).toBe(true);
++  expect(shouldAutoRouteTarget({ options })).toBe(true);
++  expect(shouldAutoRouteTarget({ environmentId })).toBe(true);
++  expect(shouldAutoRouteTarget({ model: "model-a" })).toBe(false);
++  expect(shouldAutoRouteTarget({ providerInstanceId })).toBe(false);
++  expect(shouldAutoRouteTarget({ driverKind: ProviderDriverKind.make("codex") })).toBe(false);
++});
++
++it("keeps the destination and honors an explicit option reset", () => {
++  const base = { environmentId, projectId };
++  expect(mergeAutoRoutedTarget(base, routed)).toEqual({ ...base, ...routed });
++  expect(mergeAutoRoutedTarget({ ...base, options: [] }, routed)).toEqual({
++    ...base,
++    ...routed,
++    options: [],
++  });
++});
++
++const task = "Review this change\n日本語";
++async function runScript(source: string) {
++  const dir = mkdtempSync(join(tmpdir(), "delegate-route-"));
++  try {
++    const path = join(dir, "route");
++    writeFileSync(path, `#!/usr/bin/env node\n${source}`, { mode: 0o700 });
++    vi.stubEnv("T3_DELEGATE_ROUTE_COMMAND", path);
++    return await Effect.runPromise(routeDelegateTaskTarget(task));
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++}
++
++it("sends the complete prompt on stdin and decodes ordered targets and options", async () => {
++  const targets = await runScript(`
++    const input = require("node:fs").readFileSync(0, "utf8");
++    if (process.argv[2] !== "-" || input !== ${JSON.stringify(task)}) process.exit(1);
++    console.log(JSON.stringify({
++      target: { providerInstanceId: "primary", model: "model-a", options: { effort: "medium", ignored: 2 } },
++      fallbacks: [{ route: "second", target: { providerInstanceId: "secondary", model: "model-b", options: { fast: false } } }],
++    }));
++  `);
++  expect(targets).toEqual([
++    routed,
++    {
++      providerInstanceId: "secondary",
++      model: "model-b",
++      options: [{ id: "fast", value: false }],
++    },
++  ]);
++});
++
++it("disables routing with an empty command", async () => {
++  vi.stubEnv("T3_DELEGATE_ROUTE_COMMAND", "");
++  expect(await Effect.runPromise(routeDelegateTaskTarget(task))).toEqual([]);
++});
++
++it("recovers from a missing command", async () => {
++  vi.stubEnv("T3_DELEGATE_ROUTE_COMMAND", "/missing/delegate-route");
++  expect(await Effect.runPromise(routeDelegateTaskTarget(task))).toEqual([]);
++});
++
++it("recovers from unsuccessful exits and invalid JSON", async () => {
++  expect(await runScript("process.exit(2)")).toEqual([]);
++  expect(await runScript('console.log("invalid")')).toEqual([]);
++});
+diff --git a/apps/server/src/mcp/delegateTaskAutoRoute.ts b/apps/server/src/mcp/delegateTaskAutoRoute.ts
+new file mode 100644
+index 0000000..7a5e159
+--- /dev/null
++++ b/apps/server/src/mcp/delegateTaskAutoRoute.ts
+@@ -0,0 +1,102 @@
++// @effect-diagnostics nodeBuiltinImport:off - the router needs direct control of the child and its stdio.
++import { spawn } from "node:child_process";
++import { OrchestratorMcpTarget } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++
++const DEFAULT_DELEGATE_ROUTE_COMMAND = "";
++
++const routeCommand = () =>
++  process.env.T3_DELEGATE_ROUTE_COMMAND !== undefined
++    ? process.env.T3_DELEGATE_ROUTE_COMMAND.trim()
++    : DEFAULT_DELEGATE_ROUTE_COMMAND.trim();
++
++export function shouldAutoRouteTarget(target: OrchestratorMcpTarget | undefined): boolean {
++  return (
++    target?.providerInstanceId === undefined &&
++    target?.driverKind === undefined &&
++    target?.model === undefined
++  );
++}
++
++export function mergeAutoRoutedTarget(
++  base: OrchestratorMcpTarget | undefined,
++  routed: OrchestratorMcpTarget,
++): OrchestratorMcpTarget {
++  return {
++    ...base,
++    providerInstanceId: routed.providerInstanceId,
++    model: routed.model,
++    options: base?.options ?? routed.options,
++  };
++}
++
++const isRecord = (value: unknown): value is Record<string, unknown> =>
++  typeof value === "object" && value !== null && !Array.isArray(value);
++
++const decodeTarget = Schema.decodeUnknownOption(OrchestratorMcpTarget);
++
++function parseCandidates(stdout: string): OrchestratorMcpTarget[] {
++  const result: unknown = JSON.parse(stdout);
++  if (!isRecord(result) || !Array.isArray(result.fallbacks))
++    throw new Error("Invalid route response");
++  const targets: OrchestratorMcpTarget[] = [];
++  for (const entry of [result.target, ...result.fallbacks]) {
++    const candidate = isRecord(entry) && "target" in entry ? entry.target : entry;
++    if (!isRecord(candidate)) continue;
++    const { providerInstanceId, model, options } = candidate;
++    if (typeof providerInstanceId !== "string" || typeof model !== "string") continue;
++    const decoded = decodeTarget({
++      providerInstanceId,
++      model,
++      options: isRecord(options)
++        ? Object.entries(options).flatMap(([id, value]) =>
++            typeof value === "string" || typeof value === "boolean" ? [{ id, value }] : [],
++          )
++        : undefined,
++    });
++    if (decoded._tag === "Some") targets.push(decoded.value);
++  }
++  return targets;
++}
++
++export const routeDelegateTaskTarget = Effect.fn("OrchestratorMcpService.routeDelegateTaskTarget")(
++  function* (task: string) {
++    const command = routeCommand();
++    if (!command) return [];
++
++    return yield* Effect.tryPromise({
++      try: (signal) =>
++        new Promise<string>((resolve, reject) => {
++          const child = spawn(command, ["-"], { stdio: ["pipe", "pipe", "pipe"] });
++          const kill = () => child.kill("SIGKILL");
++          signal.addEventListener("abort", kill, { once: true });
++          let stdout = "";
++          child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
++            stdout += chunk;
++          });
++          child.stderr.resume();
++          child.once("error", reject);
++          child.stdin.once("error", (error) => {
++            kill();
++            reject(error);
++          });
++          child.once("close", (code) => {
++            signal.removeEventListener("abort", kill);
++            if (code === 0) resolve(stdout);
++            else reject(new Error(`Route command exited with code ${code}`));
++          });
++          child.stdin.end(task);
++        }),
++      catch: () => "Route command failed",
++    }).pipe(
++      Effect.timeout(15_000),
++      Effect.flatMap((stdout) =>
++        Effect.try({ try: () => parseCandidates(stdout), catch: () => "Invalid route response" }),
++      ),
++      Effect.catch((error) =>
++        Effect.logWarning("Delegate task routing failed", error).pipe(Effect.as([])),
++      ),
++    );
++  },
++);

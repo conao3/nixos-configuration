@@ -28,7 +28,7 @@ let
   # Codex runs a config.toml hook only when hooks.state holds the hash of its
   # normalized declaration (codex-rs hooks/src/engine/discovery.rs hook_hash).
   agentModelHookGroup = {
-    matcher = "^(Bash|mcp__.+__(delegate_task|t3_thread_launch|create_threads))$";
+    matcher = "^(Bash|mcp__.+__(t3_thread_launch|create_threads))$";
     hooks = [
       {
         type = "command";

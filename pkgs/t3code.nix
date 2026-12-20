@@ -18,6 +18,12 @@ let
       exec ${pkgs.python3}/bin/python3 "$script" "$@"
     fi
   '';
+  delegateRouteCmd = pkgs.writeShellScript "t3-delegate-route" ''
+    script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py"
+    if [ -f "$script" ]; then
+      exec ${pkgs.python3}/bin/python3 "$script" route "$@"
+    fi
+  '';
   defaultMcpDisabledTools = builtins.concatStringsSep "," [
     "preview_*"
     "t3_preview_*"
@@ -100,6 +106,7 @@ let
             ./t3code-search-sort-order.patch
             ./t3code-prompt-filter.patch
             ./t3code-new-thread-default-host.patch
+            ./t3code-delegate-task-auto-route.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
@@ -114,6 +121,10 @@ let
               --replace-fail \
                 'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
                 'const DEFAULT_MCP_DISABLED_TOOLS = "${defaultMcpDisabledTools}";'
+            substituteInPlace apps/server/src/mcp/delegateTaskAutoRoute.ts \
+              --replace-fail \
+                'const DEFAULT_DELEGATE_ROUTE_COMMAND = "";' \
+                'const DEFAULT_DELEGATE_ROUTE_COMMAND = "${delegateRouteCmd}";'
           '';
         });
   };

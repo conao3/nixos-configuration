@@ -934,35 +934,14 @@ def cmd_prefer(args):
 
 
 def render_prompt(cls="opus", effort="medium", t3_dir=None):
-    usable_entries, _ = resolve_t3_routes(cls, effort=effort, t3_dir=t3_dir)
-    if not usable_entries:
-        return "\n".join([
-            "### Active Opus-class Delegation Policy",
-            "",
-            '- Prefer Opus-class delegation for substantial work when available, unless you are already running as a delegated child or subagent.',
-            "- No usable Opus-class T3 route is currently available in `pkgs/pick-model/model-routes.toml` and `~/.t3/caches`. Run `pick-model resolve --all` to inspect skipped routes or `pick-model prefer <target>` to adjust priority.",
-        ])
-    primary = usable_entries[0]
-    primary_effort = next(iter(primary["target"].get("options", {}).values()), effort)
-    primary_json = json.dumps(primary["target"], ensure_ascii=False)
     lines = [
-        "### Active Opus-class Delegation Policy",
+        "### Automatic Delegation Routing Policy",
         "",
-        '- For substantial work (multi-file edits, implementation, architecture, debugging, deep investigation, or code review), proactively delegate to an Opus-class model with `delegate_task`.',
+        "- For substantial or delegatable work (multi-file edits, implementation, architecture, debugging, deep investigation, code review, or parallel subtasks), proactively delegate with `delegate_task`.",
+        "- Do not choose a model yourself for `delegate_task`: omit `target` (`providerInstanceId`, `model`, `options`) and skip `orchestrator_capabilities` unless the user explicitly names a model, provider, or reasoning setting. T3 Code automatically runs `pick-model route` (decision model) on `task` to choose the capability class, model, and reasoning effort.",
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
-        f"- Deterministic target (`class={cls}`, `effort={primary_effort}`, route `{primary['route']}`):",
-        f"  Primary: `{primary_json}`",
+        "- Switch route priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `pkgs/pick-model/model-routes.toml` is the only place that names concrete models; never copy model names or versions into `sanmemory`); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
     ]
-    fallbacks = usable_entries[1:]
-    if fallbacks:
-        lines.append("- Fallbacks (in priority order if Primary is unavailable or hits usage limits):")
-        for fb in fallbacks:
-            fb_json = json.dumps(fb["target"], ensure_ascii=False)
-            lines.append(f"  - `{fb['route']}`: `{fb_json}`")
-    lines.extend([
-        "- If your current thread already runs on the Primary provider and model, you may work directly or use native same-provider subagents unless you need worktree isolation or background execution.",
-        "- Switch priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `pkgs/pick-model/model-routes.toml` is the only place that names concrete models; never copy model names or versions into `sanmemory`); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
-    ])
     return "\n".join(lines)
 
 
