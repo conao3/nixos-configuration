@@ -121,6 +121,8 @@ in
       Description = "1Password desktop app";
       PartOf = [ "graphical-session.target" ];
       After = [ "graphical-session.target" ];
+      StartLimitIntervalSec = 300;
+      StartLimitBurst = 5;
     };
     Service = {
       Environment = [
@@ -130,7 +132,7 @@ in
       ];
       ExecStart = "/run/current-system/sw/bin/1password --silent";
       KillSignal = "SIGINT";
-      Restart = "on-failure";
+      Restart = "always";
       RestartSec = 5;
     };
     Install.WantedBy = [ "graphical-session.target" ];
