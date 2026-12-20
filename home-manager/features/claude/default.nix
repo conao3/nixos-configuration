@@ -96,42 +96,109 @@ in
             source = ./AGENTS.md;
           };
           "opencode.json" = {
-            settings = {
-              plugin = agentsLib.force [ "@boundless.md/opencode" ];
-              provider.boundless = agentsLib.force {
-                npm = "@ai-sdk/openai-compatible";
-                name = "Boundless";
-                options = {
-                  baseURL = "https://api.inference.boundless.network/v1";
-                  apiKey = "{file:${config.home.homeDirectory}/.config/boundless/agent001.key}";
-                };
-              };
-              provider."nexus-fireworks" = agentsLib.force {
-                npm = "@ai-sdk/openai-compatible";
-                name = "Nexus Fireworks";
-                options = {
-                  baseURL = "https://api.fireworks.ai/inference/v1";
-                  apiKey = "{file:${config.home.homeDirectory}/.config/nexus/agent001.key}";
-                };
-                models.auto = {
-                  name = "Nexus Auto";
-                  attachment = true;
-                  reasoning = true;
-                  tool_call = true;
-                  modalities = {
-                    input = [
+            settings =
+              let
+                boundlessModel =
+                  {
+                    name,
+                    inputs ? [
                       "text"
                       "image"
-                    ];
-                    output = [ "text" ];
+                    ],
+                  }:
+                  {
+                    inherit name;
+                    attachment = builtins.elem "image" inputs;
+                    reasoning = true;
+                    tool_call = true;
+                    modalities = {
+                      input = inputs;
+                      output = [ "text" ];
+                    };
+                    limit = {
+                      context = 1048576;
+                      output = 32768;
+                    };
                   };
-                  limit = {
-                    context = 1048575;
-                    output = 131072;
+              in
+              {
+                plugin = agentsLib.force [ ];
+                provider.boundless = agentsLib.force {
+                  npm = "@ai-sdk/openai-compatible";
+                  name = "Boundless";
+                  options = {
+                    baseURL = "https://api.inference.boundless.network/v1";
+                    apiKey = "{file:${config.home.homeDirectory}/.config/boundless/agent001.key}";
+                  };
+                  models = {
+                    "deepseek/deepseek-v4.1-flash-1214" = boundlessModel {
+                      name = "DeepSeek V4.1 Flash 1214";
+                    };
+                    "deepseek/deepseek-v4.1-flash-1017" = boundlessModel {
+                      name = "DeepSeek V4.1 Flash 1017";
+                    };
+                    "moonshotai/kimi-k3.1-pro" = boundlessModel {
+                      name = "Kimi K3.1 Pro";
+                    };
+                    "z-ai/glm-5.3" = boundlessModel {
+                      name = "GLM-5.3";
+                      inputs = [ "text" ];
+                    };
+                    "z-ai/glm-5.3-flash" = boundlessModel {
+                      name = "GLM-5.3 Flash";
+                      inputs = [
+                        "text"
+                        "image"
+                        "video"
+                      ];
+                    };
+                    "amazon/ergo" = boundlessModel {
+                      name = "Amazon Ergo";
+                      inputs = [ "text" ];
+                    };
+                    "xiaomi/mimo-v2.6-flash" = boundlessModel {
+                      name = "MiMo-V2.6 Flash";
+                      inputs = [
+                        "text"
+                        "image"
+                        "audio"
+                        "video"
+                      ];
+                    };
+                    "qwen/qwen4-35b-a3b" = boundlessModel {
+                      name = "Qwen4-35B-A3B";
+                    };
+                    "thinkingmachines/inkling-2-mini" = boundlessModel {
+                      name = "Inkling 2 Mini";
+                    };
+                  };
+                };
+                provider."nexus-fireworks" = agentsLib.force {
+                  npm = "@ai-sdk/openai-compatible";
+                  name = "Nexus Fireworks";
+                  options = {
+                    baseURL = "https://api.fireworks.ai/inference/v1";
+                    apiKey = "{file:${config.home.homeDirectory}/.config/nexus/agent001.key}";
+                  };
+                  models.auto = {
+                    name = "Nexus Auto";
+                    attachment = true;
+                    reasoning = true;
+                    tool_call = true;
+                    modalities = {
+                      input = [
+                        "text"
+                        "image"
+                      ];
+                      output = [ "text" ];
+                    };
+                    limit = {
+                      context = 1048575;
+                      output = 131072;
+                    };
                   };
                 };
               };
-            };
           };
         };
       };
