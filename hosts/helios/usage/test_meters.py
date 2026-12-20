@@ -1,9 +1,18 @@
 import datetime as dt
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from collect import record, update_browser
-from meters import gemini_meter, reset_at
+from meters import (
+    cached_gemini_base_path,
+    gemini,
+    gemini_meter,
+    reset_at,
+    save_gemini_base_path,
+)
 
 
 class DuetTests(unittest.TestCase):
@@ -89,3 +98,62 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual([row[1] for row in items[keys[0]]["history"]], [100, 70])
         self.assertEqual([row[1] for row in items[keys[1]]["history"]], [100, 100])
         self.assertEqual(items["antigravity"], {"left": 0.27})
+
+    def test_uses_cached_base_path_and_falls_back_to_authuser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / ".local/share/cwire/gemini/conao3/profile.json"
+            profile.parent.mkdir(parents=True)
+            profile.write_text(json.dumps({"Email": "agent@example.com"}))
+            cache = root / "gemini-base-path.json"
+            tab = root / "tab.json"
+            tab.write_text(json.dumps({"Email": "agent@example.com", "BasePath": "/u/1"}))
+
+            self.assertEqual(cached_gemini_base_path("agent@example.com", (cache, tab)), "/u/1")
+            self.assertIsNone(cached_gemini_base_path("other@example.com", (cache, tab)))
+
+            calls = []
+
+            def fake_read(url, _script):
+                calls.append(url)
+                if len(calls) == 1:
+                    return {
+                        "meters": ["5% 使用中", "10% 使用中"],
+                        "basePath": "/u/1",
+                        "zone": "Asia/Tokyo",
+                    }
+                if len(calls) == 2:
+                    return None
+                return {
+                    "meters": ["6% 使用中", "11% 使用中"],
+                    "basePath": "/u/2",
+                    "zone": "Asia/Tokyo",
+                }
+
+            with (
+                patch("meters.Path.home", return_value=root),
+                patch("meters.GEMINI_BASE_CACHE", cache),
+                patch("meters.GEMINI_TAB_CACHE", tab),
+                patch("meters.read_meters", side_effect=fake_read),
+                patch(
+                    "meters.cached_gemini_base_path",
+                    side_effect=lambda email: cached_gemini_base_path(email, (cache, tab)),
+                ),
+                patch(
+                    "meters.save_gemini_base_path",
+                    side_effect=lambda email, bp: save_gemini_base_path(email, bp, cache),
+                ),
+            ):
+                gemini()
+                self.assertEqual(calls, ["https://gemini.google.com/u/1/usage?hl=ja"])
+                gemini()
+                self.assertEqual(
+                    calls[1:],
+                    [
+                        "https://gemini.google.com/u/1/usage?hl=ja",
+                        "https://gemini.google.com/usage?authuser=agent%40example.com&hl=ja",
+                    ],
+                )
+                self.assertEqual(
+                    cached_gemini_base_path("agent@example.com", (cache, tab)), "/u/2"
+                )
