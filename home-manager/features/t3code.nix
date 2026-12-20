@@ -361,6 +361,7 @@ in
     secrets = {
       "cgpu-modal-api-key" = { };
       "exa-api-key" = { };
+      "nexus-agent001-api-key" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b" = { };
       "cgpu-modal-endpoint-qwen3-8-27b" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" = { };
@@ -393,11 +394,15 @@ in
     # home.file sources. Link them into place after activation instead.
     linkAgentSecrets = lib.mkIf isNixos (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa
+        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus
+        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."cgpu-modal-api-key".path
         } /home/conao/.config/cgpu/modal/api-key
         $DRY_RUN_CMD ln -sf ${config.sops.secrets."exa-api-key".path} /home/conao/.config/exa/key
+        $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."nexus-agent001-api-key".path
+        } /home/conao/.config/nexus/agent001.key
       ''
     );
 
