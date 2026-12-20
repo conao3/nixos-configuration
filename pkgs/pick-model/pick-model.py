@@ -5,6 +5,7 @@
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
     pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
+    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
     pick-model.py prefer TARGET [--class CLASS|all] [--effort medium] [--t3-dir DIR] [--no-sync]
     pick-model.py prompt [--class opus] [--effort medium] [--t3-dir DIR]
     pick-model.py board opus --harness t3 [--effort medium]
@@ -50,7 +51,9 @@ prompt based on `resolve`.
 sync with ghq-sync. Pass `--no-sync` to keep the commit local.
 """
 import argparse
+import base64
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -60,22 +63,48 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
 
 sys.dont_write_bytecode = True
 
 ROUTES = pathlib.Path(__file__).resolve().parent / "model-routes.toml"
 LAST = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "pick-model/last.json"
+VERTEX_TOKEN_CACHE = LAST.parent / "vertex-token.json"
 STATUSES = ("available", "limited", "no-balance")
 CLI_COMMANDS = {
     "opencode": lambda model: ["opencode", "run", "--auto", "--archived", "-m", model],
     "devin": lambda model: ["devin", "-p", "--yolo", "--model", model, "--"],
 }
 API_ENDPOINTS = {
+    "vertex-decision": {
+        "endpoint": "https://aiplatform.googleapis.com/v1beta1/projects/total-method-513110-k3/locations/global/decisions",
+        "key_file": "~/.config/gcp/pick-model-decision-sa.json",
+        "auth": "gcp_service_account",
+        "input_field": "input",
+    },
     "opencode-systemone": {
         "endpoint": "https://opencode.ai/inference/systemone/v1/systemone",
         "key_file": "~/.config/opencode-zen/agent001-jev.key",
+        "auth": "bearer",
+        "input_field": "state",
     },
+}
+ROUTE_CLASS_CRITERIA = {
+    "fable": "High-stakes architecture or design review, or the user explicitly requests Fable-class top-tier review.",
+    "opus": "Complex software engineering, system design, multi-file implementation, debugging, root-cause investigation, or data aggregation (excluding blog/UI prose writing).",
+    "sonnet": "Web search, codebase exploration and reading, browser operations, auditing, or small-to-medium straightforward code edits.",
+    "haiku": "Simple mechanical edits, typo fixes, repetitive bulk transformations, or boilerplate updates across many items.",
+    "write": "Writing or rewriting blog posts, README, documentation, public UI labels/copy, or polished Japanese prose.",
+    "proofread": "Proofreading, copy-editing, or checking readability of existing documentation, specs, reports, or UI copy.",
+}
+ROUTE_EFFORT_CRITERIA = {
+    "low": "Trivial or straightforward task needing minimal reasoning.",
+    "medium": "Standard task needing normal reasoning and verification.",
+    "high": "Complex, subtle, or high-stakes task needing deep reasoning and thorough edge-case analysis.",
 }
 FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "fixed_effort", "status", "until", "note")
 HEADER = (
@@ -384,6 +413,265 @@ def build_resolve_payload(cls, effort="medium", t3_dir=None, skip=(), include_al
     return payload, True
 
 
+def _asn1_read(buf, pos):
+    tag = buf[pos]
+    pos += 1
+    length = buf[pos]
+    pos += 1
+    if length & 0x80:
+        n = length & 0x7F
+        length = int.from_bytes(buf[pos:pos + n], "big")
+        pos += n
+    return tag, buf[pos:pos + length], pos + length
+
+
+def _parse_pkcs8_rsa(pem_text):
+    b64 = "".join(line.strip() for line in pem_text.splitlines() if not line.startswith("-----"))
+    der = base64.b64decode(b64)
+    _, seq, _ = _asn1_read(der, 0)
+    _, _, pos = _asn1_read(seq, 0)
+    _, _, pos = _asn1_read(seq, pos)
+    _, pk_octets, _ = _asn1_read(seq, pos)
+    _, rsa_seq, _ = _asn1_read(pk_octets, 0)
+    pos = 0
+    ints = []
+    for _ in range(4):
+        _, val, pos = _asn1_read(rsa_seq, pos)
+        ints.append(int.from_bytes(val, "big"))
+    return ints[1], ints[3]
+
+
+def _rs256_sign(pem_text, message):
+    n, d = _parse_pkcs8_rsa(pem_text)
+    k = (n.bit_length() + 7) // 8
+    digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(message).digest()
+    ps = b"\xff" * (k - len(digest_info) - 3)
+    em = b"\x00\x01" + ps + b"\x00" + digest_info
+    sig = pow(int.from_bytes(em, "big"), d, n)
+    return sig.to_bytes(k, "big")
+
+
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _get_gcp_access_token(sa_path, timeout=15):
+    sa = json.loads(pathlib.Path(sa_path).expanduser().read_text(encoding="utf-8"))
+    now = int(time.time())
+    cached = _load_json(VERTEX_TOKEN_CACHE)
+    if (
+        isinstance(cached, dict)
+        and cached.get("client_email") == sa.get("client_email")
+        and isinstance(cached.get("access_token"), str)
+        and isinstance(cached.get("expires_at"), (int, float))
+        and cached["expires_at"] > now + 60
+    ):
+        return cached["access_token"]
+
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    claims = _b64url(
+        json.dumps(
+            {
+                "iss": sa["client_email"],
+                "scope": "https://www.googleapis.com/auth/cloud-platform",
+                "aud": sa["token_uri"],
+                "iat": now,
+                "exp": now + 3600,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    signature = _b64url(_rs256_sign(sa["private_key"], f"{header}.{claims}".encode("ascii")))
+    req = urllib.request.Request(
+        sa["token_uri"],
+        data=urllib.parse.urlencode(
+            {
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": f"{header}.{claims}.{signature}",
+            }
+        ).encode("ascii"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        token_data = json.loads(resp.read().decode("utf-8"))
+    access_token = token_data["access_token"]
+    expires_at = now + int(token_data.get("expires_in", 3600))
+    try:
+        VERTEX_TOKEN_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=VERTEX_TOKEN_CACHE.parent, prefix=".vertex-token.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fp:
+                json.dump(
+                    {
+                        "client_email": sa["client_email"],
+                        "access_token": access_token,
+                        "expires_at": expires_at,
+                    },
+                    fp,
+                )
+                fp.write("\n")
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, VERTEX_TOKEN_CACHE)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+    except OSError:
+        pass
+    return access_token
+
+
+def call_decision_api(route, task, questions, timeout=15):
+    api_cfg = API_ENDPOINTS[route["provider"]]
+    key_path = pathlib.Path(api_cfg["key_file"]).expanduser()
+    if not key_path.exists():
+        raise FileNotFoundError(f"credential file not found: {key_path}")
+    auth_kind = api_cfg.get("auth", "bearer")
+    if auth_kind == "gcp_service_account":
+        token = _get_gcp_access_token(key_path, timeout=timeout)
+    else:
+        token = key_path.read_text(encoding="utf-8").strip()
+    body = {
+        "model": route["model"],
+        api_cfg.get("input_field", "input"): task,
+        "questions": questions,
+    }
+    req = urllib.request.Request(
+        api_cfg["endpoint"],
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    latency_ms = round((time.monotonic() - t0) * 1000)
+    return data, latency_ms
+
+
+def build_route_payload(
+    task,
+    *,
+    classes=None,
+    effort=None,
+    default_class="opus",
+    min_confidence=0.55,
+    decision_route_id=None,
+    t3_dir=None,
+    skip=(),
+    include_all=False,
+    timeout=15,
+    now=None,
+):
+    current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    if classes:
+        unknown = [c for c in classes if c not in ROUTE_CLASS_CRITERIA]
+        if unknown:
+            sys.exit(f"unknown route class(es): {', '.join(unknown)}")
+        class_criteria = {c: ROUTE_CLASS_CRITERIA[c] for c in classes}
+    else:
+        class_criteria = dict(ROUTE_CLASS_CRITERIA)
+
+    questions = {
+        "class": {
+            "type": "choice",
+            "instructions": "Select the best capability class for this task.",
+            "criteria": class_criteria,
+        }
+    }
+    if effort is None:
+        questions["effort"] = {
+            "type": "choice",
+            "instructions": "Select the appropriate reasoning effort level for this task.",
+            "criteria": dict(ROUTE_EFFORT_CRITERIA),
+        }
+
+    decision_routes = [
+        r for r in load()
+        if r["class"] == "decision"
+        and r["launch"] == "api"
+        and r["provider"] in API_ENDPOINTS
+        and (decision_route_id is None or r["id"] == decision_route_id)
+        and usable(r, current_time)
+    ]
+
+    decision_errors = []
+    decision_result = None
+    used_decision_route = None
+    latency_ms = None
+    for d_route in decision_routes:
+        try:
+            decision_result, latency_ms = call_decision_api(d_route, task, questions, timeout=timeout)
+            used_decision_route = d_route
+            break
+        except (OSError, urllib.error.URLError, ValueError, KeyError) as exc:
+            decision_errors.append({"route": d_route["id"], "error": str(exc)})
+
+    chosen_class = default_class
+    chosen_effort = effort or "medium"
+    fallback = False
+    fallback_reason = None
+    decision_meta = {}
+
+    if decision_result is None:
+        fallback = True
+        fallback_reason = "no decision route succeeded" if decision_routes else "no usable decision route"
+        decision_meta = {
+            "decisionRoute": None,
+            "decisionModel": None,
+            "fallback": True,
+            "fallbackReason": fallback_reason,
+            "errors": decision_errors,
+        }
+    else:
+        answers = decision_result.get("answers", {})
+        cls_ans = answers.get("class", {})
+        selected_cls = cls_ans.get("choice")
+        cls_conf = cls_ans.get("confidence")
+        if selected_cls in class_criteria and (cls_conf is None or cls_conf >= min_confidence):
+            chosen_class = selected_cls
+        else:
+            fallback = True
+            if selected_cls not in class_criteria:
+                fallback_reason = f"invalid class choice {selected_cls!r}"
+            else:
+                fallback_reason = f"class confidence {cls_conf:.3f} < {min_confidence}"
+            chosen_class = default_class
+
+        eff_ans = answers.get("effort", {}) if effort is None else {}
+        if effort is None and eff_ans.get("choice") in ROUTE_EFFORT_CRITERIA:
+            chosen_effort = eff_ans["choice"]
+
+        decision_meta = {
+            "decisionRoute": used_decision_route["id"],
+            "decisionModel": used_decision_route["model"],
+            "selectedClass": selected_cls,
+            "classConfidence": cls_conf,
+            "classProbabilities": cls_ans.get("probabilities"),
+            "selectedEffort": eff_ans.get("choice") if effort is None else effort,
+            "effortConfidence": eff_ans.get("confidence") if effort is None else None,
+            "effortProbabilities": eff_ans.get("probabilities") if effort is None else None,
+            "fallback": fallback,
+            "fallbackReason": fallback_reason,
+            "latencyMs": latency_ms,
+            "usage": decision_result.get("usage"),
+        }
+        if decision_errors:
+            decision_meta["errors"] = decision_errors
+
+    payload, ok = build_resolve_payload(
+        chosen_class,
+        effort=chosen_effort,
+        t3_dir=t3_dir,
+        skip=skip,
+        include_all=include_all,
+    )
+    payload["decision"] = decision_meta
+    return payload, ok
+
+
 def matches_target(route, target):
     provider = route["provider"]
     route_id = route["id"]
@@ -522,6 +810,31 @@ def cmd_resolve(args):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def cmd_route(args):
+    task = sys.stdin.read() if args.task == "-" else args.task
+    if not task.strip():
+        sys.exit("task description must not be empty")
+    classes = [c.strip() for c in args.classes.split(",") if c.strip()] if args.classes else None
+    payload, ok = build_route_payload(
+        task,
+        classes=classes,
+        effort=args.effort,
+        default_class=args.default_class,
+        min_confidence=args.min_confidence,
+        decision_route_id=args.decision_route,
+        t3_dir=args.t3_dir,
+        skip=args.skip,
+        include_all=args.all,
+        timeout=args.timeout,
+    )
+    if not ok:
+        if args.all:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            sys.exit(1)
+        sys.exit(f"no usable T3 route of the class {payload['class']!r}")
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
 PREFER_DEFAULT_CLASSES = ("fable", "opus", "sonnet")
 
 
@@ -637,6 +950,18 @@ def main():
     resolve_cmd.add_argument("--skip", action="append", default=[])
     resolve_cmd.add_argument("--all", action="store_true")
     resolve_cmd.set_defaults(func=cmd_resolve)
+    route_cmd = sub.add_parser("route")
+    route_cmd.add_argument("task", metavar="TASK", help="task description (or '-' to read from stdin)")
+    route_cmd.add_argument("--effort", choices=("low", "medium", "high"))
+    route_cmd.add_argument("--classes", help="comma-separated subset of classes to consider")
+    route_cmd.add_argument("--default-class", default="opus")
+    route_cmd.add_argument("--min-confidence", type=float, default=0.55)
+    route_cmd.add_argument("--decision-route", help="pin a specific decision route id")
+    route_cmd.add_argument("--t3-dir")
+    route_cmd.add_argument("--skip", action="append", default=[])
+    route_cmd.add_argument("--all", action="store_true")
+    route_cmd.add_argument("--timeout", type=float, default=15.0)
+    route_cmd.set_defaults(func=cmd_route)
     prefer = sub.add_parser("prefer")
     prefer.add_argument("target", metavar="TARGET")
     prefer.add_argument("--class", dest="cls", default=None)

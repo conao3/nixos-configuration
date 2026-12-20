@@ -206,6 +206,16 @@ until = ""
 note = "Gemini アプリの Neon (cwire、agent001)"
 
 [[route]]
+id = "decision-vertex"
+class = "decision"
+provider = "vertex-decision"
+launch = "api"
+model = "gemini-decision-2"
+status = "available"
+until = ""
+note = "Vertex AI Decisions API (total-method-513110-k3)"
+
+[[route]]
 id = "decision-opencode-free"
 class = "decision"
 provider = "opencode-systemone"
