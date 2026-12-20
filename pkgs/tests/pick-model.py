@@ -632,6 +632,165 @@ class PickModelTest(unittest.TestCase):
         self.assertNotIn("personal/notes/model-selection.md", rendered)
         self.assertIn("t3_thread_configure", rendered)
 
+    def test_route_selects_class_and_effort_via_decision_api(self) -> None:
+        routes = pick_model.load()
+        routes.extend([
+            {
+                "id": "sonnet-claude",
+                "class": "sonnet",
+                "provider": "claude_conao3",
+                "launch": "agent",
+                "model": "claude-opus-5-5",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "decision-vertex",
+                "class": "decision",
+                "provider": "vertex-decision",
+                "launch": "api",
+                "model": "gemini-decision-2",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        ])
+        pick_model.save(routes)
+
+        fake_resp = (
+            {
+                "answers": {
+                    "class": {
+                        "type": "choice",
+                        "choice": "sonnet",
+                        "confidence": 0.91,
+                        "probabilities": {"sonnet": 0.91, "opus": 0.09},
+                    },
+                    "effort": {
+                        "type": "choice",
+                        "choice": "high",
+                        "confidence": 0.85,
+                        "probabilities": {"low": 0.05, "medium": 0.10, "high": 0.85},
+                    },
+                },
+                "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
+            },
+            142,
+        )
+        with mock.patch.object(pick_model, "call_decision_api", return_value=fake_resp) as call_mock:
+            stdout, _ = self.run_command("route", "Search docs and summarize options", "--t3-dir", str(self.t3_dir))
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "sonnet")
+        self.assertEqual(payload["route"], "sonnet-claude")
+        self.assertEqual(payload["target"]["options"], {"effort": "high"})
+        self.assertEqual(payload["decision"]["decisionRoute"], "decision-vertex")
+        self.assertEqual(payload["decision"]["decisionModel"], "gemini-decision-2")
+        self.assertFalse(payload["decision"]["fallback"])
+        self.assertEqual(payload["decision"]["latencyMs"], 142)
+        self.assertEqual(call_mock.call_count, 1)
+
+    def test_route_falls_back_on_low_confidence_and_api_errors(self) -> None:
+        routes = pick_model.load()
+        routes.extend([
+            {
+                "id": "decision-vertex",
+                "class": "decision",
+                "provider": "vertex-decision",
+                "launch": "api",
+                "model": "gemini-decision-2",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "decision-opencode-free",
+                "class": "decision",
+                "provider": "opencode-systemone",
+                "launch": "api",
+                "model": "jev-1.13-free",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        ])
+        pick_model.save(routes)
+
+        # Primary decision route fails, secondary returns low confidence -> fallback to default class (opus)
+        low_conf_resp = (
+            {
+                "answers": {
+                    "class": {"type": "choice", "choice": "haiku", "confidence": 0.40},
+                    "effort": {"type": "choice", "choice": "low", "confidence": 0.80},
+                }
+            },
+            95,
+        )
+        with mock.patch.object(
+            pick_model,
+            "call_decision_api",
+            side_effect=[OSError("vertex unavailable"), low_conf_resp],
+        ):
+            stdout, _ = self.run_command(
+                "route",
+                "Ambiguous task",
+                "--t3-dir",
+                str(self.t3_dir),
+                "--min-confidence",
+                "0.55",
+                "--default-class",
+                "opus",
+            )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "opus")
+        self.assertEqual(payload["route"], "opus-codex")
+        self.assertEqual(payload["target"]["options"], {"reasoningEffort": "low"})
+        self.assertEqual(payload["decision"]["decisionRoute"], "decision-opencode-free")
+        self.assertTrue(payload["decision"]["fallback"])
+        self.assertIn("0.400 < 0.55", payload["decision"]["fallbackReason"])
+        self.assertEqual(len(payload["decision"]["errors"]), 1)
+
+        # All decision routes fail -> still resolves default class cleanly
+        with mock.patch.object(pick_model, "call_decision_api", side_effect=OSError("offline")):
+            stdout, _ = self.run_command(
+                "route",
+                "Offline task",
+                "--effort",
+                "high",
+                "--t3-dir",
+                str(self.t3_dir),
+                "--default-class",
+                "opus",
+            )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "opus")
+        self.assertEqual(payload["target"]["options"], {"reasoningEffort": "high"})
+        self.assertTrue(payload["decision"]["fallback"])
+        self.assertIsNone(payload["decision"]["decisionRoute"])
+        self.assertEqual(len(payload["decision"]["errors"]), 2)
+
+    def test_get_gcp_access_token_uses_valid_cache(self) -> None:
+        sa_path = self.root / "sa.json"
+        write_json(
+            sa_path,
+            {
+                "client_email": "pick-model@example.iam.gserviceaccount.com",
+                "private_key": "unused-when-cached",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            },
+        )
+        token_cache = self.root / "state" / "vertex-token.json"
+        write_json(
+            token_cache,
+            {
+                "client_email": "pick-model@example.iam.gserviceaccount.com",
+                "access_token": "cached-token-123",
+                "expires_at": 9999999999,
+            },
+        )
+        with mock.patch.object(pick_model, "VERTEX_TOKEN_CACHE", token_cache):
+            self.assertEqual(pick_model._get_gcp_access_token(sa_path), "cached-token-123")
+
 
 if __name__ == "__main__":
     unittest.main()
