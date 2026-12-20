@@ -131,6 +131,9 @@ def meter(text, now, days):
 READ_GEMINI = r"""async () => {
   const account = EXPECTED_ACCOUNT;
   for (let i = 0; i < 40; i++) {
+    if ((location.hostname === "www.google.com" || location.hostname === "google.com")
+        && location.pathname.startsWith("/sorry")) return null;
+    if (location.hostname === "accounts.google.com") return null;
     const active = [...document.querySelectorAll("a[aria-label]")].some(
       a => a.ariaLabel.toLowerCase().split(/[\s(),]+/).includes(account)
     );
@@ -138,7 +141,8 @@ READ_GEMINI = r"""async () => {
       key => document.querySelector('[data-testid="' + key + '-usage"]')?.innerText
     );
     if (active && meters.every(text => text?.includes("%"))) {
-      return {meters, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+      const basePath = location.pathname.match(/^(\/u\/\d+)/)?.[1] || "";
+      return {meters, basePath, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
@@ -178,17 +182,60 @@ def gemini_meter(text, now, hours):
     }
 
 
+GEMINI_BASE_PATH_RE = re.compile(r"^(?:/u/\d+)?$")
+GEMINI_BASE_CACHE = Path.home() / ".local/share/llm-usage/gemini-base-path.json"
+GEMINI_TAB_CACHE = Path.home() / ".local/share/cwire/gemini/conao3/tab.json"
+
+
+def cached_gemini_base_path(email, paths=(GEMINI_BASE_CACHE, GEMINI_TAB_CACHE)):
+    for path in paths:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(data, dict)
+            and str(data.get("Email", "")).lower() == email
+            and isinstance(data.get("BasePath"), str)
+            and GEMINI_BASE_PATH_RE.match(data["BasePath"])
+        ):
+            return data["BasePath"]
+    return None
+
+
+def save_gemini_base_path(email, base_path, path=GEMINI_BASE_CACHE):
+    if not (isinstance(base_path, str) and GEMINI_BASE_PATH_RE.match(base_path)):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"Email": email, "BasePath": base_path}))
+    except OSError:
+        pass
+
+
 def gemini():
     profile = Path.home() / ".local/share/cwire/gemini/conao3/profile.json"
     email = json.loads(profile.read_text())["Email"].lower()
     if "@" not in email:
         raise ValueError("Missing Gemini account")
-    result = read_meters(
-        "https://gemini.google.com/usage?" + urlencode({"authuser": email, "hl": "ja"}),
-        READ_GEMINI.replace("EXPECTED_ACCOUNT", json.dumps(email)),
-    )
+    script = READ_GEMINI.replace("EXPECTED_ACCOUNT", json.dumps(email))
+    base_path = cached_gemini_base_path(email)
+    result = None
+    if base_path is not None:
+        result = read_meters(
+            f"https://gemini.google.com{base_path}/usage?hl=ja",
+            script,
+        )
+    if not result:
+        result = read_meters(
+            "https://gemini.google.com/usage?"
+            + urlencode({"authuser": email, "hl": "ja"}),
+            script,
+        )
     if not result:
         raise ValueError("Gemini usage unavailable")
+    if "basePath" in result and result["basePath"] != base_path:
+        save_gemini_base_path(email, result["basePath"])
     now = dt.datetime.now(ZoneInfo(result["zone"]))
     current, weekly = result["meters"]
     return {

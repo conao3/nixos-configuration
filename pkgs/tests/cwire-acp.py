@@ -163,6 +163,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(asyncio, "sleep", AsyncMock()):
             self.assertEqual(await s.gemini(prompt), "done")
 
+    async def test_run_reports_not_sent_when_sent_is_false(self):
+        class FakeProc:
+            returncode = 254
+
+            async def communicate(self, _data):
+                return (
+                    json.dumps(
+                        {
+                            "Sent": False,
+                            "Error": {"Code": "SendRejected", "Message": "mismatch"},
+                        }
+                    ).encode(),
+                    b"",
+                )
+
+        with patch.object(
+            asyncio, "create_subprocess_exec", AsyncMock(return_value=FakeProc())
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, r"cwire: SendRejected mismatch \(delivery: not sent\)"
+            ):
+                await agent.run("cwire", "gemini", "send-message")
+
     async def test_native_delegation(self):
         s = agent.Session("gemini")
         with patch.object(

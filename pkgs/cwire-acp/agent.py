@@ -91,10 +91,13 @@ async def run(*args, data=None, timeout=120, mcp=False):
         raise RuntimeError(f"{args[0]} exited {proc.returncode} without JSON") from None
     if proc.returncode or result.get("Error") or result.get("isError"):
         error = result.get("Error") or {}
+        delivery = result.get("Delivery")
+        if delivery is None and result.get("Sent") is False:
+            delivery = "not sent"
         raise RuntimeError(
             f"{args[0]}: {error.get('Code', proc.returncode)} "
             f"{error.get('Message', 'request failed')} "
-            f"(delivery: {result.get('Delivery', 'unknown')})"
+            f"(delivery: {delivery or 'unknown'})"
         )
     return result
 
