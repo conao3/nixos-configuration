@@ -102,6 +102,7 @@ class PickModelTest(unittest.TestCase):
         self.routes_path.parent.mkdir(parents=True)
         self.routes_path.write_text(SAMPLE_ROUTES, encoding="utf-8")
         self.last_path = self.root / "state" / "last.json"
+        self.route_history_path = self.root / "state" / "route-history.jsonl"
         self.t3_dir = self.root / ".t3"
         self.home_dir = self.root / "home"
         self.home_dir.mkdir(parents=True, exist_ok=True)
@@ -197,6 +198,7 @@ class PickModelTest(unittest.TestCase):
         self.patchers = [
             mock.patch.object(pick_model, "ROUTES", self.routes_path),
             mock.patch.object(pick_model, "LAST", self.last_path),
+            mock.patch.object(pick_model, "ROUTE_HISTORY", self.route_history_path),
         ]
         for patcher in self.patchers:
             patcher.start()
@@ -690,6 +692,27 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(payload["decision"]["latencyMs"], 142)
         self.assertEqual(call_mock.call_count, 1)
 
+        history_lines = self.route_history_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(history_lines), 1)
+        self.assertEqual(self.route_history_path.stat().st_mode & 0o777, 0o600)
+        entry = json.loads(history_lines[0])
+        self.assertEqual(entry["task"], "Search docs and summarize options")
+        self.assertEqual(entry["request"]["classes"], list(pick_model.ROUTE_CLASS_CRITERIA))
+        self.assertIn("class", entry["request"]["questions"])
+        self.assertIn("effort", entry["request"]["questions"])
+        self.assertEqual(entry["decision"]["decisionRoute"], "decision-vertex")
+        self.assertEqual(entry["rawResponse"], fake_resp[0])
+        self.assertEqual(
+            entry["result"],
+            {
+                "ok": True,
+                "class": "sonnet",
+                "effort": "high",
+                "route": "sonnet-claude",
+                "target": payload["target"],
+            },
+        )
+
     def test_route_falls_back_on_low_confidence_and_api_errors(self) -> None:
         routes = pick_model.load()
         routes.extend([
@@ -768,6 +791,73 @@ class PickModelTest(unittest.TestCase):
         self.assertTrue(payload["decision"]["fallback"])
         self.assertIsNone(payload["decision"]["decisionRoute"])
         self.assertEqual(len(payload["decision"]["errors"]), 2)
+
+        history_entries = [json.loads(line) for line in self.route_history_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(history_entries), 2)
+        self.assertEqual(history_entries[0]["task"], "Ambiguous task")
+        self.assertTrue(history_entries[0]["decision"]["fallback"])
+        self.assertEqual(history_entries[0]["rawResponse"], low_conf_resp[0])
+        self.assertEqual(history_entries[0]["result"]["class"], "opus")
+        self.assertEqual(history_entries[1]["task"], "Offline task")
+        self.assertIsNone(history_entries[1]["rawResponse"])
+        self.assertEqual(history_entries[1]["request"]["requestedEffort"], "high")
+        self.assertNotIn("effort", history_entries[1]["request"]["questions"])
+
+    def test_route_history_flags_and_write_error_tolerance(self) -> None:
+        routes = pick_model.load()
+        routes.append(
+            {
+                "id": "decision-vertex",
+                "class": "decision",
+                "provider": "vertex-decision",
+                "launch": "api",
+                "model": "gemini-decision-2",
+                "status": "available",
+                "until": "",
+                "note": "",
+            }
+        )
+        pick_model.save(routes)
+
+        fake_resp = (
+            {
+                "answers": {
+                    "class": {"type": "choice", "choice": "opus", "confidence": 0.9},
+                    "effort": {"type": "choice", "choice": "medium", "confidence": 0.8},
+                }
+            },
+            50,
+        )
+        with mock.patch.object(pick_model, "call_decision_api", return_value=fake_resp):
+            self.run_command("route", "Skip history", "--no-history", "--t3-dir", str(self.t3_dir))
+            self.assertFalse(self.route_history_path.exists())
+
+            custom_history = self.root / "custom" / "routes.jsonl"
+            self.run_command(
+                "route",
+                "Custom history",
+                "--history-file",
+                str(custom_history),
+                "--t3-dir",
+                str(self.t3_dir),
+            )
+            self.assertFalse(self.route_history_path.exists())
+            entries = [json.loads(line) for line in custom_history.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["task"], "Custom history")
+
+            # Unwritable path (pointing at an existing directory) must not break routing
+            bad_path = self.root / "dir-not-file"
+            bad_path.mkdir()
+            stdout, _ = self.run_command(
+                "route",
+                "Ignore write error",
+                "--history-file",
+                str(bad_path),
+                "--t3-dir",
+                str(self.t3_dir),
+            )
+            self.assertEqual(json.loads(stdout)["class"], "opus")
 
     def test_get_gcp_access_token_uses_valid_cache(self) -> None:
         sa_path = self.root / "sa.json"
