@@ -3,6 +3,7 @@
   pkgs,
   inputs,
   system,
+  agentsLib,
   ...
 }:
 let
@@ -94,7 +95,35 @@ in
             strategy = "link";
             source = ./AGENTS.md;
           };
-          "opencode.json" = { };
+          "opencode.json" = {
+            settings = {
+              provider."nexus-fireworks" = agentsLib.force {
+                npm = "@ai-sdk/openai-compatible";
+                name = "Nexus Fireworks";
+                options = {
+                  baseURL = "https://api.fireworks.ai/inference/v1";
+                  apiKey = "{file:${config.home.homeDirectory}/.config/nexus/agent001.key}";
+                };
+                models.auto = {
+                  name = "Nexus Auto";
+                  attachment = true;
+                  reasoning = true;
+                  tool_call = true;
+                  modalities = {
+                    input = [
+                      "text"
+                      "image"
+                    ];
+                    output = [ "text" ];
+                  };
+                  limit = {
+                    context = 1048575;
+                    output = 131072;
+                  };
+                };
+              };
+            };
+          };
         };
       };
       devin = {
