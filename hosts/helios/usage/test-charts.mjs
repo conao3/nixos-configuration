@@ -184,7 +184,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     "Cognition", "AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
-    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem"],
+    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board"],
     Anthropic: ["duetDay", "duetWeek", "claude"],
     OpenAI: ["codex", "dots"],
     Google: [
@@ -568,6 +568,24 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert(plot.includes("の残高推移"));
   assert(page.plot(idle).includes('317.00 9.09"'));
   assert.equal(balanceHistory.length, 1);
+});
+
+test("Board shows Open and Running on a shared scale in one chart", () => {
+  const d = { time: iso(end), open: 4, running: 1, blocked: 2, boardHistory: [[end - hour, 2, 3]] };
+  const m = page.buildMeters({ board: d }).board;
+  assert(page.cell(m).includes("Open / Run"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "4 / 1");
+  assert.match(m.extra, /Open 4.*Running 1.*Blocked 2/);
+  assert.doesNotMatch(page.buildMeters({ board: { ...d, blocked: 0 } }).board.extra, /Blocked/);
+  for (const markup of [page.cell(m), page.focusItem(m, false)]) {
+    assert.equal(markup.match(/<svg/g).length, 1);
+    assert.equal(markup.match(/<polyline/g).length, 2);
+    assert.match(markup, /<polyline [^>]*stroke="var\(--blue\)"/);
+    assert.match(markup, /<polyline [^>]*stroke="#7ee787"/);
+    assert.doesNotMatch(markup, /<circle/);
+  }
+  assert.equal(d.boardHistory.length, 1);
+  assert.equal(page.validReading("board", { ...d, running: -1 }), false);
 });
 
 test("host usage plots utilization upward, warns above 80% and retains offline readings", () => {
@@ -958,15 +976,15 @@ test("reloading or polling mounted charts keeps previous curves visible without 
 
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
-  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue"]);
+  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 15);
-  assert.equal(rows.length, 31);
+  assert.equal(rows.length, 32);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
     rate: 1, refill: 3, budget: 10, spent: 2, credit: 2, net: 0,
-    jobs: 1, capacity: 2, running: true,
+    jobs: 1, capacity: 2, open: 4, running: key === "board" ? 1 : true,
   }]));
   const built = page.buildMeters(items);
   let opened = 0;
@@ -996,6 +1014,7 @@ test("all charts extend their newest reading horizontally to the latest collecti
   const reset = Date.parse("2027-01-01T00:00Z");
   const monthStart = Date.parse("2026-12-01T00:00Z");
   const items = {
+    board: { time: iso(end), open: 4, running: 1, boardHistory: [[end, 4, 1]] },
     claude: { ...sample, left: 80, history: [[end, 80, end + hour]] },
     gcp: {
       time: iso(end), reset: iso(reset), period: reset - monthStart,
@@ -1020,6 +1039,11 @@ test("all charts extend their newest reading horizontally to the latest collecti
     assert.equal(coords[1], coords[3], key);
     assert(plot.includes(`<span>${page.fmt(later)}</span>`), key);
   }
+  const board = page.plot(page.buildMeters(items).board, true);
+  const lines = [...board.matchAll(/<polyline points="([^"]+)"/g)];
+  assert.deepEqual(lines.map(([, points]) => points.split(" ").map(Number)), [
+    [290.83, 4, 317, 4], [290.83, 46, 317, 46],
+  ]);
   // A reading older than one full period still draws horizontally across the window.
   const stale = page.chartWindow([[end - 10 * hour, 50, null]], 5 * hour, end);
   assert.equal(stale.samples.length, 2);
