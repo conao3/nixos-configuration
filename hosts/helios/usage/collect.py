@@ -16,13 +16,15 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
 
+from meters import monthly_period
+
 
 def now():
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
 
 
-def get(*args):
-    return json.loads(subprocess.check_output(args, timeout=25))
+def get(*args, timeout=25):
+    return json.loads(subprocess.check_output(args, timeout=timeout))
 
 
 def remaining(window):
@@ -405,15 +407,6 @@ ELEVENLABS_KEY_PATH = Path.home() / ".config/elevenlabs/api-key"
 FISH_AUDIO_KEY_PATH = Path.home() / ".config/fish-audio/api-key"
 
 
-def monthly_period(reset):
-    if not reset:
-        return 30 * 86400000
-    end = datetime.datetime.fromisoformat(reset)
-    last_day = end.replace(day=1) - datetime.timedelta(days=1)
-    start = last_day.replace(day=min(end.day, last_day.day))
-    return int((end - start).total_seconds() * 1000)
-
-
 def fetch_elevenlabs(key_path=ELEVENLABS_KEY_PATH):
     key = key_path.read_text().strip()
     if not key:
@@ -539,25 +532,65 @@ def update_duet(state):
             items["duet"]["error"] = True
 
 
+BROWSER_GROUPS = (
+    ("geminiAttempt", "gemini", ("geminiFiveHour", "geminiWeek")),
+    ("notebookAttempt", "notebook", ("notebookFiveHour", "notebookWeek")),
+    ("aiCreditsAttempt", "ai-credits", ("googleAiCredits",)),
+    ("exaAttempt", "exa", ("exa",)),
+    ("colabAttempt", "colab", ("colab",)),
+    ("promoAttempt", "duet", ("duetWeek", "duetDay")),
+)
+ACTIVE_KEYS = {
+    "claude", "codex", "devin", "muse", "antigravity", "dots", "boundlessRate",
+    "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
+    "modal", "elevenLabs", "fishAudio", "kaggleGpu", "gcp", "duet",
+    *(key for _, _, keys in BROWSER_GROUPS for key in keys),
+}
+
+
 def update_browser(state, attempt, keys, fetch):
-    items = state["items"]
-    # Throttle browser visits independently of the dashboard's 3-minute timer.
+    _update_groups(state, ((attempt, attempt, keys),), lambda _: {"items": fetch(), "errors": {}})
+
+
+def update_browsers(state, script):
+    def fetch(targets):
+        return get(sys.executable, script, "batch", *targets, timeout=max(25, 18 * len(targets)))
+
+    _update_groups(state, BROWSER_GROUPS, fetch)
+
+
+def _update_groups(state, groups, fetch):
     current = int(time.time())
-    if current - state.get(attempt, 0) < 14 * 60:
+    due = {}
+    for attempt, target, keys in groups:
+        if current - state.get(attempt, 0) >= 14 * 60:
+            state[attempt] = current
+            due[target] = keys
+    if not due:
         return
-    state[attempt] = current
+
+    items = state["items"]
     try:
-        meters = fetch()
-        for key in keys:
-            record(items, key, meters[key])
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        ValueError,
-        TypeError,
-        KeyError,
-    ) as exc:
-        print(f"{attempt}: {type(exc).__name__}", file=sys.stderr)
+        batch = fetch(tuple(due))
+        samples, errors = batch["items"], batch["errors"]
+        if not isinstance(samples, dict) or not isinstance(errors, dict):
+            raise TypeError("Invalid browser response")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as exc:
+        samples, errors = {}, dict.fromkeys(due, type(exc).__name__)
+
+    for target, keys in due.items():
+        error = errors.get(target)
+        if not error:
+            try:
+                # Publish related windows together, even on a malformed response.
+                updated = {key: items[key] for key in keys if key in items}
+                for key in keys:
+                    record(updated, key, samples[key])
+                items.update(updated)
+                continue
+            except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
+                error = type(exc).__name__
+        print(f"{target}: {error}", file=sys.stderr)
         for key in keys:
             if key in items:
                 items[key]["error"] = True
@@ -595,6 +628,7 @@ def write_split(output, state):
     meters_dir = output.parent / "meters"
     meters_dir.mkdir(exist_ok=True)
     summary = {}
+    paths = set()
     for key, item in state["items"].items():
         summary[key] = {k: v for k, v in item.items() if k not in HISTORY_KEYS}
         if len(summary[key]) == len(item):
@@ -610,8 +644,13 @@ def write_split(output, state):
                 for field in HISTORY_KEYS:
                     if field in item:
                         published[field] = compact_history(item[field], start)
-        write(meters_dir / f"{key}.json", published)
+        path = meters_dir / f"{key}.json"
+        write(path, published)
+        paths.add(path)
     write(output.parent / "summary.json", {"at": state["at"], "items": summary})
+    for path in meters_dir.glob("*.json"):
+        if path not in paths and path.is_file():
+            path.unlink(missing_ok=True)
 
 
 def update(widget, output, script):
@@ -674,42 +713,9 @@ def update(widget, output, script):
                         items[name]["error"] = True
 
     update_duet(state)
-    update_browser(
-        state,
-        "geminiAttempt",
-        ("geminiFiveHour", "geminiWeek"),
-        lambda: get(sys.executable, script, "gemini"),
-    )
-    update_browser(
-        state,
-        "notebookAttempt",
-        ("notebookFiveHour", "notebookWeek"),
-        lambda: get(sys.executable, script, "notebook"),
-    )
-    update_browser(
-        state,
-        "aiCreditsAttempt",
-        ("googleAiCredits",),
-        lambda: get(sys.executable, script, "ai-credits"),
-    )
-    update_browser(
-        state,
-        "exaAttempt",
-        ("exa",),
-        lambda: get(sys.executable, script, "exa"),
-    )
-    update_browser(
-        state,
-        "colabAttempt",
-        ("colab",),
-        lambda: get(sys.executable, script, "colab"),
-    )
-    update_browser(
-        state,
-        "promoAttempt",
-        ("duetWeek", "duetDay"),
-        lambda: get(sys.executable, script, "duet"),
-    )
+    update_browsers(state, script)
+    for key in items.keys() - ACTIVE_KEYS:
+        del items[key]
     state["at"] = now()
     temp = output.with_suffix(".tmp")
     temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")))

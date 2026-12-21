@@ -4,6 +4,15 @@ let
   widget = pkgs.writeText "usage-widget.js" (
     builtins.readFile "${inputs.agent-tools}/widgets/usage-widget.js"
   );
+  usage = pkgs.lib.fileset.toSource {
+    root = ./.;
+    fileset = pkgs.lib.fileset.unions [
+      ./collect.py
+      ./meters.py
+      ./serve.py
+      ./index.html
+    ];
+  };
   dashboard = "%h/.local/share/llm-usage";
 in
 {
@@ -14,8 +23,8 @@ in
     serviceConfig = {
       Restart = "on-failure";
       RestartSec = "30s";
-      ExecStartPre = "${pkgs.coreutils}/bin/install -Dm644 ${./index.html} ${dashboard}/index.html";
-      ExecStart = "${pkgs.python3}/bin/python3 ${./serve.py} --bind 127.0.0.1 --port 18765 --directory ${dashboard}";
+      ExecStartPre = "${pkgs.coreutils}/bin/install -Dm644 ${usage}/index.html ${dashboard}/index.html";
+      ExecStart = "${pkgs.python3}/bin/python3 ${usage}/serve.py --bind 127.0.0.1 --port 18765 --directory ${dashboard}";
       ExecStartPost = "${pkgs.tailscale}/bin/tailscale serve --bg --https=8765 --set-path=/usage/ http://127.0.0.1:18765";
     };
   };
@@ -32,7 +41,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${dashboard}";
-      ExecStart = "${pkgs.python3}/bin/python3 ${./collect.py} ${widget} ${dashboard}/data.json ${./meters.py}";
+      ExecStart = "${pkgs.python3}/bin/python3 ${usage}/collect.py ${widget} ${dashboard}/data.json ${usage}/meters.py";
     };
   };
 

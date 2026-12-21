@@ -561,6 +561,111 @@
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
     ];
+    const METER_META = {
+      duetDay: { kind: "promo" },
+      duetWeek: { kind: "promo" },
+      claude: {
+        kind: "quota",
+        about: "通常枠は Duet と共有",
+        note: duetShare,
+      },
+      geminiFiveHour: { kind: "quota" },
+      geminiWeek: { kind: "quota" },
+      notebookFiveHour: {
+        kind: "quota",
+        about: "Gemini Notebook（NotebookLM）の 5 時間枠（Gemini アプリとは別枠）",
+      },
+      notebookWeek: {
+        kind: "quota",
+        about: "Gemini Notebook（NotebookLM）の週間枠（Gemini アプリとは別枠）",
+      },
+      googleAiCredits: {
+        kind: "quota",
+        about: "Google AI Ultra 付帯の月間 AI クレジット（月 25,000 付与 + 毎日 50 Flow クレジット）。均等ペースを下回ると赤表示",
+        credits: ["remaining", "limit"],
+      },
+      antigravity: {
+        kind: "quota",
+        about: "Gemini モデル（Gemini アプリとは別枠）",
+      },
+      colab: {
+        kind: "balance",
+        unit: "CU",
+        about: "Google AI Ultra 付帯の Colab コンピュートユニット残高（毎月 2,000 CU 付与・繰越あり・200 CU 未満で赤表示）",
+      },
+      kaggleGpu: {
+        kind: "quota",
+        about: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
+      },
+      gcp: {
+        kind: "cost",
+        about: "Vertex AI を含む請求先アカウント全体のクレジット適用前の利用額です。実費が発生すると赤で表示します。",
+      },
+      codex: { kind: "quota" },
+      dots: { kind: "queue" },
+      devin: { kind: "quota" },
+      muse: { kind: "quota" },
+      boundlessRate: {
+        kind: "rate",
+        about: (d) => `${d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${centsPerMin((d?.refill || 3) / 60, 0)} − 直近${d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
+      },
+      boundlessBucket: {
+        kind: "promo",
+        about: (d) => `${d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${d?.limit || 3}・常時 ${centsPerMin((d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
+      },
+      nexus: {
+        kind: "quota",
+        about: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
+      },
+      vercelGateway: {
+        kind: "balance",
+        about: "AI Gateway の残高推移（直近30日間）。$2 未満で赤表示",
+        unit: "USD",
+        balanceMin: 15,
+        balanceThreshold: 2,
+        creditsLabel: () => "有料+無料クレジット残高",
+        extra: (d) => `累計利用 ${dollars(d.used)} · 月 $5 無料 + プリペイド`,
+      },
+      exa: {
+        kind: "balance",
+        about: "Exa の残高推移（直近30日間）。$2 未満で赤表示",
+        unit: "USD",
+        balanceMin: 20,
+        balanceThreshold: 2,
+        creditsLabel: (d) => d.reset && d.expiring > 0
+          ? `うち ${dollars(d.expiring)} は ${fmt(d.reset)} 期限` : "クレジット残高",
+        extra: () => "Free プラン · 毎月 $10 無料クレジット",
+      },
+      awsPersonal: {
+        kind: "aws",
+        about: "個人用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
+      },
+      awsCompany: {
+        kind: "aws",
+        about: "会社用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
+      },
+      modal: {
+        kind: "promo",
+        about: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
+      },
+      elevenLabs: {
+        kind: "quota",
+        about: "ElevenLabs の月間クレジット残量。均等ペースを下回ると赤表示",
+        credits: ["remaining", "limit"],
+      },
+      fishAudio: {
+        kind: "quota",
+        about: (d) => d?.reset
+          ? "Fish Audio の月間クレジット残量。均等ペースを下回ると赤表示"
+          : "Fish Audio の月間無料クレジット残量。残り 20% 未満で赤表示",
+        credits: ["balance", "total"],
+        unknownReset: "月間無料枠（リセット日時非公開）",
+        lowBalance: true,
+      },
+    };
+    function kindOf(key) {
+      return METER_META[key]?.kind || "quota";
+    }
     let selected = ["claude"];
     let multi = false;
     let meters = {};
@@ -683,7 +788,7 @@
       return changes;
     }
     function usesLowBalanceThreshold(key, d) {
-      return (d.refill || key === "fishAudio") && d.reset == null;
+      return (d.refill || METER_META[key]?.lowBalance) && d.reset == null;
     }
     function chart(name, d, expanded = false, key = "quota") {
       const period = d.period || week;
@@ -731,27 +836,24 @@
     function colabGrant(d) {
       return Number.isFinite(d.grant) && d.grant > 0 ? d.grant : 2000;
     }
+    function balanceThreshold(spec, d) {
+      return spec.balanceThreshold ?? colabGrant(d) * 0.1;
+    }
     function balanceChart(name, d, expanded = false, key = "balance") {
       const rows = balanceReadings(d);
       if (!rows.length) return "<p>期間内の記録なし</p>";
       const range = chartWindow(rows, d.period || 30 * 86400000);
       const { samples } = range;
-      const credits = isCredit(key);
-      const minimum = credits ? (key === "exa" ? 20 : 15) : colabGrant(d);
-      const threshold = credits ? 2 : minimum * 0.1;
-      const ceil = Math.max(minimum, ...samples.map(([, v]) => v * (credits ? 1.15 : 1.1)));
+      const spec = METER_META[key] || {};
+      const minimum = spec.balanceMin ?? colabGrant(d);
+      const threshold = balanceThreshold(spec, d);
+      const ceil = Math.max(minimum, ...samples.map(([, v]) => v * (spec.unit === "USD" ? 1.15 : 1.1)));
       return historyPlot(name + "の残高推移", key, expanded, range, {
         y: (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2),
         guide: "",
         changes: fixedColors(samples, (v) => v - threshold),
         color: tone(samples[0][1], threshold),
       });
-    }
-    function isCredit(key) {
-      return key === "vercelGateway" || key === "exa";
-    }
-    function isAws(key) {
-      return key === "awsPersonal" || key === "awsCompany";
     }
     function awsCycle(d) {
       const end = Date.parse(d.reset);
@@ -880,52 +982,40 @@
     }
     function validReading(key, d) {
       if (!d || !Number.isFinite(Date.parse(d.time))) return false;
-      if (key === "dots") return Number.isFinite(d.jobs);
-      if (key === "boundlessRate")
-        return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
-      if (isAws(key)) {
-        const { start, end } = awsCycle(d);
-        const at = Date.parse(d.time);
-        return Number.isFinite(d.spent) && d.spent >= 0 && Number.isFinite(d.budget)
-          && d.budget > 0 && start <= at && at < end;
+      switch (kindOf(key)) {
+        case "queue": return Number.isFinite(d.jobs);
+        case "rate": return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
+        case "balance": return Number.isFinite(d.balance) && (METER_META[key].unit === "USD" || d.balance >= 0);
+        case "cost": return [d.cost, d.credit, d.net].every(Number.isFinite);
+        case "aws": {
+          const { start, end } = awsCycle(d);
+          const at = Date.parse(d.time);
+          return Number.isFinite(d.spent) && d.spent >= 0 && Number.isFinite(d.budget)
+            && d.budget > 0 && start <= at && at < end;
+        }
+        default: return Number.isFinite(d.left);
       }
-      if (isCredit(key)) return Number.isFinite(d.balance);
-      if (key === "colab") return Number.isFinite(d.balance) && d.balance >= 0;
-      if (key === "gcp") return [d.cost, d.credit, d.net].every(Number.isFinite);
-      return Number.isFinite(d.left);
     }
     function meter(key, name, periodName, d, note = "") {
       const base = { key, name, periodName, d, title: name + " · " + periodName };
       if (!validReading(key, d))
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
-      const old = d.error;
-      if (isAws(key)) {
+      const spec = METER_META[key] || {};
+      return { ...base, old: d.error, ...describeReading(key, spec, d, note) };
+    }
+    function describeReading(key, spec, d, note) {
+      if (spec.kind === "aws") {
         const left = d.budget - d.spent;
         const paceNow = awsCycle(d).pace(Date.parse(d.time));
         return {
-          ...base, old,
           value: signedDollars(left),
           tone: tone(left, paceNow),
           next: `${fmt(d.reset)} 補充`,
           extra: `当月課金 ${dollars(d.spent)} / $${d.budget} · 均等目安 ${dollars(paceNow)}`,
         };
       }
-      if (isCredit(key)) {
-        const gateway = key === "vercelGateway";
+      if (spec.kind === "cost")
         return {
-          ...base, old,
-          value: dollars(d.balance),
-          tone: tone(d.balance, 2),
-          next: gateway ? "有料+無料クレジット残高"
-            : d.reset && d.expiring > 0 ? `うち ${dollars(d.expiring)} は ${fmt(d.reset)} 期限` : "クレジット残高",
-          extra: gateway ? `累計利用 ${dollars(d.used)} · 月 $5 無料 + プリペイド`
-            : "Free プラン · 毎月 $10 無料クレジット",
-        };
-      }
-      if (key === "gcp")
-        return {
-          ...base,
-          old,
           value: fmtCost(d.cost, d.currency),
           tone: d.net > 0 ? "var(--red)" : "var(--blue)",
           next: d.pending ? "エクスポート初回集計待ち · 1時間更新" : "直近7日間の利用額 · 1時間更新",
@@ -933,40 +1023,43 @@
             ? "BigQuery 標準エクスポート有効化済み"
             : `クレジット適用 ${fmtCost(d.credit, d.currency)} · 実費 ${fmtCost(d.net, d.currency)}`,
         };
-      if (key === "colab") {
+      if (spec.kind === "balance") {
+        if (spec.unit === "USD") return {
+          value: dollars(d.balance),
+          tone: tone(d.balance, balanceThreshold(spec, d)),
+          next: spec.creditsLabel(d),
+          extra: spec.extra(d),
+        };
         const grant = colabGrant(d);
         return {
-          ...base,
-          old,
           value: `${Math.round(d.balance).toLocaleString("en-US")} CU`,
-          tone: tone(d.balance, grant * 0.1),
+          tone: tone(d.balance, balanceThreshold(spec, d)),
           next: Number.isFinite(d.assignments) && d.assignments > 0
             ? `稼働 ${d.assignments} 件 · ${Number(d.rate || 0).toFixed(2)} CU/時`
             : `月 ${grant.toLocaleString("en-US")} CU 付与 · 稼働 0 件`,
           extra: `残高 ${d.balance.toFixed(2)} CU`,
         };
       }
-      if (key === "dots")
+      if (spec.kind === "queue")
         return {
-          ...base,
-          old,
           value: d.jobs + " 件",
           next: "未完了 · 最大 " + d.capacity + " 並列" + (d.running ? "" : " · 停止中"),
           tone: "#dce5ea",
         };
-      if (key === "boundlessRate") {
+      if (spec.kind === "rate") {
         const refillMin = d.refill / 60;
         const spendMin = d.rate / 60;
         const netMin = (d.refill - d.rate) / 60;
         return {
-          ...base,
-          old,
           value: signedCentsPerMin(netMin),
           next: `回復 ${centsPerMin(refillMin, 0)} ($${d.refill}/時) · ${d.rateWindow || 15}分平均`,
           tone: tone(d.refill, d.rate),
           extra: `消費 ${centsPerMin(spendMin, 1)}`,
         };
       }
+      return quotaReading(key, spec, d, note);
+    }
+    function quotaReading(key, spec, d, note) {
       const left = Math.min(100, Math.max(0, d.left));
       const reset = Date.parse(d.reset);
       const period = d.period || week;
@@ -977,14 +1070,14 @@
       let next = "リセット時刻未定";
       if (expires) next = fmt(planEnds) + " 契約終了";
       else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
-      else if (key === "fishAudio") next = "月間無料枠（リセット日時非公開）";
+      else if (spec.unknownReset) next = spec.unknownReset;
       else if (d.refill) {
         const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";
         next = `${full}満タン · 回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
-      if (key === "elevenLabs" || key === "fishAudio" || key === "googleAiCredits") {
-        const [remaining, limit] = key === "fishAudio" ? [d.balance, d.total] : [d.remaining, d.limit];
+      if (spec.credits) {
+        const [remaining, limit] = spec.credits.map((field) => d[field]);
         extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
       } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours))
@@ -1004,30 +1097,28 @@
         );
       }
       return {
-        ...base,
-        old,
         value: percent(left),
         next,
         tone: tone(left, usesLowBalanceThreshold(key, d) ? 20 : pace),
         extra: extra.join("　"),
       };
     }
-    function buildMeter(items, company, [key, name, period]) {
-      const d = ["modal", "duetDay", "duetWeek", "boundlessBucket"].includes(key)
-        ? promo(items[key])
-        : items[key];
+    function duetShare(items) {
       const plan = items.duet;
-      let share = "";
       if (
-        key === "claude" &&
         Number.isFinite(plan?.used) &&
         Date.parse(plan.reset) === Date.parse(items.claude?.reset) &&
         !items.claude?.error &&
         !plan.error &&
         Number.isFinite(Date.parse(plan.time))
       )
-        share = "Duet で週間上限の " + percent(plan.used) + " を使用";
-      return { ...meter(key, name, period, d, share), company };
+        return "Duet で週間上限の " + percent(plan.used) + " を使用";
+      return "";
+    }
+    function buildMeter(items, company, [key, name, period]) {
+      const spec = METER_META[key];
+      const d = spec.kind === "promo" ? promo(items[key]) : items[key];
+      return { ...meter(key, name, period, d, spec.note?.(items)), company };
     }
     function buildMeters(items) {
       const result = {};
@@ -1041,13 +1132,16 @@
       if (m.loading)
         return `<div class="chart"><svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${m.title}を読み込み中"><path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/></svg></div>` +
           (expanded ? '<div class="row" aria-hidden="true"><span>&nbsp;</span></div>' : "");
-      if (m.key === "gcp") return costChart(m, expanded);
-      if (isAws(m.key)) return awsChart(m, expanded);
-      if (m.key === "colab" || isCredit(m.key))
-        return balanceChart(m.title, m.d, expanded, m.key);
-      if (m.key === "boundlessRate" && Number.isFinite(m.d?.rate))
-        return rateChart(m.title, m.d, expanded, m.key);
-      if (m.key !== "dots") return chart(m.title, m.d, expanded, m.key);
+      switch (kindOf(m.key)) {
+        case "cost": return costChart(m, expanded);
+        case "aws": return awsChart(m, expanded);
+        case "balance": return balanceChart(m.title, m.d, expanded, m.key);
+        case "rate": return rateChart(m.title, m.d, expanded, m.key);
+        case "queue": return queuePlot(m);
+        default: return chart(m.title, m.d, expanded, m.key);
+      }
+    }
+    function queuePlot(m) {
       const slots = Array.from({ length: m.d.capacity }, (_, i) =>
         i < m.d.jobs ? '<i class="busy"></i>' : "<i></i>",
       );
@@ -1058,7 +1152,7 @@
         ? m.next
         : m.old
           ? "古いデータ"
-          : m.key === "dots" && !m.d.running
+          : kindOf(m.key) === "queue" && !m.d.running
             ? "停止中"
             : "";
       return `<button class="cell" style="--tone:${m.tone}" aria-pressed="${selected.includes(m.key)}" data-service="${m.key}">
@@ -1092,28 +1186,8 @@
     }
     function showDetails(m) {
       const dialog = el("detail");
-      const about = {
-        claude: "通常枠は Duet と共有",
-        notebookFiveHour: "Gemini Notebook（NotebookLM）の 5 時間枠（Gemini アプリとは別枠）",
-        notebookWeek: "Gemini Notebook（NotebookLM）の週間枠（Gemini アプリとは別枠）",
-        googleAiCredits: "Google AI Ultra 付帯の月間 AI クレジット（月 25,000 付与 + 毎日 50 Flow クレジット）。均等ペースを下回ると赤表示",
-        antigravity: "Gemini モデル（Gemini アプリとは別枠）",
-        boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${centsPerMin((m.d?.refill || 3) / 60, 0)} − 直近${m.d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
-        boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}・常時 ${centsPerMin((m.d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
-        colab: "Google AI Ultra 付帯の Colab コンピュートユニット残高（毎月 2,000 CU 付与・繰越あり・200 CU 未満で赤表示）",
-        gcp: "Vertex AI を含む請求先アカウント全体のクレジット適用前の利用額です。実費が発生すると赤で表示します。",
-        kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
-        vercelGateway: "AI Gateway の残高推移（直近30日間）。$2 未満で赤表示",
-        exa: "Exa の残高推移（直近30日間）。$2 未満で赤表示",
-        awsPersonal: "個人用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
-        awsCompany: "会社用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
-        modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
-        elevenLabs: "ElevenLabs の月間クレジット残量。均等ペースを下回ると赤表示",
-        fishAudio: m.d?.reset
-          ? "Fish Audio の月間クレジット残量。均等ペースを下回ると赤表示"
-          : "Fish Audio の月間無料クレジット残量。残り 20% 未満で赤表示",
-        nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
-      }[m.key] || "";
+      const description = METER_META[m.key]?.about;
+      const about = typeof description === "function" ? description(m.d) : description || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>
@@ -1223,7 +1297,7 @@
       );
     }
     function hasHistory(key, d) {
-      return key === "dots" || !d || historyFields(d).length > 0;
+      return kindOf(key) === "queue" || !d || historyFields(d).length > 0;
     }
     function sameReading(a, b) {
       return a && a.time === b.time && Boolean(a.error) === Boolean(b.error);
