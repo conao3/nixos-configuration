@@ -68,6 +68,7 @@
             ];
       };
       rec-screen = pkgs.callPackage ../pkgs/rec-screen.nix { };
+      sanchoris = inputs.sanchoris.packages.${system}.cli;
       sanlab = inputs.sanlab.packages.${system}.cli;
       sanmemory = inputs.sanmemory.packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
@@ -169,6 +170,7 @@
         rar
         rlwrap
         ruby
+        sanchoris
         sanlab
         sanmemory
         sqldef

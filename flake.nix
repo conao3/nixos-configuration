@@ -132,6 +132,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    sanchoris = {
+      url = "git+ssh://git@github.com/sancode-org/sanchoris.git";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     sanlab = {
       url = "git+ssh://git@github.com/sancode-org/sanlab.git";
       inputs.nixpkgs.follows = "nixpkgs";
