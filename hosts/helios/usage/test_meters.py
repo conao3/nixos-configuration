@@ -319,17 +319,67 @@ class ApiTests(unittest.TestCase):
         record(items, "gcp", dict(time=self.stamp, period=week, reset=None, cost=4.56))
         self.assertEqual(items["gcp"]["costHistory"], [[at - week, 2], [at, 4.56]])
 
+    def test_elevenlabs_credits(self):
+        key = self.root / "key"
+        key.write_text(" test\n")
+        reset = "2028-03-10T12:00:00+00:00"
+        self.api.return_value = dict(character_count=1234, character_limit=10000, tier="payg",
+                                     next_character_count_reset_unix=collect.ms(reset) // 1000)
+        sample = collect.fetch_elevenlabs(key)["elevenLabs"]
+        self.api.assert_called_once_with("https://api.elevenlabs.io/v1/user/subscription",
+                                         headers={"xi-api-key": "test"})
+        self.assertEqual(sample, dict(time=self.stamp, reset=reset, period=29 * 86400000,
+                                      left=87.66, remaining=8766, limit=10000, tier="payg"))
+        record({}, "elevenLabs", sample)
+        self.assertEqual(sample["history"], [[collect.ms(self.stamp), 87.66, collect.ms(reset)]])
+        self.api.return_value = dict(character_count=101, character_limit=100)
+        self.assertEqual(collect.fetch_elevenlabs(key)["elevenLabs"]["left"], 0)
+        for count, limit in [(-1, 100), (0, 0)]:
+            self.api.return_value = dict(character_count=count, character_limit=limit)
+            with self.assertRaises(ValueError):
+                collect.fetch_elevenlabs(key)
+
+    def test_fish_audio_credits(self):
+        key = self.root / "key"
+        key.write_text(" test\n")
+        pkg = dict(total=8000, balance=1500, extra_balance=123, type="free",
+                   current_period_end=None, finished_at="2026-12-03T18:42:27.552000+00:00")
+        self.api.return_value = pkg
+        sample = collect.fetch_fish_audio(key)["fishAudio"]
+        self.api.assert_called_once_with("https://api.fish.audio/wallet/self/package", "test")
+        self.assertEqual(sample, dict(time=self.stamp, reset=None, period=30 * 86400000,
+                                      left=18.75, balance=1500, total=8000, extraBalance=123, plan="free"))
+        record({}, "fishAudio", sample)
+        self.assertEqual(sample["history"], [[collect.ms(self.stamp), 18.75, None]])
+        future = "2027-01-01T12:00:00+00:00"
+        pkg.update(type="paid", current_period_end=future, balance=9000)
+        paid = collect.fetch_fish_audio(key)["fishAudio"]
+        self.assertEqual(paid["reset"], future)
+        self.assertEqual(paid["period"], 31 * 86400000)
+        self.assertEqual(paid["left"], 100)
+        pkg.update(current_period_end=self.stamp, finished_at=future)
+        self.assertIsNone(collect.fetch_fish_audio(key)["fishAudio"]["reset"])
+        pkg.pop("current_period_end")
+        self.assertEqual(collect.fetch_fish_audio(key)["fishAudio"]["reset"], future)
+        for balance, total in [(-1, 100), (0, 0)]:
+            self.api.return_value = dict(balance=balance, total=total)
+            with self.assertRaises(ValueError):
+                collect.fetch_fish_audio(key)
+
     def test_failed_fetch_preserves_previous_samples(self):
         widget = self.root / "widget"
         widget.write_text(" ".join(
             f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
-        keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu")
-        self.output.write_text(json.dumps({"items": {k: {"time": self.stamp} for k in keys}}))
+        keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
+        previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
+        self.output.write_text(json.dumps({"items": {k: previous for k in keys}}))
         self.api.side_effect = OSError()
         with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browser"), patch("collect.update_duet"),
+              patch("collect.fetch_elevenlabs", side_effect=OSError()),
+              patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
               patch("collect.fetch_kaggle", side_effect=OSError()),
               patch("collect.fetch_gcp") as gcp, patch("collect.time.time") as clock,
@@ -353,7 +403,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(gcp.call_count, 2)
         items = json.loads(self.output.read_text())["items"]
         for key in keys:
-            self.assertEqual(items[key], {"time": self.stamp, "error": True})
+            self.assertEqual(items[key], {**previous, "error": True})
 
 
 class ComputeTests(unittest.TestCase):

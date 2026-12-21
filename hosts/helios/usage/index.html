@@ -23,7 +23,7 @@
       --red: #ff7979;
     }
     body {
-      max-width: 1440px;
+      max-width: 1568px;
       margin: auto;
       padding: env(safe-area-inset-top) 14px calc(16px + env(safe-area-inset-bottom));
     }
@@ -114,6 +114,8 @@
       display: none;
     }
     nav {
+      flex-wrap: wrap;
+      row-gap: 0;
       border-bottom: 1px solid var(--edge);
       margin-bottom: 10px;
     }
@@ -434,6 +436,12 @@
         height: 185px;
       }
     }
+    /* Fit eight whole columns until all ten can fit. */
+    @media (min-width: 1260px) and (max-width: 1567px) {
+      #columns {
+        grid-auto-columns: calc((100% - 56px) / 8);
+      }
+    }
     @media (min-width: 1360px) {
       .cell strong {
         font-size: 24px;
@@ -484,7 +492,7 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU は約3分ごとに取得します。
+      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU・ElevenLabs・Fish Audio は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分・Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、Colab などその他の枠は約15分ごとに更新されます。
@@ -498,6 +506,8 @@
     <a href="https://colab.research.google.com/" target="_blank" rel="noopener">Colab ↗</a>
     <a href="https://www.kaggle.com/settings" target="_blank" rel="noopener">Kaggle ↗</a>
     <a href="https://modal.com/settings/conao3/usage" target="_blank" rel="noopener">Modal ↗</a>
+    <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">ElevenLabs ↗</a>
+    <a href="https://fish.audio/app/billing/" target="_blank" rel="noopener">Fish Audio ↗</a>
   </details>
   <script>
     const el = (id) => document.getElementById(id);
@@ -539,6 +549,8 @@
       },
       { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
+      { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
+      { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
     ];
     let selected = ["claude"];
     let multi = false;
@@ -661,22 +673,25 @@
       }
       return changes;
     }
+    function usesLowBalanceThreshold(key, d) {
+      return (d.refill || key === "fishAudio") && d.reset == null;
+    }
     function chart(name, d, expanded = false, key = "quota") {
       const period = d.period || week;
       const rows = readings(d);
       if (!rows.length) return "<p>期間内の記録なし</p>";
       const range = chartWindow(rows, period);
       const { start, end, samples, x } = range;
-      const bucket = d.refill && d.reset == null;
-      const segments = bucket ? [] : paceSegments(rows, start, end, period);
+      const fixed = usesLowBalanceThreshold(key, d);
+      const segments = fixed ? [] : paceSegments(rows, start, end, period);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
       const pace = (s, t) => paceAt(s, t, period);
-      const changes = bucket
+      const changes = fixed
         ? fixedColors(samples, (v) => v - 20)
         : historyColors(samples, segments, period);
       const [t, u] = samples[0];
       const segment = segments.findLast((s) => s.from <= t && t <= s.to);
-      const color = tone(u, bucket ? 20 : segment ? pace(segment, t) : 0);
+      const color = tone(u, fixed ? 20 : segment ? pace(segment, t) : 0);
       const guide = segments
         .map((s) => {
           const a = Math.max(s.from, start),
@@ -870,12 +885,16 @@
       let next = "リセット時刻未定";
       if (expires) next = fmt(planEnds) + " 契約終了";
       else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
+      else if (key === "fishAudio") next = "月間無料枠（リセット日時非公開）";
       else if (d.refill) {
         const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";
         next = `${full}満タン · 回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
-      if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
+      if (key === "elevenLabs" || key === "fishAudio") {
+        const [remaining, limit] = key === "elevenLabs" ? [d.remaining, d.limit] : [d.balance, d.total];
+        extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
+      } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours))
         extra.push(`残り ${Math.max(0, d.limitHours - d.usedHours).toFixed(1)}h / ${d.limitHours}h`);
       if (note) extra.push(note);
@@ -897,7 +916,7 @@
         old,
         value: percent(left),
         next,
-        tone: tone(left, d.refill ? 20 : pace),
+        tone: tone(left, usesLowBalanceThreshold(key, d) ? 20 : pace),
         extra: extra.join("　"),
       };
     }
@@ -987,6 +1006,10 @@
         gcp: "Vertex AI を含む請求先アカウント全体のクレジット適用前の利用額です。実費が発生すると赤で表示します。",
         kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
         modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
+        elevenLabs: "ElevenLabs の月間クレジット残量。均等ペースを下回ると赤表示",
+        fishAudio: m.d?.reset
+          ? "Fish Audio の月間クレジット残量。均等ペースを下回ると赤表示"
+          : "Fish Audio の月間無料クレジット残量。残り 20% 未満で赤表示",
         nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
       }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>

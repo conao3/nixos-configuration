@@ -157,6 +157,8 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexus"],
     Modal: ["modal"],
+    ElevenLabs: ["elevenLabs"],
+    "Fish Audio": ["fishAudio"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -522,15 +524,32 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert.equal(balanceHistory.length, 1);
 });
 
-test("Kaggle and Modal use their weekly and calendar month reset for pace", () => {
+test("Fish Audio without a reset uses the raw 20% threshold and no guide", () => {
+  const meter = (left) => page.buildMeters({
+    fishAudio: { ...sample, period: 30 * 24 * hour, reset: null, left, balance: Math.round(left * 80), total: 8000 },
+  }).fishAudio;
+  const low = meter(19.99);
+  assert.equal(low.value, "20%");
+  assert.equal(low.next, "月間無料枠（リセット日時非公開）");
+  assert.equal(low.tone, "var(--red)");
+  assert.equal(meter(20).tone, "var(--blue)");
+  assert.equal(guide(page.plot(low)), "");
+  assert.match(page.plot(low), /stroke="var\(--red\)"/);
+  assert.match(page.plot(meter(20)), /stroke="var\(--blue\)"/);
+});
+
+test("weekly and monthly quotas use their reset for pace", () => {
   for (const [key, days, fields, extra] of [
     ["kaggleGpu", 7, { left: 75, limitHours: 60, usedHours: 15 }, "残り 45.0h / 60h"],
+    ["elevenLabs", 31, { left: 75, remaining: 7500, limit: 10000 }, "残り 7,500 / 10,000 クレジット"],
+    ["fishAudio", 30, { left: 75, balance: 6000, total: 8000 }, "残り 6,000 / 8,000 クレジット"],
     ["modal", 31, { used: 7.5, limit: 30 }, "残り $22.50 / $30"],
   ]) {
     const period = days * 24 * hour;
     const meter = (fraction) => page.buildMeters({
       [key]: { time: iso(end), period, reset: iso(end + period * fraction), ...fields },
     })[key];
+    assert.equal(meter(0.75).next, page.fmt(end + period * 0.75) + " リセット");
     assert.equal(meter(0.75).extra, extra);
     assert.equal(meter(0.75).value, "75%");
     assert.equal(meter(0.75).tone, "var(--blue)");
