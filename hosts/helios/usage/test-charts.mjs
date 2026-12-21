@@ -642,12 +642,13 @@ test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
 test("AWS shows remaining monthly budget like a $10 subscription and goes negative when overspent", () => {
   const start = Date.parse("2026-12-01T00:00Z");
   const reset = Date.parse("2027-01-01T00:00Z");
-  const data = { time: iso(end), reset: iso(reset), period: reset - start, budget: 10 };
+  const period = reset - start;
+  const data = { time: iso(end), reset: iso(reset), period, budget: 10 };
   const meter = (key, spent, spentHistory) =>
     page.buildMeters({ [key]: { ...data, spent, spentHistory } })[key];
-  const personal = meter("awsPersonal", 9.51, [[start - 1, 100], [start + 24 * hour, 0]]);
+  const personal = meter("awsPersonal", 9.51, [[start + 24 * hour, 0, reset]]);
   const company = meter("awsCompany", 0.06);
-  const overspent = meter("awsCompany", 12.34, [[start, 0]]);
+  const overspent = meter("awsCompany", 12.34, [[start, 0, reset]]);
   assert.equal(personal.value, "$0.49");
   assert.equal(personal.tone, "var(--red)");
   assert.equal(company.value, "$9.94");
@@ -656,13 +657,13 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.equal(overspent.tone, "var(--red)");
   assert.match(company.next, /補充$/);
   assert.match(company.extra, /当月課金 \$0\.06 \/ \$10 · 均等目安 \$4\.19/);
-  assert.equal(guide(page.plot(company)), "M3.00 4.00L317.00 60.00");
+  // Right edge is latest measurement (same as every other subscription chart).
+  assert.match(guide(page.plot(company)), / 4\.00L317\.00 36\.52$/);
   assert.doesNotMatch(page.plot(company), /<circle /);
   const plot = page.plot(personal, true);
-  assert(plot.includes(page.fmt(start)) && plot.includes(page.fmt(reset)));
+  assert(plot.includes(page.fmt(end - period)) && plot.includes(page.fmt(end)));
   assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
-  assert.equal(guide(plot), "M3.00 4.00L317.00 60.00");
   const over = page.plot(overspent);
-  assert.equal(guide(over), "M3.00 4.00L317.00 48.54 M3 48.54H317");
-  assert.match(over, /<polyline points="3\.00 4\.00 [\d.]+ 58\.96"/);
+  assert.match(over, /<polyline points="[\d.]+ 4\.00 317\.00 58\.96"/);
+  assert.match(guide(over), / M3 48\.54H317$/);
 });

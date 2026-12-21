@@ -761,22 +761,40 @@
     }
     function awsChart(m, expanded) {
       const d = m.d;
-      const { start, end, pace } = awsCycle(d);
-      const rows = latestReadings(d.spentHistory || [], d.time, d.spent).map(([t, spent]) => [
+      const period = d.period || 30 * 86400000;
+      const fallbackReset = Date.parse(d.reset);
+      const rows = latestReadings(d.spentHistory || [], d.time, d.spent).map(([t, spent, r]) => [
         t,
         d.budget - spent,
+        r ?? (Number.isFinite(fallbackReset) ? fallbackReset : null),
       ]);
-      const range = chartWindow(rows, d.period, end);
-      const { samples, x } = range;
+      if (!rows.length) return "<p>期間内の記録なし</p>";
+      const range = chartWindow(rows, period);
+      const { start, end, samples, x } = range;
+      const segments = paceSegments(rows, start, end, period);
       const top = d.budget;
       const floor = Math.min(0, ...samples.map(([, v]) => v * 1.1));
       const y = (v) => (4 + (56 * (top - v)) / (top - floor)).toFixed(2);
-      const zero = floor < 0 ? ` M3 ${y(0)}H317` : "";
+      const pace = (s, t) => (d.budget * paceAt(s, t, period)) / 100;
+      const changes = segmentColors(samples, segments, (v, s, t) => v - pace(s, t));
+      const [t, u] = samples[0];
+      const seg = segments.findLast((s) => s.from <= t && t <= s.to);
+      const color = tone(u, seg ? pace(seg, t) : 0);
+      const guide =
+        segments
+          .map((s) => {
+            const a = Math.max(s.from, start),
+              b = Math.min(s.to, end);
+            return s.reset == null || a >= b
+              ? ""
+              : `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
+          })
+          .join("") + (floor < 0 ? ` M3 ${y(0)}H317` : "");
       return historyPlot(m.title + "の残額推移", m.key, expanded, range, {
         y,
-        guide: `M${x(start)} ${y(top)}L${x(end)} ${y(0)}${zero}`,
-        changes: fixedColors(samples, (v, _, t) => v - pace(t)),
-        color: m.tone,
+        guide,
+        changes,
+        color,
       });
     }
     function costChart(m, expanded) {
