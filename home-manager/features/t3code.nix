@@ -115,7 +115,6 @@ let
         duet = "Claude Duet";
         dots = "Dots";
         muse = "Muse";
-        devinbot = "Devin Bot";
       }
   );
 
