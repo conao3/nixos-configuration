@@ -179,7 +179,12 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   const meters = page.buildMeters({ dots });
   const groups = {};
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
+  assert.deepEqual(Object.keys(groups), [
+    "Host", "Anthropic", "Google", "OpenAI", "Cognition", "Meta", "Boundless",
+    "Fireworks", "Vercel", "Exa", "AWS", "Modal", "ElevenLabs", "Fish Audio",
+  ]);
   assert.deepEqual(groups, {
+    Host: ["eosMem", "eosCpu", "heliosMem", "heliosCpu"],
     Anthropic: ["duetDay", "duetWeek", "claude"],
     Google: [
       "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek", "googleAiCredits",
@@ -196,7 +201,6 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
-    Host: ["eosMem", "eosCpu", "heliosMem", "heliosCpu"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
