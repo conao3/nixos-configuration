@@ -563,6 +563,57 @@ def update_browser(state, attempt, keys, fetch):
                 items[key]["error"] = True
 
 
+HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory")
+
+
+def compact_history(rows, start):
+    # paceSegments needs the last reset at or before the chart's left edge.
+    first = next((i for i, row in enumerate(rows) if row[0] >= start), len(rows))
+    inside = rows[first:]
+    anchor = rows[first - 1:first] if first and (not inside or inside[0][0] > start) else []
+    if len(inside) <= 2:
+        return anchor + inside
+
+    def reset(row):
+        return row[2] if len(row) > 2 else None
+
+    result = anchor + inside[:1]
+    for prev, cur, nxt in zip(inside, inside[1:], inside[2:]):
+        if (prev[1] == cur[1] == nxt[1] and reset(prev) == reset(cur) == reset(nxt)
+                and (reset(cur) is None or nxt[0] <= reset(cur))):
+            continue
+        result.append(cur)
+    return result + inside[-1:]
+
+
+def write_split(output, state):
+    def write(path, data):
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")))
+        temp.replace(path)
+
+    meters_dir = output.parent / "meters"
+    meters_dir.mkdir(exist_ok=True)
+    summary = {}
+    for key, item in state["items"].items():
+        summary[key] = {k: v for k, v in item.items() if k not in HISTORY_KEYS}
+        if len(summary[key]) == len(item):
+            continue
+        published = item.copy()
+        period = item.get("period")
+        if isinstance(period, (int, float)) and math.isfinite(period) and period > 0:
+            try:
+                start = ms(item.get("time")) - period
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass  # Publish legacy readings unchanged if their window is unknown.
+            else:
+                for field in HISTORY_KEYS:
+                    if field in item:
+                        published[field] = compact_history(item[field], start)
+        write(meters_dir / f"{key}.json", published)
+    write(output.parent / "summary.json", {"at": state["at"], "items": summary})
+
+
 def update(widget, output, script):
     sources = {
         name: gist
@@ -663,6 +714,7 @@ def update(widget, output, script):
     temp = output.with_suffix(".tmp")
     temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")))
     temp.replace(output)
+    write_split(output, state)
 
 
 if __name__ == "__main__":

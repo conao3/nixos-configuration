@@ -1,4 +1,7 @@
 import datetime as dt
+import gzip
+import http.client
+import threading
 import json
 import tempfile
 import unittest
@@ -7,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import collect
+import serve
 from collect import record, update_browser
 from meters import (
     ai_credits,
@@ -512,6 +516,8 @@ class ApiTests(unittest.TestCase):
                                             cost=12, credit=12, net=0, currency="JPY", reset=None)}
             collect.update(widget, self.output, None)
             first = json.loads(self.output.read_text())
+            self.assertEqual(json.loads((self.root / "meters/gcp.json").read_text()), first["items"]["gcp"])
+            self.assertNotIn("costHistory", json.loads((self.root / "summary.json").read_text())["items"]["gcp"])
             self.assertEqual(first["gcpAttempt"], 10000)
             clock.return_value += 55 * 60 - 1
             collect.update(widget, self.output, None)
@@ -679,3 +685,138 @@ class BillingTests(unittest.TestCase):
                 self.assertEqual(data["spentHistory"], [[collect.ms(data["time"]), expected, collect.ms(reset)]])
             response.read.return_value = '{"Budgets":[{}]}'
             self.assertEqual(collect.fetch_aws_budget(path, key)[key]["spent"], 0)
+
+
+class SplitTests(unittest.TestCase):
+    def test_anchor_and_flat_runs(self):
+        rows = [[t, 5, 10] for t in range(0, 11, 2)]
+        self.assertEqual(collect.compact_history(rows, 3), [rows[1], rows[2], rows[-1]])
+        self.assertEqual(collect.compact_history(rows, 4), [rows[2], rows[-1]])
+        self.assertEqual(collect.compact_history(rows, 11), rows[-1:])
+        self.assertEqual(collect.compact_history([], 1), [])
+        costs = [[1, 2], [2, 2], [3, 2], [4, 3], [5, 3]]
+        self.assertEqual(collect.compact_history(costs, 1), [costs[0], *costs[2:]])
+
+    def test_reset_changes_and_expiry(self):
+        rows = [[1, 5, None], [2, 5, None], [3, 5, 4], [4, 5, 4], [5, 5, 4]]
+        self.assertEqual(collect.compact_history(rows, 1), rows)
+
+    def test_split_keeps_state_and_publishes_only_histories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "data.json"
+            stamp = "2026-12-20T00:00:00+00:00"
+            end = collect.ms(stamp)
+            rows = [[end - i, 1, None] for i in range(5, -1, -1)]
+            items = {field: {"time": stamp, "period": 2, field: rows} for field in collect.HISTORY_KEYS}
+            items.update(dots={"jobs": 1}, duet={"used": 5}, legacy={"history": rows})
+            state = {"at": stamp, "items": items, "gcpAttempt": 1}
+            output.write_text(json.dumps(state))
+            collect.write_split(output, state)
+            self.assertEqual(json.loads(output.read_text()), state)
+            summary = json.loads((root / "summary.json").read_text())
+            self.assertEqual(set(summary), {"at", "items"})
+            self.assertEqual(summary["items"]["dots"], items["dots"])
+            self.assertEqual(summary["items"]["duet"], items["duet"])
+            meters = root / "meters"
+            self.assertFalse((meters / "dots.json").exists())
+            self.assertEqual(json.loads((meters / "legacy.json").read_text()), items["legacy"])
+            for field in collect.HISTORY_KEYS:
+                self.assertEqual(summary["items"][field], {"time": stamp, "period": 2})
+                published = json.loads((meters / f"{field}.json").read_text())
+                self.assertEqual(published[field], [rows[3], rows[5]])
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.index = self.root / "index.html"
+        self.body = "集計".encode() * 100
+        self.index.write_bytes(self.body)
+        self.server = serve.DashboardServer(("127.0.0.1", 0), self.root)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.client = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+        self.addCleanup(self.client.close)
+
+    def request(self, path="/", method="GET", **headers):
+        self.client.request(method, path, headers=headers)
+        response = self.client.getresponse()
+        body = response.read()
+        if method != "HEAD":
+            self.assertEqual(int(response.headers["Content-Length"]), len(body))
+        if response.status in (200, 304):
+            self.assertEqual(response.headers["Cache-Control"], "no-cache")
+            self.assertEqual(response.headers["Vary"], "Accept-Encoding")
+            self.assertTrue(response.headers["ETag"])
+        return response, body
+
+    def test_keep_alive_and_compression(self):
+        response, body = self.request("/?version=1")
+        self.assertEqual(response.version, 11)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(body, self.body)
+        sock = self.client.sock
+        self.assertIsNotNone(sock)
+        for encoding in ("gzip;q=0", "br, GZip; q=0.0", "xgzip", "identity"):
+            response, body = self.request(**{"Accept-Encoding": encoding})
+            self.assertIsNone(response.headers["Content-Encoding"])
+            self.assertEqual(body, self.body)
+        with patch("serve.gzip.compress", wraps=gzip.compress) as compress:
+            for encoding in ("gzip", "br, GZIP;q=0.7"):
+                response, body = self.request(**{"Accept-Encoding": encoding})
+                self.assertEqual(response.headers["Content-Encoding"], "gzip")
+                self.assertEqual(gzip.decompress(body), self.body)
+                self.assertIs(self.client.sock, sock)
+            compress.assert_called_once()
+        head, empty = self.request(method="HEAD", **{"Accept-Encoding": "gzip"})
+        self.assertEqual(head.status, 200)
+        self.assertEqual(head.headers["Content-Length"], str(len(body)))
+        self.assertEqual(empty, b"")
+        self.assertEqual(self.request(method="POST")[0].status, 405)
+
+    def test_revalidate(self):
+        response, _ = self.request()
+        tag = response.headers["ETag"]
+        st = self.index.stat()
+        self.assertEqual(tag, f'"{st.st_mtime_ns:x}-{st.st_size:x}"')
+        for token in (tag, "W/" + tag, '"other", W/' + tag, "*"):
+            response, body = self.request(**{"If-None-Match": token})
+            self.assertEqual(response.status, 304)
+            self.assertEqual(response.headers["ETag"], tag)
+            self.assertEqual(body, b"")
+        self.index.write_bytes(b"updated")
+        response, body = self.request(**{"If-None-Match": tag, "Accept-Encoding": "gzip"})
+        self.assertEqual(response.status, 200)
+        self.assertNotEqual(response.headers["ETag"], tag)
+        self.assertIsNone(response.headers["Content-Encoding"])
+        self.assertEqual(body, b"updated")
+
+    def test_only_regular_files(self):
+        (self.root / ".hidden").write_bytes(b"hidden")
+        (self.root / "meters").mkdir()
+        (self.root / "meters/test.json").write_bytes(b"{}")
+        (self.root / "link").symlink_to(self.index)
+        (self.root / "alias").symlink_to(self.root / "meters")
+        for path in ("/../", "/%2e%2e/index.html", "/.hidden", "/meters", "/meters/",
+                     "/meters%2f..%2findex.html", "/link", "/alias/test.json", "/%00"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0].status, 404)
+        response, body = self.request("/meters/test.json?x")
+        self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
+        self.assertEqual(body, b"{}")
+
+    def test_cache_evicts_old_files(self):
+        for i in range(65):
+            (self.root / f"{i}.json").write_bytes(self.body)
+            response, body = self.request(f"/{i}.json", **{"Accept-Encoding": "gzip"})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(gzip.decompress(body), self.body)
+        self.assertEqual(len(self.server.cache), 64)
+        self.assertNotIn("0.json", [key[0] for key in self.server.cache])

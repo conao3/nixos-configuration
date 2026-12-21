@@ -701,3 +701,177 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.match(over, /<polyline points="[\d.]+ 4\.00 317\.00 58\.96"/);
   assert.match(guide(over), / M3 48\.54H317$/);
 });
+
+test("horizontal scrolling is free of snap points", () => {
+  assert.doesNotMatch(html.match(/<style>([\s\S]*?)<\/style>/)[1], /scroll-snap-(type|align)/);
+});
+
+function mockDeck() {
+  const deck = elements.columns;
+  const button = { dataset: {} };
+  let focused = false;
+  Object.assign(deck, {
+    children: [],
+    getBoundingClientRect: () => ({}),
+    querySelector(selector) {
+      assert.equal(selector, '[data-service="claude"]');
+      return button;
+    },
+  });
+  button.focus = ({ preventScroll }) => (focused = preventScroll);
+  page.document.activeElement = button;
+  page.document.querySelectorAll = () => [];
+  elements.focus.classList = { toggle() {} };
+  return { deck, button, focused: () => focused };
+}
+
+test("progressive loading prioritizes selection and patches only the arriving cell", async () => {
+  page.selectService("claude");
+  const items = {
+    claude: sample,
+    duet: { ...sample, used: 7 },
+    dots: { time: sample.time, jobs: 0, capacity: 2 },
+    codex: sample,
+    geminiWeek: sample,
+  };
+  assert.deepEqual(Array.from(page.fetchOrder(items)), ["claude", "geminiWeek", "codex"]);
+  const { deck, button, focused } = mockDeck();
+  const history = times.map((t) => [t, 0, end + hour]);
+  const full = page.buildMeters({ ...items, claude: { ...sample, history } }).claude;
+  const compact = { ...sample, history: [history[0], history[2]] };
+  const summary = { claude: sample, duet: items.duet };
+  const pending = Promise.withResolvers();
+  page.fetch = async (url) => {
+    if (url === "summary.json") return { ok: true, json: () => ({ items: summary, at: sample.time }) };
+    assert.equal(url, "meters/claude.json");
+    return pending.promise;
+  };
+  const loading = page.refresh();
+  await new Promise(setImmediate);
+  const initial = deck.innerHTML;
+  assert.ok(initial.includes(`--tone:${full.tone}`));
+  assert.ok(initial.includes(`<strong>${full.value}</strong>`));
+  assert.match(initial, /を読み込み中"><path d="M3 4H317 M3 32H317 M3 60H317"/);
+  assert.doesNotMatch(initial, /<polyline|<circle/);
+  assert.match(elements.focus.innerHTML, /を読み込み中/);
+  pending.resolve({ ok: true, json: () => compact });
+  await loading;
+  assert.equal(deck.innerHTML, initial);
+  assert.equal(focused(), true);
+  assert.match(button.outerHTML, /<polyline/);
+  assert.match(elements.focus.innerHTML, /Duet で週間上限の 7%/);
+  const points = page.plot(full).match(/<polyline points="([^"]+)"/)[1].split(" ");
+  const endpoints = [...points.slice(0, 2), ...points.slice(-2)];
+  const withoutMiddle = page.cell(full).replaceAll(points.join(" "), endpoints.join(" "));
+  assert.equal(button.outerHTML, withoutMiddle);
+  assert.deepEqual(Array.from(page.fetchOrder(page.mergeSummary(items))), ["geminiWeek", "codex"]);
+  assert.equal(page.mergeSummary(items, true).claude.history, undefined);
+  for (const change of [{ error: true }, { time: iso(end + hour) }])
+    assert.equal(page.mergeSummary({ claude: { ...sample, ...change } }).claude.history, undefined);
+});
+
+test("legacy data supersedes in-flight histories and failed meters keep their reading", async () => {
+  page.selectService("claude");
+  const { deck, button } = mockDeck();
+  const pending = Promise.withResolvers();
+  const response = (claude) => ({ ok: true, json: () => ({ items: { claude }, at: sample.time }) });
+  page.fetch = async (url) => url === "summary.json" ? response(sample) : pending.promise;
+  const stale = page.refresh(true);
+  await new Promise(setImmediate);
+  assert.match(deck.innerHTML, /を読み込み中/);
+  page.fetch = async (url) => url === "data.json" ? response({ ...sample, left: 42 }) : { ok: false };
+  await page.refresh();
+  pending.resolve({ ok: true, json: () => ({ ...sample, history: [[end, 0]] }) });
+  await stale;
+  assert.equal(button.outerHTML, undefined);
+  assert.match(elements.focus.innerHTML, /42%/);
+  assert.doesNotMatch(deck.innerHTML, /を読み込み中/);
+  page.fetch = async (url) => url === "summary.json" ? response(sample) : { ok: false };
+  await page.refresh(true);
+  assert.match(button.outerHTML, /<polyline/);
+  assert.doesNotMatch(elements.focus.innerHTML, /を読み込み中/);
+});
+
+test("storage hydrates before any request and tolerates corrupt or unavailable data", () => {
+  const { deck } = mockDeck();
+  let stored;
+  const localStorage = {
+    setItem(key, value) {
+      assert.equal(key, "llm-usage-cache-v1");
+      stored = value;
+    },
+    getItem(key) {
+      assert.equal(key, "llm-usage-cache-v1");
+      return stored;
+    },
+  };
+  const context = { document: page.document, window: page.window, setInterval() {}, localStorage };
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const items = { claude: { ...sample, left: 37, history: [[end, 37]] } };
+  runInNewContext(script, context);
+  context.writeCache(sample.time, items);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.readCache())), { at: sample.time, items });
+  deck.nodeType = 1;
+  const repeat = { document: page.document, window: page.window, setInterval() {}, localStorage };
+  runInNewContext(script, repeat);
+  delete deck.nodeType;
+  assert.match(deck.innerHTML, /37%/);
+  assert.match(elements.collected.textContent, / 集計$/);
+  assert.equal(repeat.fetchOrder(repeat.mergeSummary({ claude: sample })).length, 0);
+  for (stored of ["{", "null", '{"at":"invalid","items":{}}']) assert.equal(repeat.readCache(), null);
+  Object.defineProperty(repeat, "localStorage", { get() { throw Error("denied"); } });
+  assert.equal(repeat.readCache(), null);
+  repeat.writeCache(sample.time, items);
+});
+
+test("a newer meter supplies both the current reading and its history", () => {
+  const { button } = mockDeck();
+  page.renderCharts({ claude: sample }, true);
+  const newer = { ...sample, time: iso(end + hour), left: 61 };
+  const history = [[end, 0], [end + hour, 61]];
+  page.updateCell("claude", { ...newer, history });
+  assert.match(button.outerHTML, /61%/);
+  assert.match(button.outerHTML, /<polyline/);
+  assert.deepEqual(page.mergeSummary({ claude: newer }).claude.history, history);
+});
+
+test("summary, fallback and meter requests always revalidate", async () => {
+  mockDeck();
+  const urls = [];
+  page.fetch = async (url, options) => {
+    assert.equal(options.cache, "no-cache");
+    urls.push(url);
+    return {
+      ok: urls.length !== 1,
+      json: () => url.startsWith("meters/")
+        ? { ...sample, history: [[end, 0]] }
+        : { items: { claude: sample }, at: sample.time },
+    };
+  };
+  await page.refresh(true);
+  await page.refresh(true);
+  assert.deepEqual(urls, ["summary.json", "data.json", "summary.json", "meters/claude.json"]);
+  assert.doesNotMatch(html, /no-store/);
+});
+
+test("mounted columns patch changed cells only and an unchanged poll skips focus", async () => {
+  const { deck, button } = mockDeck();
+  const items = { claude: { ...sample, history: [[end, 0]] } };
+  page.renderCharts(items);
+  const initial = deck.innerHTML;
+  deck.children = [{ getBoundingClientRect: () => ({}) }];
+  elements.companies.children = [{ classList: { toggle() {} } }];
+  let patches = 0;
+  Object.defineProperty(button, "outerHTML", { set() { patches++; } });
+  page.renderCharts(items);
+  assert.equal(patches, 0);
+  page.renderCharts({ claude: { ...items.claude, left: 12 } });
+  assert.equal(patches, 1);
+  assert.equal(deck.innerHTML, initial);
+  page.fetch = async () => ({ ok: true, json: () => ({ at: sample.time, items }) });
+  await page.refresh(true);
+  elements.focus.innerHTML = "unchanged";
+  await page.refresh();
+  assert.equal(elements.focus.innerHTML, "unchanged");
+  assert.equal(patches, 2);
+});
