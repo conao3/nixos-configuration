@@ -138,9 +138,15 @@
       grid-auto-columns: max(114px, calc((100% - 14px) / 3));
       gap: 7px;
     }
+    .col {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
     section {
       min-width: 0;
-      align-self: start;
+      width: 100%;
       background: var(--panel);
       border-top: 2px solid #53616a;
       border-radius: 3px 3px 9px 9px;
@@ -369,6 +375,9 @@
         grid-auto-columns: minmax(148px, 1fr);
         gap: 10px;
       }
+      .col {
+        gap: 10px;
+      }
       #focus svg {
         height: 220px;
       }
@@ -388,6 +397,9 @@
       }
       #columns {
         grid-auto-columns: minmax(146px, 1fr);
+        gap: 8px;
+      }
+      .col {
         gap: 8px;
       }
       .cell {
@@ -427,11 +439,6 @@
       }
       #focus.multi svg {
         height: 185px;
-      }
-    }
-    @media (min-width: 1260px) {
-      #columns {
-        grid-auto-columns: calc((100% - 56px) / 8);
       }
     }
     @media (min-width: 1360px) {
@@ -1231,26 +1238,35 @@
     }
     const deck = el("columns"),
       nav = el("companies");
+    const companyColumns = [
+      ["Host", "AWS"],
+      ["Anthropic", "OpenAI"],
+      ["Google"],
+      ["Boundless", "Fireworks", "Meta", "Cognition"],
+      ["Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
+    ];
+    const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
     function markVisible() {
       nav.hidden = deck.scrollWidth <= deck.clientWidth + 1;
       const bounds = deck.getBoundingClientRect();
-      for (const [i, column] of Array.from(deck.children).entries()) {
+      const visible = Array.from(deck.children).map((column) => {
         const rect = column.getBoundingClientRect();
         const center = (rect.left + rect.right) / 2;
-        nav.children[i].classList.toggle(
-          "visible",
-          center >= bounds.left && center <= bounds.right,
-        );
+        return center >= bounds.left && center <= bounds.right;
+      });
+      for (const button of Array.from(nav.children || [])) {
+        const col = Number(button.dataset?.col ?? 0);
+        button.classList.toggle("visible", Boolean(visible[col]));
       }
     }
-    nav.innerHTML = companies
-      .map((c, i) => `<button data-index="${i}">${c.name}</button>`)
+    nav.innerHTML = companyColumns
+      .flatMap((names, col) => names.map((name) => `<button data-col="${col}">${name}</button>`))
       .join("");
     nav.onclick = (e) => {
-      const index = e.target.dataset.index;
-      if (index == null || !deck.children[index]) return;
+      const col = e.target.dataset.col;
+      if (col == null || !deck.children[col]) return;
       deck.scrollTo({
-        left: deck.children[index].offsetLeft - deck.children[0].offsetLeft,
+        left: deck.children[col].offsetLeft - deck.children[0].offsetLeft,
         behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
       });
       markVisible();
@@ -1270,7 +1286,7 @@
     deck.onclick = (e) => {
       const button = e.target.closest(".cell");
       if (!button) return;
-      const column = button.parentElement;
+      const column = button.closest(".col") || button.parentElement;
       const bounds = deck.getBoundingClientRect(),
         rect = column.getBoundingClientRect();
       if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)
@@ -1375,10 +1391,15 @@
         if (deck.scrollLeft !== x) deck.scrollLeft = x;
       } else {
         for (const [key, m] of Object.entries(meters)) cellHtml.set(key, cell(m));
-        deck.innerHTML = companies
+        deck.innerHTML = companyColumns
           .map(
-            (c) =>
-              `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cellHtml.get(key)).join("")}</section>`,
+            (names) =>
+              `<div class="col">${names
+                .map((name) => {
+                  const c = companyByName[name];
+                  return `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cellHtml.get(key)).join("")}</section>`;
+                })
+                .join("")}</div>`,
           )
           .join("");
       }
