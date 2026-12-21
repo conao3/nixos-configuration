@@ -484,7 +484,7 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      AWS は毎月 UTC 1 日に $10 補充される月間予算の残額です。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS と GCP は月間予算の残額です。毎月 UTC 1 日に AWS は $10、GCP は $5 補充されます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU・ElevenLabs・Fish Audio・Vercel・AWS は約3分ごとに取得します。
@@ -492,7 +492,6 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、Notebook・AI クレジット・Colab・Exa などその他の枠は約15分ごとに更新されます。
     </p>
-    <p>GCP は約1時間ごとに直近7日間の利用額を集計します。クレジット適用後の実費があれば赤、なければ青で表示します。</p>
     <a href="https://console.cloud.google.com/billing/01C3E2-9B6FFC-D8750B/credits/all?authuser=1&amp;organizationId=415851115857" target="_blank" rel="noopener">GCP クレジット ↗</a>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
     <a href="https://notebook.google.com/" target="_blank" rel="noopener">Gemini Notebook ↗</a>
@@ -531,7 +530,7 @@
           ["antigravity", "Antigravity", "週間"],
           ["colab", "Colab", "CCU"],
           ["kaggleGpu", "Kaggle GPU", "週間"],
-          ["gcp", "GCP", "週間"],
+          ["gcp", "GCP", "月間"],
         ],
       },
       {
@@ -598,8 +597,8 @@
         about: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
       },
       gcp: {
-        kind: "cost",
-        about: "Vertex AI を含む請求先アカウント全体のクレジット適用前の利用額です。実費が発生すると赤で表示します。",
+        kind: "aws",
+        about: "GCP / Vertex AI の月間予算（毎月 UTC 1 日に $5 補充・超過時はマイナス表示・約 1 時間更新）。均等ペースを下回ると赤表示",
       },
       codex: { kind: "quota" },
       dots: { kind: "queue" },
@@ -899,18 +898,6 @@
         color,
       });
     }
-    function costChart(m, expanded) {
-      const d = m.d;
-      const rows = latestReadings(d.costHistory || [], d.time, d.cost);
-      const range = chartWindow(rows, week);
-      const ceil = Math.max(100, ...range.samples.map(([, v]) => v * 1.15));
-      return historyPlot(m.title + "の利用額推移", m.key, expanded, range, {
-        y: (v) => (60 - (56 * v) / ceil).toFixed(2),
-        guide: "",
-        changes: [],
-        color: m.tone,
-      });
-    }
     function chartWindow(rows, period, end = rows.at(-1)[0]) {
       const start = end - period;
       const samples = rows.filter(([t]) => t >= start && t <= end);
@@ -953,9 +940,6 @@
       if (abs < 0.005) return "$0.00";
       return (value < 0 ? "-$" : "$") + abs.toFixed(2);
     }
-    function fmtCost(value, currency) {
-      return currency === "USD" ? dollars(value) : "¥" + Math.round(value).toLocaleString("en-US");
-    }
     function centsPerMin(value, digits = 1) {
       return (Math.max(0, value) * 100).toFixed(digits) + "¢/分";
     }
@@ -986,7 +970,6 @@
         case "queue": return Number.isFinite(d.jobs);
         case "rate": return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
         case "balance": return Number.isFinite(d.balance) && (METER_META[key].unit === "USD" || d.balance >= 0);
-        case "cost": return [d.cost, d.credit, d.net].every(Number.isFinite);
         case "aws": {
           const { start, end } = awsCycle(d);
           const at = Date.parse(d.time);
@@ -1010,19 +993,13 @@
         return {
           value: signedDollars(left),
           tone: tone(left, paceNow),
-          next: `${fmt(d.reset)} 補充`,
-          extra: `当月課金 ${dollars(d.spent)} / $${d.budget} · 均等目安 ${dollars(paceNow)}`,
+          next: d.pending ? `初回集計待ち · ${fmt(d.reset)} 補充` : `${fmt(d.reset)} 補充`,
+          extra: `当月課金 ${dollars(d.spent)} / $${d.budget} · 均等目安 ${dollars(paceNow)}` +
+            (Number.isFinite(d.credit) && d.credit > 0
+              ? ` · クレジット適用 ${dollars(d.credit)} / 実費 ${dollars(d.net)}`
+              : ""),
         };
       }
-      if (spec.kind === "cost")
-        return {
-          value: fmtCost(d.cost, d.currency),
-          tone: d.net > 0 ? "var(--red)" : "var(--blue)",
-          next: d.pending ? "エクスポート初回集計待ち · 1時間更新" : "直近7日間の利用額 · 1時間更新",
-          extra: d.pending
-            ? "BigQuery 標準エクスポート有効化済み"
-            : `クレジット適用 ${fmtCost(d.credit, d.currency)} · 実費 ${fmtCost(d.net, d.currency)}`,
-        };
       if (spec.kind === "balance") {
         if (spec.unit === "USD") return {
           value: dollars(d.balance),
@@ -1133,7 +1110,6 @@
         return `<div class="chart"><svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${m.title}を読み込み中"><path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/></svg></div>` +
           (expanded ? '<div class="row" aria-hidden="true"><span>&nbsp;</span></div>' : "");
       switch (kindOf(m.key)) {
-        case "cost": return costChart(m, expanded);
         case "aws": return awsChart(m, expanded);
         case "balance": return balanceChart(m.title, m.d, expanded, m.key);
         case "rate": return rateChart(m.title, m.d, expanded, m.key);

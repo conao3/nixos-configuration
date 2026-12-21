@@ -469,8 +469,8 @@ class ApiTests(unittest.TestCase):
     def test_gcp_pending_only_for_missing_table(self, token):
         self.api.side_effect = HTTPError("url", 404, "missing", {}, None)
         self.assertEqual(collect.fetch_gcp()["gcp"], dict(
-            time=self.stamp, reset=None, period=7 * 86400000, cost=0.0, credit=0.0,
-            net=0.0, currency="JPY", pending=True))
+            time=self.stamp, reset="2027-01-01T00:00:00+00:00", period=31 * 86400000,
+            spent=0.0, budget=5.0, credit=0.0, net=0.0, pending=True))
         self.api.assert_called_once()
         self.assertTrue(self.api.call_args.args[0].endswith("/tables/" + collect.GCP_TABLE))
         self.api.side_effect = HTTPError("url", 403, "denied", {}, None)
@@ -479,16 +479,22 @@ class ApiTests(unittest.TestCase):
 
     @patch("collect.gcp_access_token", return_value="token")
     def test_gcp_query(self, token):
-        row = {"f": [{"v": "123.456"}, {"v": "-23.45"}, {"v": "USD"}]}
+        row = {"f": [{"v": "123.456"}, {"v": "-23.45"}]}
         self.api.side_effect = [{}, {"jobComplete": True, "rows": [row]}]
         self.assertEqual(collect.fetch_gcp()["gcp"], dict(
-            time=self.stamp, reset=None, period=7 * 86400000, cost=123.46,
-            credit=23.45, net=100.01, currency="USD"))
+            time=self.stamp, reset="2027-01-01T00:00:00+00:00", period=31 * 86400000,
+            spent=123.46, budget=5.0, credit=23.45, net=100.01))
         body = self.api.call_args.kwargs["body"]
         self.assertEqual(body["location"], "asia-northeast1")
         self.assertFalse(body["useLegacySql"])
         self.assertTrue(body["useQueryCache"])
-        self.assertIn("INTERVAL 7 DAY", body["query"])
+        self.assertIn("invoice.month = FORMAT_TIMESTAMP('%Y%m', CURRENT_TIMESTAMP(), 'UTC')", body["query"])
+        self.assertEqual(body["query"].count("IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))"), 2)
+        for gross, credits in (("NaN", "0"), ("1", "-inf")):
+            invalid = {"f": [{"v": gross}, {"v": credits}]}
+            self.api.side_effect = [{}, {"jobComplete": True, "rows": [invalid]}]
+            with self.assertRaises(ValueError):
+                collect.fetch_gcp()
         for response in ({"jobComplete": False, "rows": [row]}, {"jobComplete": True}):
             self.api.side_effect = [{}, response]
             with self.assertRaises(ValueError):
@@ -496,10 +502,11 @@ class ApiTests(unittest.TestCase):
 
     def test_gcp_history(self):
         at = collect.ms(self.stamp)
-        week = 7 * 86400000
-        items = {"gcp": {"costHistory": [[at - week - 1, 9], [at - week, 2], [at, 3]]}}
-        record(items, "gcp", dict(time=self.stamp, period=week, reset=None, cost=4.56))
-        self.assertEqual(items["gcp"]["costHistory"], [[at - week, 2], [at, 4.56]])
+        reset, period = collect.calendar_month(self.stamp)
+        items = {"gcp": {"costHistory": [[at - 1, 9]]}}
+        record(items, "gcp", dict(time=self.stamp, period=period, reset=reset, spent=4.56, budget=5.0))
+        self.assertEqual(items["gcp"]["spentHistory"], [[at, 4.56, collect.ms(reset)]])
+        self.assertNotIn("costHistory", items["gcp"])
 
     def test_elevenlabs_credits(self):
         key = self.root / "key"
@@ -576,8 +583,9 @@ class ApiTests(unittest.TestCase):
               patch("collect.fetch_gcp") as gcp, patch("collect.time.time") as clock,
               patch("collect.sys.stderr")):
             clock.return_value = 10000
-            gcp.return_value = {"gcp": dict(time=self.stamp, period=7 * 86400000,
-                                            cost=12, credit=12, net=0, currency="JPY", reset=None)}
+            reset, period = collect.calendar_month(self.stamp)
+            gcp.return_value = {"gcp": dict(time=self.stamp, period=period, reset=reset,
+                                            spent=12, budget=5.0, credit=12, net=0)}
             collect.update(widget, self.output, None)
             first = json.loads(self.output.read_text())
             summary = json.loads((self.root / "summary.json").read_text())
@@ -588,7 +596,7 @@ class ApiTests(unittest.TestCase):
             self.assertFalse((directory / "orphan.json").exists())
             self.assertTrue((directory / "inflight.tmp").exists())
             self.assertEqual(json.loads((self.root / "meters/gcp.json").read_text()), first["items"]["gcp"])
-            self.assertNotIn("costHistory", json.loads((self.root / "summary.json").read_text())["items"]["gcp"])
+            self.assertNotIn("spentHistory", json.loads((self.root / "summary.json").read_text())["items"]["gcp"])
             self.assertEqual(first["gcpAttempt"], 10000)
             clock.return_value += 55 * 60 - 1
             collect.update(widget, self.output, None)

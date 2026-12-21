@@ -617,38 +617,32 @@ test("multi-select supports Ctrl/Cmd additive clicks, mobile toggle mode, and pe
   assert.doesNotMatch(page.focusItem(built.claude, false), /data-remove=/);
 });
 
-test("GCP shows gross cost and colors it by out-of-pocket cost", () => {
-  const gcp = (fields) => page.buildMeters({
-    gcp: { time: iso(end), cost: 0, credit: 0, net: 0, currency: "JPY", ...fields },
-  }).gcp;
-  const pending = gcp({ pending: true });
-  assert.equal(pending.value, "¥0");
-  assert.equal(pending.next, "エクスポート初回集計待ち · 1時間更新");
-  assert.equal(pending.extra, "BigQuery 標準エクスポート有効化済み");
-  const covered = gcp({ cost: 1234.56, credit: 1234.56 });
-  assert.equal(covered.value, "¥1,235");
-  assert.equal(covered.tone, "var(--blue)");
-  assert.equal(covered.extra, "クレジット適用 ¥1,235 · 実費 ¥0");
-  const paid = gcp({ cost: 10, credit: 4.5, net: 5.5, currency: "USD" });
-  assert.equal(paid.value, "$10.00");
-  assert.equal(paid.tone, "var(--red)");
-  assert.equal(paid.next, "直近7日間の利用額 · 1時間更新");
-  assert.equal(paid.extra, "クレジット適用 $4.50 · 実費 $5.50");
-});
-
-test("GCP plots one week of cost without a pace guide", () => {
-  const start = end - 168 * hour;
-  for (const cost of [0, 200]) {
-    const m = page.buildMeters({ gcp: {
-      time: iso(end), cost, credit: 0, net: cost, currency: "JPY",
-      costHistory: [[start - 1, 9999], [start, 0], [end, cost]],
-    } }).gcp;
-    for (const expanded of [false, true]) {
-      const plot = page.plot(m, expanded);
-      assert.equal(guide(plot), "");
-      assert(plot.includes(`<polyline points="3.00 60.00 317.00 ${cost ? "11.30" : "60.00"}"`));
-      assert(plot.includes(`stroke="${m.tone}"`));
-    }
+test("GCP refills $5 monthly and uses gross spending for pace even with credits", () => {
+  const start = Date.parse("2026-12-01T00:00Z");
+  const reset = Date.parse("2027-01-01T00:00Z");
+  const gcp = (fields = {}) => page.buildMeters({ gcp: {
+    time: iso(end), reset: iso(reset), period: reset - start, budget: 5,
+    spent: 0, credit: 0, net: 0, spentHistory: [[start, 0, reset]], ...fields,
+  } }).gcp;
+  const full = gcp();
+  assert.equal(full.periodName, "月間");
+  assert.equal(full.value, "$5.00");
+  assert.equal(full.tone, "var(--blue)");
+  assert.equal(full.next, `${page.fmt(iso(reset))} 補充`);
+  assert.equal(gcp({ pending: true }).next, `初回集計待ち · ${full.next}`);
+  assert.equal(gcp({ spent: 2.9 }).tone, "var(--blue)");
+  const covered = gcp({ spent: 3, credit: 3 });
+  assert.equal(covered.tone, "var(--red)");
+  assert.equal(covered.extra, "当月課金 $3.00 / $5 · 均等目安 $2.10 · クレジット適用 $3.00 / 実費 $0.00");
+  const over = gcp({ spent: 6.2, net: 6.2 });
+  assert.equal(over.value, "-$1.20");
+  assert.equal(over.tone, "var(--red)");
+  for (const expanded of [false, true]) {
+    assert.match(page.plot(full, expanded), /<polyline points="[\d.]+ 4\.00 317\.00 4\.00"/);
+    const plot = page.plot(over, expanded);
+    assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
+    assert.match(guide(plot), / M3 48\.30H317$/);
+    assert.doesNotMatch(plot, /<circle/);
   }
 });
 
@@ -878,14 +872,14 @@ test("mounted columns patch changed cells only and an unchanged poll skips focus
 
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
-  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "cost", "queue"]);
+  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(rows.length, 26);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
-    rate: 1, refill: 3, budget: 10, spent: 2, cost: 2, credit: 2, net: 0,
-    currency: "JPY", jobs: 1, capacity: 2, running: true,
+    rate: 1, refill: 3, budget: 10, spent: 2, credit: 2, net: 0,
+    jobs: 1, capacity: 2, running: true,
   }]));
   const built = page.buildMeters(items);
   let opened = 0;
