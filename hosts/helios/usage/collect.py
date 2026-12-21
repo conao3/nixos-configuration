@@ -74,10 +74,7 @@ def record(items, key, sample):
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
-    if "cost" in sample:
-        field, value = "costHistory", "cost"
-        cutoff = at - sample["period"]
-    elif "balance" in sample and "left" not in sample:
+    if "balance" in sample and "left" not in sample:
         field, value = "balanceHistory", "balance"
     elif "spent" in sample:
         field, value = "spentHistory", "spent"
@@ -92,7 +89,7 @@ def record(items, key, sample):
         return
     sample[field] = [row for row in points if cutoff <= row[0] < at]
     reset = ms(sample["reset"]) if sample.get("reset") else None
-    sample[field].append([at, sample[value]] if value == "cost" else [at, sample[value], reset])
+    sample[field].append([at, sample[value], reset])
     items[key] = sample
 
 
@@ -177,7 +174,9 @@ def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.re
         return json.load(response)["access_token"]
 
 
-def fetch_gcp(sa_path=GCP_SA_PATH):
+def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
+    stamp = now()
+    reset, period = calendar_month(stamp)
     token = gcp_access_token(sa_path)
     base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{GCP_PROJECT}"
     try:
@@ -185,16 +184,16 @@ def fetch_gcp(sa_path=GCP_SA_PATH):
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-        return {"gcp": dict(time=now(), reset=None, period=7 * 86400000, cost=0.0,
-                            credit=0.0, net=0.0, currency="JPY", pending=True)}
+        return {"gcp": dict(time=stamp, reset=reset, period=period, spent=0.0,
+                            budget=float(budget), credit=0.0, net=0.0, pending=True)}
 
     sql = f"""
         SELECT
-          COALESCE(SUM(cost), 0) AS gross_cost,
-          COALESCE(SUM((SELECT COALESCE(SUM(c.amount), 0) FROM UNNEST(credits) c)), 0) AS credits_amount,
-          ANY_VALUE(currency) AS currency
+          COALESCE(SUM(cost / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS gross_usd,
+          COALESCE(SUM((SELECT COALESCE(SUM(c.amount), 0) FROM UNNEST(credits) c)
+            / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS credits_usd
         FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`
-        WHERE usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+        WHERE invoice.month = FORMAT_TIMESTAMP('%Y%m', CURRENT_TIMESTAMP(), 'UTC')
     """
     resp = api_json(f"{base}/queries", token, body={
         "query": sql, "useLegacySql": False, "useQueryCache": True, "location": GCP_LOCATION,
@@ -202,14 +201,14 @@ def fetch_gcp(sa_path=GCP_SA_PATH):
     if not resp.get("jobComplete") or not resp.get("rows"):
         raise ValueError("Incomplete billing query")
     row = resp["rows"][0]["f"]
-    gross = float(row[0]["v"] or 0)
-    credits = float(row[1]["v"] or 0)
-    if not math.isfinite(gross) or not math.isfinite(credits):
+    gross_usd = float(row[0]["v"] or 0)
+    credits_usd = float(row[1]["v"] or 0)
+    if not math.isfinite(gross_usd) or not math.isfinite(credits_usd):
         raise ValueError("Invalid billing amount")
     return {"gcp": dict(
-        time=now(), reset=None, period=7 * 86400000,
-        cost=round(max(0.0, gross), 2), credit=round(max(0.0, -credits), 2),
-        net=round(max(0.0, gross + credits), 2), currency=row[2]["v"] or "JPY",
+        time=stamp, reset=reset, period=period, budget=float(budget),
+        spent=round(max(0.0, gross_usd), 2), credit=round(max(0.0, -credits_usd), 2),
+        net=round(max(0.0, gross_usd + credits_usd), 2),
     )}
 
 
@@ -685,7 +684,11 @@ def update(widget, output, script):
         futures[("fishAudio",)] = pool.submit(fetch_fish_audio)
         futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
         now_ts = int(time.time())
-        if "gcp" not in items or now_ts - state.get("gcpAttempt", 0) >= GCP_INTERVAL_SECONDS:
+        if (
+            "gcp" not in items
+            or "spent" not in items["gcp"]
+            or now_ts - state.get("gcpAttempt", 0) >= GCP_INTERVAL_SECONDS
+        ):
             state["gcpAttempt"] = now_ts
             futures[("gcp",)] = pool.submit(fetch_gcp)
         for keys, future in futures.items():
