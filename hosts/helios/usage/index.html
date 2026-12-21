@@ -870,6 +870,14 @@
         r ?? (Number.isFinite(fallbackReset) ? fallbackReset : null),
       ]);
       if (!rows.length) return "<p>期間内の記録なし</p>";
+      if (Number.isFinite(fallbackReset)) {
+        const cycleStart = fallbackReset - period;
+        const firstInCycle = rows.find(([t]) => t >= cycleStart);
+        if (firstInCycle && firstInCycle[0] > cycleStart && firstInCycle[1] === d.budget) {
+          rows.push([cycleStart, d.budget, fallbackReset]);
+          rows.sort((a, b) => a[0] - b[0]);
+        }
+      }
       const range = chartWindow(rows, period);
       const { start, end, samples, x } = range;
       const segments = paceSegments(rows, start, end, period);

@@ -639,6 +639,8 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
   assert.equal(over.tone, "var(--red)");
   for (const expanded of [false, true]) {
     assert.match(page.plot(full, expanded), /<polyline points="[\d.]+ 4\.00 317\.00 4\.00"/);
+    const singleZero = gcp({ spentHistory: [[end, 0, reset]] });
+    assert.match(page.plot(singleZero, expanded), /<polyline points="[\d.]+ 4\.00 317\.00 4\.00"/);
     const plot = page.plot(over, expanded);
     assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
     assert.match(guide(plot), / M3 48\.30H317$/);
