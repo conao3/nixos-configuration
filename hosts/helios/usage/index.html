@@ -479,7 +479,7 @@
       会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。PC では Ctrl（Mac は Cmd）+ クリック、スマホでは右上の「複数選択」をオンにすると複数グラフを縦に並べて比較できます。
     </p>
     <p>
-      残量グラフの右端は最新の実測、左端はそこから枠の周期を引いた時刻です。灰色の破線は、各実測で取得したリセット時刻まで均等に使った場合の残量です。リセット時刻が無いところだけ、次に取得したリセット時刻の周期の始まり
+      残量グラフの右端は最新集計時刻、左端はそこから枠の周期を引いた時刻です。各枠の最新実測から右端までは最新の値を維持して水平に延ばします。灰色の破線は、各実測で取得したリセット時刻まで均等に使った場合の残量です。リセット時刻が無いところだけ、次に取得したリセット時刻の周期の始まり
       (100%)
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
@@ -796,7 +796,7 @@
       const range = chartWindow(rows, period);
       const { start, end, samples, x } = range;
       const fixed = usesLowBalanceThreshold(key, d);
-      const segments = fixed ? [] : paceSegments(rows, start, end, period);
+      const segments = fixed ? [] : paceSegments(range.rows, start, end, period);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
       const pace = (s, t) => paceAt(s, t, period);
       const changes = fixed
@@ -870,17 +870,9 @@
         r ?? (Number.isFinite(fallbackReset) ? fallbackReset : null),
       ]);
       if (!rows.length) return "<p>期間内の記録なし</p>";
-      if (Number.isFinite(fallbackReset)) {
-        const cycleStart = fallbackReset - period;
-        const firstInCycle = rows.find(([t]) => t >= cycleStart);
-        if (firstInCycle && firstInCycle[0] > cycleStart && firstInCycle[1] === d.budget) {
-          rows.push([cycleStart, d.budget, fallbackReset]);
-          rows.sort((a, b) => a[0] - b[0]);
-        }
-      }
       const range = chartWindow(rows, period);
       const { start, end, samples, x } = range;
-      const segments = paceSegments(rows, start, end, period);
+      const segments = paceSegments(range.rows, start, end, period);
       const top = d.budget;
       const floor = Math.min(0, ...samples.map(([, v]) => v * 1.1));
       const y = (v) => (4 + (56 * (top - v)) / (top - floor)).toFixed(2);
@@ -906,11 +898,22 @@
         color,
       });
     }
-    function chartWindow(rows, period, end = rows.at(-1)[0]) {
+    function chartNow() {
+      const at = Date.parse(renderedAt);
+      return Number.isFinite(at) ? at : null;
+    }
+    function chartWindow(rows, period, now = chartNow()) {
+      const last = rows.at(-1);
+      const end = Number.isFinite(now) ? Math.max(last[0], now) : last[0];
       const start = end - period;
-      const samples = rows.filter(([t]) => t >= start && t <= end);
+      const extended = end > last[0]
+        ? [...rows, [end, last[1], last[2] ?? null]]
+        : rows;
+      let samples = extended.filter(([t]) => t >= start && t <= end);
+      if (samples.length === 1 && last[0] < start && end > start)
+        samples = [[start, last[1], last[2] ?? null], samples[0]];
       const x = (t) => (3 + (314 * (t - start)) / period).toFixed(2);
-      return { start, end, samples, x };
+      return { start, end, rows: extended, samples, x };
     }
     function historyPlot(label, key, expanded, { start, end, samples, x }, { y, changes, color, guide }) {
       const id = "history-" + key + (expanded ? "-focus" : "");
@@ -1388,8 +1391,8 @@
         if (!force && split && at === renderedAt && deck.children.length &&
             !fetchOrder(merged).length) return;
         el("collected").textContent = fmt(at, false) + " 集計";
-        queue = renderCharts(merged, split);
         renderedAt = at;
+        queue = renderCharts(merged, split);
         writeCache(at, rawItems);
       } catch {
         if (gen !== loadGen) return;
@@ -1410,8 +1413,8 @@
       try {
         for (const [key, item] of Object.entries(cached.items))
           if (historyFields(item).length) rememberHistory(key, item);
-        renderCharts(cached.items, false);
         renderedAt = cached.at;
+        renderCharts(cached.items, false);
         el("collected").textContent = fmt(renderedAt, false) + " 集計";
       } catch {
         historyCache.clear();
