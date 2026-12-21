@@ -207,6 +207,9 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
+  const { columns } = runInNewContext("({ columns: companyColumns })", page);
+  assert.equal(columns.length, 5);
+  assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
 });
 
 test("expanded history keeps its time labels", () => {
