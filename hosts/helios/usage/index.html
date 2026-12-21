@@ -497,6 +497,7 @@
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、1 分間隔で表示します。使用率 80% 超で赤くなります。
+      Board は直近 24 時間のタスク数を、Open は青、Running は緑の 2 本の折れ線で表示します。
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
@@ -518,6 +519,7 @@
     <a href="https://vercel.com/sancode-system/~/ai-gateway" target="_blank" rel="noopener">Vercel AI Gateway ↗</a>
     <a href="https://dashboard.exa.ai/billing" target="_blank" rel="noopener">Exa ↗</a>
     <a href="https://us-east-1.console.aws.amazon.com/billing/home#/budgets" target="_blank" rel="noopener">AWS Budgets ↗</a>
+    <a href="https://conao-nixos-helios.tail6dd115.ts.net/" target="_blank" rel="noopener">Board ↗</a>
   </details>
   <script>
     const el = (id) => document.getElementById(id);
@@ -529,6 +531,7 @@
           ["eosMem", "Eos Memory", "使用率"],
           ["heliosCpu", "Helios CPU", "使用率"],
           ["heliosMem", "Helios Memory", "使用率"],
+          ["board", "Board", "Open / Run"],
         ],
       },
       {
@@ -687,6 +690,10 @@
         unknownReset: "直近1時間",
         about: "Eos の CPU 使用率 (直近 1 時間、1 分間隔)。使用率 80% 超で赤表示",
       },
+      board: {
+        kind: "board",
+        about: "Vercel Board の直近 24 時間のタスク推移。青が Open (waiting + ready)、緑が Running (claimed)",
+      },
       heliosMem: {
         kind: "quota",
         lowBalance: true,
@@ -794,6 +801,32 @@
       if (Number.isFinite(at) && Number.isFinite(value) && (!rows.length || rows.at(-1)[0] < at))
         return [...rows, [at, value, null]];
       return rows;
+    }
+    function boardReadings(d) {
+      const rows = d.boardHistory || [];
+      const at = Date.parse(d.time);
+      if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, d.open, d.running]];
+      return rows;
+    }
+    function boardChart(name, d, expanded = false, key = "board") {
+      const rows = boardReadings(d);
+      if (!rows.length) return "";
+      const { start, end, samples, x } = chartWindow(rows, d.period || 86400000);
+      const ceil = Math.max(4, ...samples.flatMap(([, o, r]) => [o, r]));
+      const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
+      function series(column, color, opacity) {
+        const points = samples.map((row) => `${x(row[0])} ${y(row[column])}`).join(" ");
+        return `<polygon points="${x(samples[0][0])} 64 ${points} ${x(samples.at(-1)[0])} 64" fill="${color}" opacity="${opacity}"/>
+          <polyline points="${points}" fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="1.5"/>`;
+      }
+      return `<div class="chart">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
+          <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
+          ${series(1, "var(--blue)", ".12")}
+          ${series(2, "#7ee787", ".16")}
+        </svg>
+      </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
     }
     function evenPace(remaining, period) {
       if (!Number.isFinite(remaining)) return 0;
@@ -1037,6 +1070,7 @@
     function validReading(key, d) {
       if (!d || !Number.isFinite(Date.parse(d.time))) return false;
       switch (kindOf(key)) {
+        case "board": return Number.isFinite(d.open) && d.open >= 0 && Number.isFinite(d.running) && d.running >= 0;
         case "queue": return Number.isFinite(d.jobs);
         case "rate": return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
         case "balance": return Number.isFinite(d.balance) && (METER_META[key].unit === "USD" || d.balance >= 0);
@@ -1057,6 +1091,13 @@
       return { ...base, old: d.error, ...describeReading(key, spec, d, note) };
     }
     function describeReading(key, spec, d, note) {
+      if (spec.kind === "board") return {
+        value: `<span style="color:var(--blue)">${Math.round(d.open)}</span><span style="color:var(--mute)"> / </span><span style="color:#7ee787">${Math.round(d.running)}</span>`,
+        tone: "var(--blue)",
+        next: "直近24時間",
+        extra: `<span style="color:var(--blue)">Open ${Math.round(d.open)}</span>　<span style="color:#7ee787">Running ${Math.round(d.running)}</span>` +
+          (Number.isFinite(d.blocked) && d.blocked > 0 ? `　<span style="color:var(--red)">Blocked ${Math.round(d.blocked)}</span>` : ""),
+      };
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;
         const paceNow = awsCycle(d).pace(Date.parse(d.time));
@@ -1187,6 +1228,7 @@
         case "aws": return awsChart(m, expanded);
         case "balance": return balanceChart(m.title, m.d, expanded, m.key);
         case "rate": return rateChart(m.title, m.d, expanded, m.key);
+        case "board": return boardChart(m.title, m.d, expanded, m.key);
         case "queue": return queuePlot(m);
         default: return chart(m.title, m.d, expanded, m.key);
       }

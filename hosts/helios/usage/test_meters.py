@@ -557,6 +557,56 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.fetch_fish_audio(key)
 
+    @patch("collect.subprocess.check_output")
+    def test_board_live_and_anchor(self, command):
+        path = self.root / "history.json"
+        points = [dict(at=f"2026-12-{day}T12:00:00Z", o=day, r=2) for day in (19, 18, 17, 20)]
+        points.append(dict(points[0], r=3))
+        path.write_text(json.dumps(dict(points=points)))
+        command.side_effect = [json.dumps(dict(tasks=[{}] * n)) for n in (1, 3, 1, 2)]
+        board = collect.fetch_board(path, path)["board"]
+        self.assertEqual([call.args[0][4] for call in command.call_args_list],
+                         ["waiting", "ready", "claimed", "blocked"])
+        self.assertEqual(command.call_args.kwargs["env"]["BOARD_URL"], collect.BOARD_URL)
+        self.assertEqual(board["time"], self.stamp)
+        self.assertEqual((board["open"], board["running"], board["blocked"]), (4, 1, 2))
+        self.assertEqual(board["boardHistory"], [
+            [collect.ms(points[i]["at"]), points[i]["o"], points[i]["r"]] for i in (1, 4, 3)
+        ] + [[collect.ms(self.stamp), 4, 1]])
+
+    @patch("collect.subprocess.check_output", side_effect=OSError())
+    def test_board_live_failure(self, command):
+        point = dict(at=self.stamp, o=7, r=0, b=3)
+        self.output.write_text(json.dumps(dict(points=[point])))
+        board = collect.fetch_board(self.output, self.output)["board"]
+        command.assert_called_once()
+        self.assertEqual(board["blocked"], 3)
+        self.assertEqual(board["boardHistory"], [[collect.ms(self.stamp), 7, 0]])
+
+    @patch("collect.get")
+    def test_board_gist(self, get):
+        get.return_value = dict(history=[dict(at=self.stamp, o=0, r=1)])
+        board = collect.fetch_board(self.output, None)["board"]
+        get.assert_called_once_with("gh", "gist", "view", collect.BOARD_GIST_ID,
+                                    "--raw", "--filename", "board-history.json")
+        self.assertEqual(board["blocked"], 0)
+        self.assertEqual(board["boardHistory"], [[collect.ms(self.stamp), 0, 1]])
+
+    def test_board_invalid(self):
+        point = dict(at=self.stamp, o=1, r=2)
+        for changes in (dict(at="bad"), dict(o=-1), dict(r=True), dict(b=1.5), dict(o="2")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.output.write_text(json.dumps(dict(points=[{**point, **changes}])))
+                collect.fetch_board(self.output, None)
+        self.output.write_text('{"points":[]}')
+        with self.assertRaisesRegex(ValueError, "Empty board history"):
+            collect.fetch_board(self.output, None)
+
+    def test_board_compaction(self):
+        rows = [[10, 4, 1], [11, 4, 1], [12, 4, 1], [13, 4, 2], [14, 3, 2]]
+        self.assertEqual(collect.compact_history(rows, 0, paired=True), rows[:1] + rows[2:])
+        self.assertEqual(collect.compact_history(rows, 0), rows)
+
     def test_sysmon_local_history(self):
         path = self.root / "latest.json"
         host = dict(online=True, mem=42.38, cpu=80, mem_hist=list(range(62)), cpu_hist=[0, 80])
@@ -619,7 +669,10 @@ class ApiTests(unittest.TestCase):
             eos=dict(online=False), helios={**host, "cpu": 50}))))
         offline = collect.fetch_sysmon(latest)
         self.api.side_effect = OSError()
-        with (patch("collect.fetch_sysmon", side_effect=[online, offline, online, online]),
+        board = dict(time=self.stamp, period=86400000, open=4, running=1, blocked=0,
+                     boardHistory=[[collect.ms(self.stamp), 4, 1]])
+        with (patch("collect.fetch_board", side_effect=[{"board": board}, OSError(), OSError(), OSError()]),
+              patch("collect.fetch_sysmon", side_effect=[online, offline, online, online]),
               patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browsers"), patch("collect.update_duet"),
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
@@ -638,6 +691,9 @@ class ApiTests(unittest.TestCase):
             collect.update(widget, self.output, None)
             first = json.loads(self.output.read_text())
             summary = json.loads((self.root / "summary.json").read_text())
+            self.assertEqual(first["items"]["board"], board)
+            self.assertNotIn("boardHistory", summary["items"]["board"])
+            self.assertEqual(json.loads((directory / "board.json").read_text()), board)
             for key in retired:
                 self.assertNotIn(key, first["items"])
                 self.assertNotIn(key, summary["items"])
@@ -650,6 +706,7 @@ class ApiTests(unittest.TestCase):
             clock.return_value += 55 * 60 - 1
             collect.update(widget, self.output, None)
             updated = json.loads(self.output.read_text())["items"]
+            self.assertEqual(updated["board"], {**board, "error": True})
             for key in ("eosMem", "eosCpu"):
                 self.assertEqual(updated[key], {**online[key], "error": True, "offline": True})
             for key in ("heliosMem", "heliosCpu"):
@@ -659,6 +716,7 @@ class ApiTests(unittest.TestCase):
             clock.return_value += 1
             collect.update(widget, self.output, None)
             failed = json.loads(self.output.read_text())
+            self.assertEqual(updated["board"], {**board, "error": True})
             for key in ("eosMem", "eosCpu"):
                 self.assertEqual(failed["items"][key], online[key])
             self.assertEqual(failed["gcpAttempt"], clock.return_value)

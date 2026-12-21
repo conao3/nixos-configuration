@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import subprocess
@@ -67,6 +68,66 @@ def read(name, gist):
 
 def ms(text):
     return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
+
+
+BOARD_HISTORY_PATH = Path.home() / ".local/share/board-history/history.json"
+BOARD_GIST_ID = "b301f3d44372d4977df4b1df2849377c"
+BOARD_VB_PATH = Path("/etc/profiles/per-user/conao/bin/vb")
+BOARD_URL = "http://127.0.0.1:4100/api/board"
+
+
+def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH):
+    try:
+        data = json.loads(Path(history_path).read_text())
+        field = "points"
+    except FileNotFoundError:
+        try:
+            data = get("gh", "gist", "view", BOARD_GIST_ID, "--raw", "--filename", "board-history.json")
+        except (OSError, subprocess.SubprocessError):
+            data = {"history": []}
+        field = "history"
+    points = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(points, list):
+        raise ValueError("Invalid board history")
+
+    samples = {}
+    for point in points:
+        if not isinstance(point, dict) or not isinstance(point.get("at"), str):
+            raise ValueError("Invalid board timestamp")
+        stamp = point["at"]
+        counts = point.get("o"), point.get("r"), point.get("b", 0)
+        if any(type(value) is not int or value < 0 for value in counts):
+            raise ValueError("Invalid board counts")
+        at = ms(stamp)
+        samples[at] = (at, *counts, stamp)
+
+    def count(state):
+        raw = subprocess.check_output(
+            [str(vb_path), "tasks", "work/", "--state", state, "--limit", "500", "--json"],
+            env={**os.environ, "BOARD_URL": BOARD_URL}, timeout=10,
+        )
+        tasks = json.loads(raw)["tasks"]
+        if not isinstance(tasks, list):
+            raise ValueError("Invalid board tasks")
+        return len(tasks)
+
+    try:
+        if vb_path and Path(vb_path).exists():
+            waiting, ready, claimed, blocked = map(count, ("waiting", "ready", "claimed", "blocked"))
+            stamp = now()
+            at = ms(stamp)
+            samples[at] = (at, waiting + ready, claimed, blocked, stamp)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        pass  # Keep the latest complete snapshot if any state query failed.
+    if not samples:
+        raise ValueError("Empty board history")
+    ordered = sorted(samples.values())
+    at, open_count, running_count, blocked_count, stamp = ordered[-1]
+    cutoff = at - 2 * 86400000
+    first = next(i for i, row in enumerate(ordered) if row[0] >= cutoff)
+    rows = [list(row[:3]) for row in ordered[max(0, first - 1):]]
+    return {"board": dict(time=stamp, reset=None, period=86400000, open=open_count,
+                          running=running_count, blocked=blocked_count, boardHistory=rows)}
 
 
 SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
@@ -770,7 +831,7 @@ BROWSER_GROUPS = (
 )
 ACTIVE_KEYS = {
     *SYSMON_KEYS,
-    "claude", "codex", "devin", "muse", "antigravity", "dots", "boundlessRate",
+    "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
@@ -825,10 +886,10 @@ def _update_groups(state, groups, fetch):
                 items[key]["error"] = True
 
 
-HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory")
+HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory", "boardHistory")
 
 
-def compact_history(rows, start):
+def compact_history(rows, start, paired=False):
     # paceSegments needs the last reset at or before the chart's left edge.
     first = next((i for i, row in enumerate(rows) if row[0] >= start), len(rows))
     inside = rows[first:]
@@ -842,7 +903,7 @@ def compact_history(rows, start):
     result = anchor + inside[:1]
     for prev, cur, nxt in zip(inside, inside[1:], inside[2:]):
         if (prev[1] == cur[1] == nxt[1] and reset(prev) == reset(cur) == reset(nxt)
-                and (reset(cur) is None or nxt[0] <= reset(cur))):
+                and (paired or reset(cur) is None or nxt[0] <= reset(cur))):
             continue
         result.append(cur)
     return result + inside[-1:]
@@ -872,7 +933,7 @@ def write_split(output, state):
             else:
                 for field in HISTORY_KEYS:
                     if field in item:
-                        published[field] = compact_history(item[field], start)
+                        published[field] = compact_history(item[field], start, paired=field == "boardHistory")
         path = meters_dir / f"{key}.json"
         write(path, published)
         paths.add(path)
@@ -905,6 +966,7 @@ def update(widget, output, script):
             for name, gist in sources.items()
         }
         futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
+        futures[("board",)] = pool.submit(fetch_board)
         futures[SYSMON_KEYS] = pool.submit(fetch_sysmon)
         futures[("nexus",)] = pool.submit(fetch_nexus)
         futures[("vercelGateway",)] = pool.submit(fetch_vercel_gateway)
@@ -930,7 +992,7 @@ def update(widget, output, script):
                     if name in SYSMON_KEYS and result[name].get("offline"):
                         if name in items:
                             items[name].update(error=True, offline=True)
-                    elif name == "dots" or name in SYSMON_KEYS:
+                    elif name in ("dots", "board") or name in SYSMON_KEYS:
                         items[name] = result[name]
                     else:
                         record(items, name, result[name])
