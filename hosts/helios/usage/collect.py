@@ -74,7 +74,7 @@ def record(items, key, sample):
     if "cost" in sample:
         field, value = "costHistory", "cost"
         cutoff = at - sample["period"]
-    elif "balance" in sample:
+    elif "balance" in sample and "left" not in sample:
         field, value = "balanceHistory", "balance"
     elif "rate" in sample:
         field, value = "rateHistory", "rate"
@@ -91,13 +91,15 @@ def record(items, key, sample):
     items[key] = sample
 
 
-def api_json(url, key=None, body=None):
+def api_json(url, key=None, body=None, headers=None):
     request = urllib.request.Request(url)
     if body is not None:
         request.data = json.dumps(body).encode()
         request.add_header("Content-Type", "application/json")
     if key:
         request.add_unredirected_header("Authorization", f"Bearer {key}")
+    for name, value in (headers or {}).items():
+        request.add_unredirected_header(name, value)
     with urllib.request.urlopen(request, timeout=18) as response:
         return json.load(response)
 
@@ -335,6 +337,60 @@ def fetch_modal():
     return {"modal": dict(time=stamp, reset=reset, period=period, used=round(used, 4), limit=30)}
 
 
+ELEVENLABS_KEY_PATH = Path.home() / ".config/elevenlabs/api-key"
+FISH_AUDIO_KEY_PATH = Path.home() / ".config/fish-audio/api-key"
+
+
+def monthly_period(reset):
+    if not reset:
+        return 30 * 86400000
+    end = datetime.datetime.fromisoformat(reset)
+    last_day = end.replace(day=1) - datetime.timedelta(days=1)
+    start = last_day.replace(day=min(end.day, last_day.day))
+    return int((end - start).total_seconds() * 1000)
+
+
+def fetch_elevenlabs(key_path=ELEVENLABS_KEY_PATH):
+    key = key_path.read_text().strip()
+    if not key:
+        raise ValueError("Missing ElevenLabs key")
+    sub = api_json("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key})
+    limit = int(sub["character_limit"])
+    used = int(sub["character_count"])
+    if limit <= 0 or used < 0:
+        raise ValueError("Invalid ElevenLabs usage")
+    remaining = max(0, limit - used)
+    reset_unix = sub.get("next_character_count_reset_unix")
+    reset = None
+    if isinstance(reset_unix, (float, int)) and reset_unix > 0:
+        reset = datetime.datetime.fromtimestamp(reset_unix, tz=datetime.UTC).isoformat()
+    return {"elevenLabs": dict(
+        time=now(), reset=reset, period=monthly_period(reset),
+        left=round(remaining / limit * 100, 2), remaining=remaining, limit=limit,
+        tier=str(sub.get("tier") or ""),
+    )}
+
+
+def fetch_fish_audio(key_path=FISH_AUDIO_KEY_PATH):
+    key = key_path.read_text().strip()
+    if not key:
+        raise ValueError("Missing Fish Audio key")
+    pkg = api_json("https://api.fish.audio/wallet/self/package", key)
+    total = int(pkg["total"])
+    balance = int(pkg["balance"])
+    if total <= 0 or balance < 0:
+        raise ValueError("Invalid Fish Audio balance")
+    stamp = now()
+    reset = pkg.get("current_period_end") or pkg.get("finished_at")
+    if not reset or ms(reset) <= ms(stamp):
+        reset = None
+    return {"fishAudio": dict(
+        time=stamp, reset=reset, period=monthly_period(reset),
+        left=round(min(100.0, balance / total * 100), 2), balance=balance, total=total,
+        extraBalance=max(0, int(pkg.get("extra_balance") or 0)), plan=str(pkg.get("type") or ""),
+    )}
+
+
 def duration_seconds(obj):
     if not obj:
         return 0.0
@@ -468,6 +524,8 @@ def update(widget, output, script):
         futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
         futures[("nexus",)] = pool.submit(fetch_nexus)
         futures[("modal",)] = pool.submit(fetch_modal)
+        futures[("elevenLabs",)] = pool.submit(fetch_elevenlabs)
+        futures[("fishAudio",)] = pool.submit(fetch_fish_audio)
         futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
         now_ts = int(time.time())
         if "gcp" not in items or now_ts - state.get("gcpAttempt", 0) >= GCP_INTERVAL_SECONDS:
