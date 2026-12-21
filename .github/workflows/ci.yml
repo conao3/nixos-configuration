@@ -55,6 +55,8 @@ jobs:
           }
           STUB
           done
+          mkdir -p /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]/widgets
+          : > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]/widgets/usage-widget.js
           overrides=(
             --no-write-lock-file
             --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
