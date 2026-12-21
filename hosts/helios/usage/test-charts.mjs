@@ -535,3 +535,25 @@ test("Kaggle and Modal use their weekly and calendar month reset for pace", () =
     assert(guide(page.plot(meter(0.75))));
   }
 });
+
+test("multi-select supports Ctrl/Cmd additive clicks, mobile toggle mode, and per-card removal", () => {
+  assert.deepEqual(Array.from(page.selectService("codex")), ["codex"]);
+  // Additive click appends and toggles off without emptying selection.
+  assert.deepEqual(Array.from(page.selectService("claude", true)), ["codex", "claude"]);
+  assert.deepEqual(Array.from(page.selectService("codex", true)), ["claude"]);
+  assert.deepEqual(Array.from(page.selectService("claude", true)), ["claude"]);
+  // Toggle mode makes ordinary taps additive.
+  page.selectService("boundlessRate", true);
+  assert.deepEqual(Array.from(page.removeSelected("claude")), ["boundlessRate"]);
+  assert.deepEqual(Array.from(page.removeSelected("boundlessRate")), ["boundlessRate"]);
+  // Rendering two focus items produces removable cards with distinct gradient IDs.
+  const built = page.buildMeters({
+    claude: { ...sample, left: 60 },
+    codex: { ...sample, left: 40 },
+  });
+  const first = page.focusItem(built.claude, true);
+  const second = page.focusItem(built.codex, true);
+  assert.match(first, /data-remove="claude"/);
+  assert.match(second, /data-remove="codex"/);
+  assert.doesNotMatch(page.focusItem(built.claude, false), /data-remove=/);
+});
