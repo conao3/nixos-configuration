@@ -47,6 +47,7 @@ in
     description = "Collect AI quotas from Gists and provider APIs";
     unitConfig.ConditionUser = "conao";
     path = [
+      pkgs.cf
       pkgs.gh
       pkgs.modal
     ];
