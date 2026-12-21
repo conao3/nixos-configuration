@@ -6,6 +6,8 @@ import math
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -47,36 +49,51 @@ def browser(*args, data=None):
     return json.loads(result.stdout)
 
 
-def read_meters(url, script):
+_active_session = ContextVar("active_session", default=None)
+
+
+@contextmanager
+def browser_session():
     session = browser("session", "create-session")["SessionId"]
+    token = _active_session.set(session)
     try:
-        steps = [
-            {
-                "Type": "tool",
-                "Name": "navigate_page",
-                "Args": {"url": url},
-            },
-            {
-                "Type": "tool",
-                "Name": "evaluate_script",
-                "Args": {"function": script},
-            },
-        ]
-        response = browser(
-            "mcp",
-            "run-batch",
-            "--session-id",
-            session,
-            "--steps",
-            "file:///dev/stdin",
-            data=json.dumps(steps),
-        )
-        text = response["Steps"][-1]["Result"]["content"][0]["text"]
-        if "```json" not in text:
-            raise ValueError("Browser did not return usage data")
-        return json.loads(text.split("```json", 1)[1].split("```", 1)[0])
+        yield session
     finally:
+        _active_session.reset(token)
         browser("session", "close-session", "--session-id", session)
+
+
+def read_meters(url, script, session=None):
+    if session is None:
+        session = _active_session.get()
+    if session is None:
+        with browser_session() as session:
+            return read_meters(url, script, session)
+    steps = [
+        {
+            "Type": "tool",
+            "Name": "navigate_page",
+            "Args": {"url": url},
+        },
+        {
+            "Type": "tool",
+            "Name": "evaluate_script",
+            "Args": {"function": script},
+        },
+    ]
+    response = browser(
+        "mcp",
+        "run-batch",
+        "--session-id",
+        session,
+        "--steps",
+        "file:///dev/stdin",
+        data=json.dumps(steps),
+    )
+    text = response["Steps"][-1]["Result"]["content"][0]["text"]
+    if "```json" not in text:
+        raise ValueError("Browser did not return usage data")
+    return json.loads(text.split("```json", 1)[1].split("```", 1)[0])
 
 
 def reset_at(text, now):
@@ -443,6 +460,8 @@ READ_AI_CREDITS = r"""async () => {
 def monthly_period(reset):
     if not reset:
         return 30 * 86400000
+    if isinstance(reset, str):
+        reset = dt.datetime.fromisoformat(reset)
     last_day = reset.replace(day=1) - dt.timedelta(days=1)
     start = last_day.replace(day=min(reset.day, last_day.day))
     return int((reset - start).total_seconds() * 1000)
@@ -498,22 +517,7 @@ def fetch_exa():
                         expiring=round(entry["balanceCents"] / 100, 2) if entry else 0.0)}
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["notebook"]:
-        print(json.dumps(notebook()))
-        sys.exit(0)
-    if sys.argv[1:] == ["ai-credits"]:
-        print(json.dumps(ai_credits()))
-        sys.exit(0)
-    if sys.argv[1:] == ["exa"]:
-        print(json.dumps(fetch_exa()))
-        sys.exit(0)
-    if sys.argv[1:] == ["colab"]:
-        print(json.dumps(colab()))
-        sys.exit(0)
-    if sys.argv[1:] == ["gemini"]:
-        print(json.dumps(gemini()))
-        sys.exit(0)
+def duet():
     profile = Path.home() / ".local/share/cwire/duet/conao3/profile.json"
     account = json.loads(profile.read_text())
     expected = {key: account[key] for key in ("Email", "OrganizationId")}
@@ -522,9 +526,38 @@ if __name__ == "__main__":
         READ_METERS.replace("EXPECTED_PROFILE", json.dumps(expected)),
     )
     if not result:
-        raise SystemExit("Duet credit meters unavailable")
+        raise ValueError("Duet credit meters unavailable")
     now = dt.datetime.now(ZoneInfo(result["zone"]))
     weekly, daily = result["meters"]
-    print(
-        json.dumps({"duetWeek": meter(weekly, now, 7), "duetDay": meter(daily, now, 1)})
-    )
+    return {"duetWeek": meter(weekly, now, 7), "duetDay": meter(daily, now, 1)}
+
+
+FETCHERS = {
+    "gemini": gemini,
+    "notebook": notebook,
+    "ai-credits": ai_credits,
+    "exa": fetch_exa,
+    "colab": colab,
+    "duet": duet,
+}
+
+
+def run_batch(targets):
+    items, errors = {}, {}
+    with browser_session():
+        for target in dict.fromkeys(targets):
+            try:
+                items.update(FETCHERS[target]())
+            except Exception as exc:
+                errors[target] = type(exc).__name__
+    return {"items": items, "errors": errors}
+
+
+if __name__ == "__main__":
+    target, *rest = sys.argv[1:] or ["duet"]
+    if target == "batch":
+        print(json.dumps(run_batch(rest)))
+    elif target in FETCHERS and not rest:
+        print(json.dumps(FETCHERS[target]()))
+    else:
+        raise SystemExit("Expected a meter name or batch followed by meter names")

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import collect
+import meters
 import serve
 from collect import record, update_browser
 from meters import (
@@ -27,6 +28,63 @@ from meters import (
     reset_at,
     save_gemini_base_path,
 )
+
+
+class BrowserTests(unittest.TestCase):
+    @patch("meters.browser")
+    def test_batch_shares_session_across_failure(self, browser):
+        def read(key):
+            return lambda: {key: meters.read_meters(key, "script")}
+
+        def response(n):
+            return {"Steps": [{"Result": {"content": [{"text": f"```json{n}```"}]}}]}
+
+        browser.side_effect = [{"SessionId": "tab"}, response(1), TimeoutError(), response(2), {}]
+        with patch.dict(meters.FETCHERS, {k: read(k) for k in ("one", "two", "three")}):
+            result = meters.run_batch(["one", "two", "three", "one"])
+        self.assertEqual(result, {"items": {"one": 1, "three": 2}, "errors": {"two": "TimeoutError"}})
+        calls = browser.call_args_list
+        self.assertEqual([c.args[1] for c in calls], ["create-session"] + ["run-batch"] * 3 + ["close-session"])
+        for call in calls[1:]:
+            self.assertEqual(call.args[2:4], ("--session-id", "tab"))
+
+    @patch("meters.browser")
+    def test_session_ownership(self, browser):
+        browser.side_effect = [{"Steps": []}, {"SessionId": "owned"}, {"Steps": []}, {}]
+        with self.assertRaises(IndexError):
+            meters.read_meters("url", "script", session="borrowed")
+        with self.assertRaises(IndexError):
+            meters.read_meters("url", "script")
+        self.assertEqual([c.args[1] for c in browser.call_args_list],
+                         ["run-batch", "create-session", "run-batch", "close-session"])
+        self.assertEqual(browser.call_args.args[-1], "owned")
+
+    @patch("collect.sys.stderr")
+    @patch("collect.time.time", return_value=10000)
+    @patch("collect.get")
+    def test_due_groups_and_batch_failure(self, get, clock, stderr):
+        sample = dict(time="2026-12-21T12:00:00Z", left=40, period=10000)
+        state = {"items": {}, "colabAttempt": 9999}
+        expected = {}
+        for _, target, keys in collect.BROWSER_GROUPS:
+            for key in keys:
+                record(state["items"], key, sample.copy())
+                if target not in ("notebook", "colab"):
+                    expected[key] = {**sample, "left": 30}
+        get.return_value = {"items": expected, "errors": {"notebook": "TimeoutError"}}
+        collect.update_browsers(state, "meters.py")
+        collect.update_browsers(state, "meters.py")
+        get.assert_called_once_with(collect.sys.executable, "meters.py", "batch", "gemini",
+                                    "notebook", "ai-credits", "exa", "duet", timeout=90)
+        for key, item in state["items"].items():
+            self.assertEqual(item.get("error", False), key.startswith("notebook"))
+            self.assertEqual(item["history"][0][1], 30 if key in expected else 40)
+        clock.return_value += 14 * 60 - 1
+        get.side_effect = OSError()
+        collect.update_browsers(state, "meters.py")
+        self.assertEqual(get.call_args.args[3:], ("colab",))
+        self.assertTrue(state["items"]["colab"]["error"])
+        self.assertNotIn("error", state["items"]["exa"])
 
 
 class DuetTests(unittest.TestCase):
@@ -499,10 +557,16 @@ class ApiTests(unittest.TestCase):
         keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
         keys += ("vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
-        self.output.write_text(json.dumps({"items": {k: previous for k in keys}}))
+        retired = ("boundlessDay", "boundlessHour")
+        self.output.write_text(json.dumps({"items": {k: previous for k in keys + retired}}))
+        directory = self.root / "meters"
+        directory.mkdir()
+        for name in (*retired, "orphan"):
+            (directory / f"{name}.json").touch()
+        (directory / "inflight.tmp").touch()
         self.api.side_effect = OSError()
         with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
-              patch("collect.update_browser"), patch("collect.update_duet"),
+              patch("collect.update_browsers"), patch("collect.update_duet"),
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
@@ -516,6 +580,13 @@ class ApiTests(unittest.TestCase):
                                             cost=12, credit=12, net=0, currency="JPY", reset=None)}
             collect.update(widget, self.output, None)
             first = json.loads(self.output.read_text())
+            summary = json.loads((self.root / "summary.json").read_text())
+            for key in retired:
+                self.assertNotIn(key, first["items"])
+                self.assertNotIn(key, summary["items"])
+                self.assertFalse((directory / f"{key}.json").exists())
+            self.assertFalse((directory / "orphan.json").exists())
+            self.assertTrue((directory / "inflight.tmp").exists())
             self.assertEqual(json.loads((self.root / "meters/gcp.json").read_text()), first["items"]["gcp"])
             self.assertNotIn("costHistory", json.loads((self.root / "summary.json").read_text())["items"]["gcp"])
             self.assertEqual(first["gcpAttempt"], 10000)

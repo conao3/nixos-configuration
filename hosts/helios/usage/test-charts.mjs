@@ -875,3 +875,36 @@ test("mounted columns patch changed cells only and an unchanged poll skips focus
   assert.equal(elements.focus.innerHTML, "unchanged");
   assert.equal(patches, 2);
 });
+
+test("every service has a spec and renders a reading, plot, cell and dialog", () => {
+  const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
+  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "cost", "queue"]);
+  const rows = companies.flatMap((company) => company.rows);
+  assert.equal(rows.length, 26);
+  assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
+  const items = Object.fromEntries(rows.map(([key]) => [key, {
+    ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
+    rate: 1, refill: 3, budget: 10, spent: 2, cost: 2, credit: 2, net: 0,
+    currency: "JPY", jobs: 1, capacity: 2, running: true,
+  }]));
+  const built = page.buildMeters(items);
+  let opened = 0;
+  elements.detail = {
+    style: { setProperty() {} },
+    querySelector: () => ({}),
+    showModal() { opened++; },
+  };
+  for (const [key, name, period] of rows) {
+    assert(kinds.has(specs[key].kind), key);
+    const m = built[key];
+    assert(!m.missing, key);
+    assert.equal(page.meter(key, name, period, m.d).value, m.value);
+    page.showDetails(m);
+    assert(elements.detail.innerHTML.includes(m.title));
+    const plot = page.plot(m);
+    assert.match(plot, specs[key].kind === "queue" ? /class="queue"/ : /<svg/);
+    assert.doesNotMatch(page.cell(m) + page.plot(m, true) + elements.detail.innerHTML,
+      /NaN|undefined|Infinity|<circle/);
+  }
+  assert.equal(opened, rows.length);
+});
