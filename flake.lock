@@ -2478,7 +2478,8 @@
         "sanmemory": "sanmemory",
         "sellaite": "sellaite",
         "sops-nix": "sops-nix",
-        "treefmt-nix": "treefmt-nix_11"
+        "treefmt-nix": "treefmt-nix_11",
+        "x-search": "x-search"
       }
     },
     "rust-fetch-usage-limit": {
@@ -3128,6 +3129,32 @@
       "original": {
         "owner": "numtide",
         "repo": "treefmt-nix",
+        "type": "github"
+      }
+    },
+    "x-search": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797828456,
+        "narHash": "sha256-XZgPJ9MsDfUPTX6MeGYyhJQlSfPkIXbUs05bDFJsJ34=",
+        "owner": "conao3",
+        "repo": "rust-x-search",
+        "rev": "396dd69dace44584d6a6dd879af66ae21e3189b6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "conao3",
+        "repo": "rust-x-search",
         "type": "github"
       }
     }

@@ -150,6 +150,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    x-search = {
+      url = "github:conao3/rust-x-search";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     nix-flakes = {
       url = "git+file:../nix-flakes";
       flake = false;
