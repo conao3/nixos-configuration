@@ -73,6 +73,7 @@
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       texassolver = pkgs.callPackage ../pkgs/texassolver.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
+      x-search = inputs.x-search.packages.${system}.default;
       devo = pkgs.rustPlatform.buildRustPackage {
         pname = "devo";
         version = "0.1.0";
@@ -181,6 +182,7 @@
         unixtools.watch
         unzip
         wrangler
+        x-search
         zip
         zlib
         # keep-sorted end
