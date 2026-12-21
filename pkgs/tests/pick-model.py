@@ -938,6 +938,76 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(history_entries[1]["request"]["requestedEffort"], "high")
         self.assertNotIn("effort", history_entries[1]["request"]["questions"])
 
+    def test_route_low_confidence_sonnet_haiku_falls_back_to_sonnet(self) -> None:
+        routes = pick_model.load()
+        routes.extend([
+            {
+                "id": "sonnet-claude",
+                "class": "sonnet",
+                "provider": "claude_conao3",
+                "launch": "agent",
+                "model": "claude-opus-5-5",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "decision-vertex",
+                "class": "decision",
+                "provider": "vertex-decision",
+                "launch": "api",
+                "model": "gemini-decision-2",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        ])
+        pick_model.save(routes)
+
+        split_haiku = (
+            {
+                "answers": {
+                    "class": {
+                        "type": "choice",
+                        "choice": "haiku",
+                        "confidence": 0.46,
+                        "probabilities": {"haiku": 0.46, "sonnet": 0.26, "opus": 0.24},
+                    },
+                    "effort": {"type": "choice", "choice": "low", "confidence": 0.80},
+                }
+            },
+            80,
+        )
+        with mock.patch.object(pick_model, "call_decision_api", return_value=split_haiku):
+            stdout, _ = self.run_command("route", "Batch update 6 repos", "--t3-dir", str(self.t3_dir))
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "sonnet")
+        self.assertEqual(payload["route"], "sonnet-claude")
+        self.assertTrue(payload["decision"]["fallback"])
+        self.assertIn("routed to sonnet (sonnet+haiku=0.720)", payload["decision"]["fallbackReason"])
+
+        ambiguous_opus = (
+            {
+                "answers": {
+                    "class": {
+                        "type": "choice",
+                        "choice": "sonnet",
+                        "confidence": 0.41,
+                        "probabilities": {"sonnet": 0.41, "opus": 0.40, "haiku": 0.03},
+                    },
+                    "effort": {"type": "choice", "choice": "medium", "confidence": 0.70},
+                }
+            },
+            85,
+        )
+        with mock.patch.object(pick_model, "call_decision_api", return_value=ambiguous_opus):
+            stdout, _ = self.run_command("route", "Ambiguous split with opus", "--t3-dir", str(self.t3_dir))
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "opus")
+        self.assertEqual(payload["route"], "opus-codex")
+        self.assertTrue(payload["decision"]["fallback"])
+        self.assertEqual(payload["decision"]["fallbackReason"], "class confidence 0.410 < 0.55")
+
     def test_route_history_flags_and_write_error_tolerance(self) -> None:
         routes = pick_model.load()
         routes.append(

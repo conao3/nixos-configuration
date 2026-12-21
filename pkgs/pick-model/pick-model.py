@@ -105,10 +105,10 @@ API_ENDPOINTS = {
     },
 }
 ROUTE_CLASS_CRITERIA = {
-    "fable": "High-stakes architecture or design review, or the user explicitly requests Fable-class top-tier review.",
-    "opus": "Complex software engineering, system design, multi-file implementation, debugging, root-cause investigation, or data aggregation (excluding blog/UI prose writing).",
-    "sonnet": "Web search, codebase exploration and reading, browser operations, auditing, or small-to-medium straightforward code edits.",
-    "haiku": "Simple mechanical edits, typo fixes, repetitive bulk transformations, or boilerplate updates across many items.",
+    "fable": "High-stakes architecture or design review, critical security/system audit, or explicit user request for Fable-class top-tier review.",
+    "opus": "Deep or ambiguous software engineering: novel architecture/design, complex multi-module implementation, hard root-cause debugging, subtle performance optimization, or complex data aggregation (excluding prose writing).",
+    "sonnet": "Routine or well-scoped engineering and operations: dependency updates, deployments, CI/release workflow edits, straightforward feature or UI tweaks, codebase exploration, web search, browser operations, and routine auditing.",
+    "haiku": "Mechanical, repetitive, or low-complexity edits: typo fixes, simple renames, boilerplate updates, or applying the same template change across multiple files or repositories.",
     "write": "Writing or rewriting blog posts, README, documentation, public UI labels/copy, or polished Japanese prose.",
     "proofread": "Proofreading, copy-editing, or checking readability of existing documentation, specs, reports, or UI copy.",
 }
@@ -906,15 +906,34 @@ def build_route_payload(
         cls_ans = answers.get("class", {})
         selected_cls = cls_ans.get("choice")
         cls_conf = cls_ans.get("confidence")
+        cls_probs = cls_ans.get("probabilities")
         if selected_cls in class_criteria and (cls_conf is None or cls_conf >= min_confidence):
             chosen_class = selected_cls
         else:
             fallback = True
             if selected_cls not in class_criteria:
                 fallback_reason = f"invalid class choice {selected_cls!r}"
+                chosen_class = default_class
             else:
-                fallback_reason = f"class confidence {cls_conf:.3f} < {min_confidence}"
-            chosen_class = default_class
+                sonnet_haiku_prob = (
+                    (cls_probs.get("sonnet", 0.0) if isinstance(cls_probs.get("sonnet"), (int, float)) else 0.0)
+                    + (cls_probs.get("haiku", 0.0) if isinstance(cls_probs.get("haiku"), (int, float)) else 0.0)
+                    if isinstance(cls_probs, dict)
+                    else 0.0
+                )
+                if (
+                    selected_cls in ("sonnet", "haiku")
+                    and "sonnet" in class_criteria
+                    and sonnet_haiku_prob >= min_confidence
+                ):
+                    fallback_reason = (
+                        f"class confidence {cls_conf:.3f} < {min_confidence}; "
+                        f"routed to sonnet (sonnet+haiku={sonnet_haiku_prob:.3f})"
+                    )
+                    chosen_class = "sonnet"
+                else:
+                    fallback_reason = f"class confidence {cls_conf:.3f} < {min_confidence}"
+                    chosen_class = default_class
 
         eff_ans = answers.get("effort", {}) if effort is None else {}
         if effort is None and eff_ans.get("choice") in ROUTE_EFFORT_CRITERIA:
