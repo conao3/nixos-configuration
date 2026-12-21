@@ -68,7 +68,6 @@ KNOWN_SERVICE_PREFIXES = (
     "shell-eos",
     "clickup",
     "devin",
-    "flovia",
     "freee",
 )
 
@@ -680,9 +679,9 @@ def summarize_services(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def meta_tools_spec(profile: str) -> list[dict[str, Any]]:
     scope_hint = (
-        "personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
+        "personal Google (Calendar/Gmail/Drive/Docs/Sheets), ClickUp, T3 Code, Devin, Sellaite, Shell (helios/eos)"
         if profile == "general"
-        else "personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell (helios/eos)"
+        else "personal & work Google, freee, Sanchoris, ClickUp, T3 Code, Devin, Sellaite, Shell (helios/eos)"
     )
     return [
         {
@@ -983,7 +982,7 @@ class ProxyApp:
                     "instructions": (
                         f"This is the progressive-disclosure ContextForge MCP gateway (profile: {profile}). "
                         "sanmemory is not served here; connect to https://sanmemory.sancode.dev/mcp directly. "
-                        "For the services here (Google, ClickUp, T3 Code, Devin, Flovia, Sellaite, Shell, freee, Sanchoris), "
+                        "For the services here (Google, ClickUp, T3 Code, Devin, Sellaite, Shell, freee, Sanchoris), "
                         "use `list_services` or `search_tools` to find tools, `describe_tool` to inspect exact inputSchema, "
                         "and `call_tool` to run any discovered tool."
                     ),
@@ -1246,7 +1245,7 @@ def render_consent_html(
       <input type="hidden" name="code_challenge_method" value="S256">
       <input type="hidden" name="resource" value="{html.escape(resource)}">
       <label>Access Scope</label>
-      <label class="radio"><input type="radio" name="profile" value="general" {gen_sel}> <span><strong>general</strong> — personal Google, ClickUp, T3 Code, Devin, Flovia</span></label>
+      <label class="radio"><input type="radio" name="profile" value="general" {gen_sel}> <span><strong>general</strong> — personal Google, ClickUp, T3 Code, Devin</span></label>
       <label class="radio"><input type="radio" name="profile" value="full" {full_sel}> <span><strong>full</strong> — all gateways including work Google, freee, Sanchoris</span></label>
       <label for="pw">Owner Password</label>
       <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>

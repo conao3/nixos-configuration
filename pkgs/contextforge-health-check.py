@@ -202,7 +202,6 @@ PROBES: list[dict[str, Any]] = [
     {"name": "t3code-helios", "tool": "t3code-helios-t3-environment-links"},
     {"name": "sanchoris", "tool": "sanchoris-sanchoris-list-projects"},
     {"name": "devin", "tool": "devin-devin-list-integrations", "args": {"filter": "installed"}},
-    {"name": "flovia", "tool": "flovia-flovia-status"},
     {"name": "shell-helios", "tool": "shell-helios-host-info"},
     {"name": "shell-eos", "tool": "shell-eos-host-info", "optional": True, "timeout": 10},
 ]
