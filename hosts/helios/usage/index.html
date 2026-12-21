@@ -45,10 +45,12 @@
       outline-offset: -2px;
     }
     header,
+    .actions,
     .row,
     .legend,
     nav,
-    #reload {
+    #reload,
+    #multi {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -77,6 +79,20 @@
     #reload {
       min-height: 44px;
       gap: 6px;
+    }
+    #multi {
+      min-height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--edge);
+      border-radius: 8px;
+      font-size: 14px;
+      color: var(--mute);
+      white-space: nowrap;
+    }
+    #multi[aria-pressed="true"] {
+      color: #f3f6f5;
+      border-color: var(--blue);
+      background: #72bbff1f;
     }
     #reload:disabled {
       opacity: 0.6;
@@ -217,9 +233,28 @@
       font-size: 16px;
       font-weight: 650;
     }
-    #more {
+    .focus-item + .focus-item {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--edge);
+    }
+    .focus-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .more {
       padding: 8px;
       font-size: 15px;
+    }
+    .remove {
+      padding: 6px 10px;
+      font-size: 20px;
+      line-height: 1;
+      color: var(--mute);
+    }
+    .remove:hover {
+      color: #f3f6f5;
     }
     #focus h2 {
       font-size: 16px;
@@ -231,6 +266,9 @@
     }
     #focus svg {
       height: 140px;
+    }
+    #focus.multi svg {
+      height: 120px;
     }
     #focus .queue {
       height: 20px;
@@ -339,6 +377,9 @@
       #focus svg {
         height: 220px;
       }
+      #focus.multi svg {
+        height: 165px;
+      }
     }
     @media (min-width: 1024px) {
       body {
@@ -389,6 +430,9 @@
       #focus svg {
         height: 260px;
       }
+      #focus.multi svg {
+        height: 185px;
+      }
     }
     @media (min-width: 1360px) {
       .cell strong {
@@ -398,22 +442,25 @@
   </style>
   <header>
     <h1>AI 利用枠</h1>
-    <button id="reload" aria-label="再読み込み">
-      <span id="collected"></span>
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6" />
-      </svg>
-    </button>
+    <div class="actions">
+      <button id="multi" type="button" aria-pressed="false">複数選択</button>
+      <button id="reload" type="button" aria-label="再読み込み">
+        <span id="collected"></span>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6" />
+        </svg>
+      </button>
+    </div>
   </header>
   <p class="alert" id="notice" role="status"></p>
   <nav id="companies" aria-label="会社に移動"></nav>
@@ -429,7 +476,7 @@
   <details>
     <summary>グラフの見方と更新間隔</summary>
     <p>
-      会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。
+      会社名をタップするか、横にスワイプして会社を移動できます。利用枠を選ぶと下にグラフが開きます。PC では Ctrl（Mac は Cmd）+ クリック、スマホでは右上の「複数選択」をオンにすると複数グラフを縦に並べて比較できます。
     </p>
     <p>
       グラフの右端は最新の実測、左端はそこから枠の周期を引いた時刻です。灰色の破線は、各実測で取得したリセット時刻まで均等に使った場合の残量です。リセット時刻が無いところだけ、次に取得したリセット時刻の周期の始まり
@@ -490,8 +537,25 @@
       { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
     ];
-    let selected = "claude";
+    let selected = ["claude"];
+    let multi = false;
     let meters = {};
+    function selectService(key, additive = false) {
+      if (additive || multi) {
+        if (selected.includes(key)) {
+          if (selected.length > 1) selected = selected.filter((k) => k !== key);
+        } else {
+          selected = [...selected, key];
+        }
+      } else {
+        selected = [key];
+      }
+      return selected;
+    }
+    function removeSelected(key) {
+      if (selected.length > 1) selected = selected.filter((k) => k !== key);
+      return selected;
+    }
     function fmt(s, day = true) {
       const d = new Date(s);
       return (
@@ -839,21 +903,32 @@
           : m.key === "dots" && !m.d.running
             ? "停止中"
             : "";
-      return `<button class="cell" style="--tone:${m.tone}" aria-pressed="${m.key === selected}" data-service="${m.key}">
+      return `<button class="cell" style="--tone:${m.tone}" aria-pressed="${selected.includes(m.key)}" data-service="${m.key}">
         <span class="label"><b>${m.name}</b><small>${m.periodName}</small></span><strong>${m.value}</strong>
         ${warning ? `<small class="alert">${warning}</small>` : ""}${plot(m)}</button>`;
     }
-    function showFocus() {
-      const m = meters[selected];
-      for (const button of document.querySelectorAll(".cell"))
-        button.setAttribute("aria-pressed", button.dataset.service === selected);
-      const box = el("focus");
-      box.style.setProperty("--tone", m.tone);
+    function focusItem(m, removable) {
       const warning = m.old ? '<span class="alert">古いデータ</span>' : "";
-      box.innerHTML = `<div class="row"><span class="company">${m.company.name}</span>${warning}<button id="more" aria-haspopup="dialog">詳細 ↗</button></div>
+      const close = removable
+        ? `<button class="remove" type="button" data-remove="${m.key}" aria-label="${m.title}を閉じる">×</button>`
+        : "";
+      return `<div class="focus-item" style="--tone:${m.tone}" data-focus="${m.key}">
+        <div class="row"><span class="company">${m.company.name}</span>${warning}<span class="focus-actions"><button class="more" type="button" data-detail="${m.key}" aria-haspopup="dialog">詳細 ↗</button>${close}</span></div>
         <h2 class="row">${m.title}<strong>${m.value}</strong></h2>${plot(m, true)}
-        <div class="row end"><span>${m.next}</span><span>${m.extra || ""}</span></div>`;
-      el("more").onclick = () => showDetails(m);
+        <div class="row end"><span>${m.next}</span><span>${m.extra || ""}</span></div>
+      </div>`;
+    }
+    function showFocus() {
+      const list = selected.map((k) => meters[k]).filter(Boolean);
+      if (!list.length && meters.claude) {
+        selected = ["claude"];
+        list.push(meters.claude);
+      }
+      for (const button of document.querySelectorAll(".cell"))
+        button.setAttribute("aria-pressed", selected.includes(button.dataset.service));
+      const box = el("focus");
+      box.classList.toggle("multi", list.length > 1);
+      box.innerHTML = list.map((m) => focusItem(m, list.length > 1)).join("");
     }
     function showDetails(m) {
       const dialog = el("detail");
@@ -908,8 +983,24 @@
         rect = column.getBoundingClientRect();
       if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)
         deck.scrollLeft = column.offsetLeft - deck.children[0].offsetLeft;
-      selected = button.dataset.service;
+      selectService(button.dataset.service, e.ctrlKey || e.metaKey);
       showFocus();
+    };
+    el("focus").onclick = (e) => {
+      const detail = e.target.closest("[data-detail]");
+      if (detail && meters[detail.dataset.detail]) {
+        showDetails(meters[detail.dataset.detail]);
+        return;
+      }
+      const remove = e.target.closest("[data-remove]");
+      if (remove) {
+        removeSelected(remove.dataset.remove);
+        showFocus();
+      }
+    };
+    el("multi").onclick = () => {
+      multi = !multi;
+      el("multi").setAttribute("aria-pressed", String(multi));
     };
     function renderCharts(items) {
       const focusedKey = document.activeElement?.dataset.service;
