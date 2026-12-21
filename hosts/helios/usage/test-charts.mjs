@@ -570,7 +570,7 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert.equal(balanceHistory.length, 1);
 });
 
-test("host headroom uses the raw 20% threshold and retains offline readings", () => {
+test("host usage plots utilization upward, warns above 80% and retains offline readings", () => {
   for (const key of ["eosMem", "eosCpu", "heliosMem", "heliosCpu"]) {
     const meter = (left, offline = false) => page.buildMeters({
       [key]: {
@@ -580,16 +580,20 @@ test("host headroom uses the raw 20% threshold and retains offline readings", ()
     })[key];
     for (const [left, color] of [[20, "blue"], [19.9, "red"]]) {
       const m = meter(left);
-      assert.equal(m.value, "20%");
-      assert.equal(m.extra, "使用率 80%");
+      assert.equal(m.value, "80%");
+      assert.equal(m.extra, "空き 20%");
       assert.equal(m.next, "直近1時間");
       assert.equal(m.tone, `var(--${color})`);
-      assert.equal(guide(page.plot(m)), "");
+      const svg = page.plot(m);
+      assert.equal(guide(svg), "");
+      assert.match(svg, /の使用率推移/);
+      const ys = svg.match(/<polyline points="([^"]+)"/)[1].split(" ").map(Number).filter((_, i) => i % 2);
+      assert(ys[0] > ys[1], "higher usage (80% vs 65%) should plot higher (smaller SVG y)");
       assert.doesNotMatch(page.cell(m) + page.focusItem(m, false), /<circle/);
     }
     const old = meter(37, true);
-    assert.equal(old.value, "37%");
-    assert.equal(old.extra, "使用率 63%");
+    assert.equal(old.value, "63%");
+    assert.equal(old.extra, "空き 37%");
     for (const markup of [page.cell(old), page.focusItem(old, false)]) {
       assert.match(markup, /オフライン/);
       assert.doesNotMatch(markup, /古いデータ/);
