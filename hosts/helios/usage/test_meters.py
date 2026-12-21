@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import datetime as dt
 import gzip
 import http.client
@@ -600,7 +602,7 @@ class ApiTests(unittest.TestCase):
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
         keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
-        keys += ("vercelGateway", "awsPersonal", "awsCompany")
+        keys += ("xcodeCloud", "vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
         retired = ("boundlessDay", "boundlessHour")
         self.output.write_text(json.dumps({"items": {k: previous for k in keys + retired}}))
@@ -621,6 +623,7 @@ class ApiTests(unittest.TestCase):
               patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browsers"), patch("collect.update_duet"),
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
+              patch("collect.fetch_xcode_cloud", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
               patch("collect.fetch_vercel_gateway", side_effect=OSError()),
@@ -665,6 +668,121 @@ class ApiTests(unittest.TestCase):
         items = json.loads(self.output.read_text())["items"]
         for key in keys:
             self.assertEqual(items[key], {**previous, "error": True})
+
+
+class XcodeCloudTests(unittest.TestCase):
+    stamp = "2026-12-21T12:00:00+00:00"
+    start = "2026-12-21T11:00:00Z"
+    old = "2026-11-30T23:00:00Z"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.root / "data.json"
+        self.cache = self.root / "xcode-cloud-cache.json"
+        self.enterContext(patch("collect.now", return_value=self.stamp))
+
+    @staticmethod
+    def pem(wrapped=True):
+        # SEC1 key with private scalar 2, optionally wrapped in PrivateKeyInfo.
+        der = bytes.fromhex("30250201010420") + (2).to_bytes(32, "big")
+        label = "EC PRIVATE KEY"
+        if wrapped:
+            der = bytes.fromhex("3041020100301306072a8648ce3d020106082a8648ce3d0301070427") + der
+            label = "PRIVATE KEY"
+        return f"-----BEGIN {label}-----\n{base64.b64encode(der).decode()}\n-----END {label}-----"
+
+    def verify(self, message, signature):
+        # Known P-256 public point 2G.
+        public = (
+            0x7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978,
+            0x07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1,
+        )
+        self.assertEqual(len(signature), 64)
+        r, s = (int.from_bytes(part, "big") for part in (signature[:32], signature[32:]))
+        n = collect._P256_N
+        self.assertTrue(0 < r < n and 0 < s < n)
+        z = int.from_bytes(hashlib.sha256(message).digest(), "big")
+        w = pow(s, -1, n)
+        point = collect._p256_add(collect._p256_mul(z * w % n), collect._p256_mul(r * w % n, public))
+        self.assertEqual(point[0] % n, r)
+
+    def test_es256(self):
+        for wrapped in (True, False):
+            pem = self.pem(wrapped)
+            self.assertEqual(collect._parse_pkcs8_ec(pem), 2)
+            self.verify(b"sample", collect._es256_sign(pem, b"sample"))
+
+    @patch("collect.time.time", return_value=1234)
+    def test_access_token(self, clock):
+        def decode(part):
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        env = self.root / "eas.env"
+        key = self.root / ".config/sanrecap/asc/AuthKey_test.p8"
+        key.parent.mkdir(parents=True)
+        key.write_text(self.pem())
+        (self.root / "custom.p8").write_text(self.pem(False))
+        for path in ("", "~/custom.p8", "$HOME/custom.p8"):
+            env.write_text(" export EXPO_ASC_KEY_ID='test'  \nEXPO_ASC_ISSUER_ID = \"issuer\"\n"
+                           + (f"export EXPO_ASC_API_KEY_PATH='{path}'" if path else ""))
+            with patch.dict("os.environ", HOME=str(self.root)):
+                header, payload, signature = collect.asc_access_token(env).split(".")
+            self.assertEqual(json.loads(decode(header)), dict(alg="ES256", typ="JWT", kid="test"))
+            self.assertEqual(json.loads(decode(payload)), dict(
+                iss="issuer", iat=1234, exp=2134, aud="appstoreconnect-v1"))
+            self.verify(f"{header}.{payload}".encode(), decode(signature))
+
+    @patch("collect.asc_access_token", return_value="mock")
+    def test_actions_and_cache(self, token):
+        def run(key, start, end=None, progress="COMPLETE"):
+            return dict(id=key, attributes=dict(startedDate=start, finishedDate=end, executionProgress=progress))
+
+        def page(*rows, next_path=None):
+            return dict(data=rows, links={"next": collect.ASC_API + next_path if next_path else None})
+
+        pages = {
+            "/ciProducts?limit=200": page({"id": "a"}, next_path="/products2"),
+            "/products2": page({"id": "b"}),
+            "/ciProducts/a/buildRuns?sort=-number&limit=50": page(
+                run("live", self.start, progress="RUNNING"), next_path="/runs2"),
+            "/runs2": page(run("done", self.start, self.stamp), run("old", self.old, self.old),
+                           next_path="/unexpected"),
+            "/ciProducts/b/buildRuns?sort=-number&limit=50": page(
+                run("span", self.old, self.start), run("prior", self.old), next_path="/unexpected"),
+            "/ciBuildRuns/done/actions?limit=200": page(run("one", self.start, self.stamp), next_path="/more"),
+            "/more": page(run("two", "2026-12-21T11:30:00Z", self.stamp), run("waiting", None)),
+            "/ciBuildRuns/live/actions?limit=200": page(run("active", self.start)),
+            "/ciBuildRuns/span/actions?limit=200": page(run("cross", self.old, "2026-12-01T00:15:00Z")),
+        }
+        self.cache.write_text(json.dumps({
+            "expired": dict(started="2026-11-01T00:00:00Z", seconds=1),
+            "recent": dict(started=self.old, seconds=2),
+            "invalid": {},
+        }))
+        with patch("collect.api_json", side_effect=lambda url, key: pages[url.removeprefix(collect.ASC_API)]) as api:
+            for attempt in range(2):
+                api.reset_mock()
+                result = collect.fetch_xcode_cloud(self.output)["xcodeCloud"]
+                self.assertEqual(result, dict(time=self.stamp, reset="2027-01-01T00:00:00+00:00",
+                                              period=31 * 86400000, usedHours=2.75, limitHours=25,
+                                              runs=3, left=89))
+                self.assertEqual(json.loads(self.cache.read_text()), {
+                    "recent": dict(started=self.old, seconds=2),
+                    "done": dict(started=self.start, seconds=5400),
+                })
+                paths = [call.args[0].removeprefix(collect.ASC_API) for call in api.call_args_list]
+                self.assertCountEqual(paths, [p for p in pages if not attempt or p not in (
+                    "/ciBuildRuns/done/actions?limit=200", "/more")])
+
+    @patch("collect.asc_access_token", return_value="mock")
+    @patch("collect.api_json", return_value={"data": []})
+    def test_empty_month_and_corrupt_cache(self, api, token):
+        for content in (None, "{", "[]"):
+            if content:
+                self.cache.write_text(content)
+            result = collect.fetch_xcode_cloud(self.output)["xcodeCloud"]
+            self.assertEqual((result["left"], result["runs"]), (100, 0))
+            self.assertEqual(json.loads(self.cache.read_text()), {})
 
 
 class ComputeTests(unittest.TestCase):

@@ -488,7 +488,7 @@
     </p>
     <p>
       Host は eos と helios のメモリと CPU の空き率を直近 1 時間、1 分間隔で表示します。残り 20% 未満で赤くなります。
-      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS は約3分ごとに取得します。
+      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、Notebook、AI クレジット、Colab、Exa などその他の枠は約15分ごとに更新されます。
@@ -505,6 +505,7 @@
     <a href="https://modal.com/settings/conao3/usage" target="_blank" rel="noopener">Modal ↗</a>
     <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">ElevenLabs ↗</a>
     <a href="https://fish.audio/app/billing/" target="_blank" rel="noopener">Fish Audio ↗</a>
+    <a href="https://appstoreconnect.apple.com/teams/69a6de79-82b6-47e3-e053-5b8c7c11a4d1/xcode-cloud" target="_blank" rel="noopener">Xcode Cloud ↗</a>
     <a href="https://vercel.com/sancode-system/~/ai-gateway" target="_blank" rel="noopener">Vercel AI Gateway ↗</a>
     <a href="https://dashboard.exa.ai/billing" target="_blank" rel="noopener">Exa ↗</a>
     <a href="https://us-east-1.console.aws.amazon.com/billing/home#/budgets" target="_blank" rel="noopener">AWS Budgets ↗</a>
@@ -569,6 +570,7 @@
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
+      { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
     ];
     const METER_META = {
       duetDay: { kind: "promo" },
@@ -685,6 +687,10 @@
         lowBalance: true,
         unknownReset: "直近1時間",
         about: "helios の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+      },
+      xcodeCloud: {
+        kind: "quota",
+        about: "Apple Developer Program 付帯の Xcode Cloud 月間無料枠 (25 時間、毎月 UTC 1 日リセット)。均等ペースを下回ると赤表示",
       },
       fishAudio: {
         kind: "quota",
@@ -1103,8 +1109,10 @@
         const [remaining, limit] = spec.credits.map((field) => d[field]);
         extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
       } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
-      if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours))
-        extra.push(`残り ${Math.max(0, d.limitHours - d.usedHours).toFixed(1)}h / ${d.limitHours}h`);
+      if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours)) {
+        const runs = Number.isFinite(d.runs) ? ` (当月 ${d.runs} 回)` : "";
+        extra.push(`残り ${Math.max(0, d.limitHours - d.usedHours).toFixed(1)}h / ${d.limitHours}h${runs}`);
+      }
       if (note) extra.push(note);
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");

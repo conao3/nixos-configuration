@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -201,6 +202,188 @@ def _rs256_sign(pem_text, message):
 
 def _b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+ASC_ENV_PATH = Path.home() / ".config/sanrecap/eas.env"
+ASC_API = "https://api.appstoreconnect.apple.com/v1"
+_P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+_P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+_P256_G = (
+    0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
+    0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5,
+)
+
+
+def _parse_pkcs8_ec(pem_text):
+    def read(buf, pos, expected):
+        tag, value, end = _asn1_read(buf, pos)
+        if tag != expected or end > len(buf):
+            raise ValueError("Invalid EC private key")
+        return value, end
+
+    b64 = "".join(line.strip() for line in pem_text.splitlines() if not line.strip().startswith("-----"))
+    seq, _ = read(base64.b64decode(b64, validate=True), 0, 0x30)
+    version, pos = read(seq, 0, 2)
+    curve = bytes.fromhex("06082a8648ce3d030107")
+    if version == bytes([0]):  # PKCS#8 wraps a SEC1 ECPrivateKey.
+        algorithm, pos = read(seq, pos, 0x30)
+        if algorithm != bytes.fromhex("06072a8648ce3d0201") + curve:
+            raise ValueError("Expected P-256 key")
+        wrapped, _ = read(seq, pos, 4)
+        seq, _ = read(wrapped, 0, 0x30)
+        version, pos = read(seq, 0, 2)
+    scalar, pos = read(seq, pos, 4)
+    if pos < len(seq) and seq[pos] == 0xa0 and read(seq, pos, 0xa0)[0] != curve:
+        raise ValueError("Expected P-256 key")
+    d = int.from_bytes(scalar, "big")
+    if version != bytes([1]) or len(scalar) != 32 or not 0 < d < _P256_N:
+        raise ValueError("Invalid P-256 private key")
+    return d
+
+
+def _p256_add(a, b):
+    if a is None or b is None:
+        return b if a is None else a
+    p = _P256_P
+    x, y = a
+    u, v = b
+    if x == u:
+        if (y + v) % p == 0:
+            return None
+        slope = (3 * x * x - 3) * pow(2 * y, -1, p) % p
+    else:
+        slope = (v - y) * pow(u - x, -1, p) % p
+    rx = (slope * slope - x - u) % p
+    return rx, (slope * (x - rx) - y) % p
+
+
+def _p256_mul(k, point=_P256_G):
+    result = None
+    while k:
+        if k & 1:
+            result = _p256_add(result, point)
+        point = _p256_add(point, point)
+        k >>= 1
+    return result
+
+
+def _es256_sign(pem_text, message):
+    d = _parse_pkcs8_ec(pem_text)
+    z = int.from_bytes(hashlib.sha256(message).digest(), "big")
+    n = _P256_N
+    while True:
+        k = secrets.randbelow(n - 1) + 1
+        r = _p256_mul(k)[0] % n
+        s = pow(k, -1, n) * (z + r * d) % n
+        if r and s:
+            return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
+def asc_access_token(env_path=ASC_ENV_PATH):
+    env = {}
+    for line in Path(env_path).read_text().splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip().startswith("EXPO_ASC_"):
+            env[key.strip()] = value.strip().strip("'\"")
+    key_id = env["EXPO_ASC_KEY_ID"]
+    configured = env.get("EXPO_ASC_API_KEY_PATH")
+    if configured:
+        path = Path(configured.replace("$HOME/", "~/").replace("${HOME}/", "~/")).expanduser()
+    else:
+        path = Path.home() / ".config/sanrecap/asc" / f"AuthKey_{key_id}.p8"
+    issued = int(time.time())
+    header = _b64url(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}).encode())
+    claims = _b64url(json.dumps({
+        "iss": env["EXPO_ASC_ISSUER_ID"], "iat": issued, "exp": issued + 900, "aud": "appstoreconnect-v1",
+    }).encode())
+    message = f"{header}.{claims}"
+    signature = _es256_sign(path.read_text(), message.encode())
+    return f"{message}.{_b64url(signature)}"
+
+
+def _asc_rows(token, path, pages):
+    url = ASC_API + path
+    for _ in range(pages):
+        if not url.startswith(ASC_API + "/"):
+            raise ValueError("Unexpected App Store Connect pagination URL")
+        page = api_json(url, token)
+        yield from page["data"]
+        url = page.get("links", {}).get("next")
+        if not url:
+            break
+
+
+def _xcode_cache(path, current):
+    cache = {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return cache, True
+    if not isinstance(data, dict):
+        return cache, True
+    cutoff = current - datetime.timedelta(days=40)
+    for key, entry in data.items():
+        try:
+            seconds = entry["seconds"]
+            if (datetime.datetime.fromisoformat(entry["started"]) >= cutoff
+                    and math.isfinite(seconds) and seconds >= 0):
+                cache[key] = entry
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return cache, len(cache) != len(data)
+
+
+def fetch_xcode_cloud(output, env_path=ASC_ENV_PATH, limit_hours=25.0):
+    stamp = now()
+    reset, period = calendar_month(stamp)
+    parse = datetime.datetime.fromisoformat
+    current = parse(stamp)
+    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    path = output.parent / "xcode-cloud-cache.json"
+    cache, changed = _xcode_cache(path, current)
+    token = asc_access_token(env_path)
+    total_seconds = 0.0
+    runs = 0
+    for product in _asc_rows(token, "/ciProducts?limit=200", 10):
+        builds = f"/ciProducts/{product['id']}/buildRuns?sort=-number&limit=50"
+        for run in _asc_rows(token, builds, 20):
+            run_id = run["id"]
+            attrs = run["attributes"]
+            complete = attrs.get("executionProgress") == "COMPLETE"
+            started = attrs.get("startedDate")
+            finished = attrs.get("finishedDate")
+            boundary = finished or (complete and (started or attrs.get("createdDate")))
+            if boundary and parse(boundary) < month_start:
+                break
+            this_month = started and parse(started) >= month_start
+            cacheable = complete and this_month
+            if cacheable and run_id in cache:
+                sec = cache[run_id]["seconds"]
+            else:
+                sec = 0.0
+                for row in _asc_rows(token, f"/ciBuildRuns/{run_id}/actions?limit=200", 5):
+                    action = row["attributes"]
+                    if not action.get("startedDate"):
+                        continue
+                    start = max(parse(action["startedDate"]), month_start)
+                    end = parse(action["finishedDate"]) if action.get("finishedDate") else current
+                    sec += max(0.0, (end - start).total_seconds())
+                if cacheable:
+                    cache[run_id] = {"started": started, "seconds": round(sec, 2)}
+                    changed = True
+            total_seconds += sec
+            if this_month or sec > 0:
+                runs += 1
+    if changed:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache))
+        tmp.replace(path)
+    used_hours = round(total_seconds / 3600, 2)
+    left = round(max(0.0, min(100.0, 100.0 * (limit_hours - used_hours) / limit_hours)), 2)
+    return {"xcodeCloud": dict(
+        time=stamp, reset=reset, period=period, left=left,
+        usedHours=used_hours, limitHours=float(limit_hours), runs=runs,
+    )}
 
 
 def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.readonly"):
@@ -589,7 +772,7 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
-    "modal", "elevenLabs", "fishAudio", "kaggleGpu", "gcp", "duet",
+    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
 }
 
@@ -730,6 +913,7 @@ def update(widget, output, script):
         futures[("modal",)] = pool.submit(fetch_modal)
         futures[("elevenLabs",)] = pool.submit(fetch_elevenlabs)
         futures[("fishAudio",)] = pool.submit(fetch_fish_audio)
+        futures[("xcodeCloud",)] = pool.submit(fetch_xcode_cloud, output)
         futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
         now_ts = int(time.time())
         if (
