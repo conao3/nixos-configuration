@@ -22,7 +22,6 @@ MODELS = {
     "dots": {"dots": "Dots queue"},
     "duet": {"duet": "Claude Duet"},
     "muse": {"muse": "Muse"},
-    "devinbot": {"devinbot": "Devin Bot"},
 }
 PROFILE = ("--profile", "conao3")
 HOST = os.uname().nodename.removeprefix("conao-nixos-")
@@ -51,7 +50,7 @@ with 1 to 6 tasks. Optional fields per task: title (short summary), role
 (implementation, research, review, design, test, or general), isolation (shared
 or worktree; use worktree when a child needs an isolated git checkout), and
 provider. Omit provider by default so T3 Code routes each task automatically via
-its decision model. Set provider to dots, duet, muse, or devinbot only when the
+its decision model. Set provider to dots, duet, or muse only when the
 user explicitly asks for that provider. Include all necessary context, file
 paths, repository rules, and acceptance criteria in each task because children
 do not see parent history. Never include secrets in task. T3 creates children
@@ -164,8 +163,7 @@ async def provider_request(service, text, startup, cwd=None):
             timeout=30,
         )
         return delegation_rules(doc) + "\n\n" + text
-    # A Devin Bot message may start an independent session in the same bot.
-    if not (startup or service == "devinbot") and not re.search(
+    if not startup and not re.search(
         r"記憶|覚えて|思い出して|\b(?:sanmemory|memory|memory_[a-z_]+)\b",
         text,
         re.IGNORECASE | re.ASCII,
@@ -174,10 +172,9 @@ async def provider_request(service, text, startup, cwd=None):
     app = {
         "gemini": "Sanmemory" if "@Sanmemory" in text else "@Sanmemory",
         "muse": "custom.sanmemory",
-        "devinbot": "sanmemory MCP",
     }[service]
     instructions = f"Use {app} for long-term memory (記憶)."
-    if startup or service == "devinbot":
+    if startup:
         instructions += (
             f' Before answering or acting, call memory_read(path="{BOOTSTRAP}") '
             "and follow its startup procedure, including the required document reads. "
@@ -482,25 +479,6 @@ class Session:
             raise RuntimeError("Incomplete Muse thread: " + r["ThreadUrl"])
         self.startup = False
         return r["Replies"][-1]["Text"]
-
-    async def devinbot(self, text):
-        marker = "DONE:" + self.job
-        bot = ("--bot-id", "41bc53d63ea8488486671ac5650ad6ea")
-        task = (
-            f"[{HOST}] {self.job} / Private task. Use English for all work. "
-            f"End the final reply with a standalone line {marker}.\n{text}"
-        )
-        r = await self.call("send-message", *bot, "--wait-seconds", "10", text=task)
-        if not r.get("Sent"):
-            raise RuntimeError("Devin Bot did not accept the task")
-        while True:
-            for msg in r["Messages"]:
-                if msg["Source"] == "devin" and msg["Message"].rstrip().endswith(
-                    marker
-                ):
-                    return msg["Message"].rstrip().removesuffix(marker).strip()
-            await asyncio.sleep(12)
-            r = await self.call("list-messages", *bot, "--limit", "30")
 
     async def delegate(self, reply):
         body = reply.strip().removeprefix("```json").removesuffix("```").strip()

@@ -14,7 +14,6 @@ in
     ./board-history.nix
     ./board-snapshot.nix
     ./contextforge.nix
-    ./devin-needs-you.nix
     ./sana-x-daily.nix
     ./github-runners.nix
     ./llm-usage.nix

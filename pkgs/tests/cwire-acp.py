@@ -471,22 +471,6 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(run.call_args.kwargs["data"], f"[{host}] test")
 
-    async def test_devin_marker(self):
-        s = agent.Session("devinbot")
-        s.job = "example"
-        s.call = AsyncMock(
-            return_value={
-                "Sent": True,
-                "Messages": [
-                    {"Source": "devin", "Message": "noise"},
-                    {"Source": "devin", "Message": "ok\nDONE:example"},
-                ],
-            }
-        )
-        with patch.object(agent, "HOST", "eos"):
-            self.assertEqual(await s.devinbot("test"), "ok")
-        self.assertTrue(s.call.call_args.kwargs["text"].startswith("[eos] "))
-
     def test_dots_sender_note_boundaries(self):
         def request(text, service="dots"):
             return agent.request_text([{"type": "text", "text": text}], {}, service)
@@ -504,7 +488,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             request(note)
 
     async def test_startup_and_followup(self):
-        for service in ("gemini", "muse", "devinbot"):
+        for service in ("gemini", "muse"):
             s = agent.Session(service)
             handler = AsyncMock(
                 return_value={
@@ -519,14 +503,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     "muse": dict(
                         ThreadId="m", Status="Completed", Replies=[{"Text": "ok"}]
                     ),
-                    "devinbot": {},
                 }[service]
             )
-            if service == "devinbot":
-                s.devinbot = AsyncMock(return_value="ok")
-                handler = s.devinbot
-            else:
-                s.call = handler
+            s.call = handler
             for i in range(2):
                 await s.prompt(i, [{"type": "text", "text": "こんにちは"}])
             first, second = [
@@ -534,7 +513,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertIn('memory_read(path="personal/AGENTS.md")', first)
             self.assertNotIn("MEMORY-personal.md", first)
-            self.assertEqual("personal/AGENTS.md" in second, service == "devinbot")
+            self.assertNotIn("personal/AGENTS.md", second)
             self.assertTrue(agent.Session(service, s.id).startup)
         for text in ("記憶を読んで", "覚えて", "@Sanmemory", "memory_read"):
             prompt = await agent.provider_request("gemini", text, False)
