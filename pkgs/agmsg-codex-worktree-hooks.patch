@@ -1,8 +1,8 @@
 diff --git a/scripts/delivery.sh b/scripts/delivery.sh
-index 9ae0e94d..f348f3dd 100755
+index 5b01444..19c3393 100755
 --- a/scripts/delivery.sh
 +++ b/scripts/delivery.sh
-@@ -77,6 +77,11 @@ resolve_hooks_file() {
+@@ -113,6 +113,11 @@ resolve_hooks_file() {
    case "$rel" in
      /*|*..*) echo "Invalid hooks_file for $type: $rel" >&2; return 1 ;;
    esac
@@ -14,23 +14,23 @@ index 9ae0e94d..f348f3dd 100755
    echo "$project/$rel"
  }
  
-@@ -124,6 +129,9 @@ agmsg_delivery_apply_default() {
+@@ -223,6 +228,9 @@ agmsg_delivery_apply_default() {
        ;;
      turn)
-       local cmd="'$SKILL_DIR/scripts/check-inbox.sh' '$type' '$project'"
+       local cmd="$(_agmsg_shq "$SKILL_DIR/scripts/check-inbox.sh") $(_agmsg_shq "$type") $(_agmsg_shq "$project")"
 +      if [ "$type" = codex ]; then
-+        cmd="'$SKILL_DIR/scripts/check-inbox.sh' '$type' \"\$PWD\""
++        cmd="$(_agmsg_shq "$SKILL_DIR/scripts/check-inbox.sh") $(_agmsg_shq "$type") \"\$PWD\""
 +      fi
        add_event_entry_file "$tmp_state" "Stop" "$cmd" "$ww"
-       ;;
-     both)
+       # Same inbox check, fired after every tool call (#1003). The trailing event
+       # arg tells check-inbox.sh which wire shape to emit; matcher is empty (all
 diff --git a/tests/test_delivery.bats b/tests/test_delivery.bats
-index a307e2a5..356c3243 100644
+index 45c8938..2829beb 100644
 --- a/tests/test_delivery.bats
 +++ b/tests/test_delivery.bats
-@@ -1806,3 +1806,45 @@ JSON
-   run bash "$SCRIPTS/delivery.sh" status grok-build "$TEST_PROJECT"
-   [[ "$output" =~ "mode: turn" ]]
+@@ -4984,3 +4984,45 @@ SH
+   [ -f "$GATE_LOG" ]
+   refute grep -q 'agmsgd delivers notices' <<<"$GATE_OUT"
  }
 +
 +@test "codex turn hooks are shared by linked worktrees and resolve the runtime cwd" {

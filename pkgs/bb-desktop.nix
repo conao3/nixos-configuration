@@ -40,10 +40,10 @@
 }:
 let
   pname = "bb-desktop";
-  version = "0.49.0";
+  version = "0.52.0";
   src = fetchurl {
     url = "https://github.com/get-bb/bb/releases/download/desktop-v${version}/bb-${version}-x86_64.AppImage";
-    hash = "sha256-g0mrdzcVYk/sUIJznIF9KhWAlQRpnTS0fT2d++YPx3A=";
+    hash = "sha256-CvXYAGek/2Z6WFiT3efPBKArYg7dcy4YbsSX15oGzIc=";
   };
   contents = appimageTools.extract { inherit pname version src; };
   runtimeLibs = [

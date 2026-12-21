@@ -8,11 +8,11 @@
 }:
 stdenvNoCC.mkDerivation rec {
   pname = "portless";
-  version = "0.17.0";
+  version = "0.19.0";
 
   src = fetchurl {
     url = "https://registry.npmjs.org/portless/-/portless-${version}.tgz";
-    hash = "sha256-NfloyjjU9h7yw5BdX0BEbuExbEA693l/iKwNJcG9uEs=";
+    hash = "sha256-N0DHUs5mD9aFsT9eOLzNBDmz7pBB0rXeX/GgVz5K06g=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
