@@ -487,6 +487,7 @@
       AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
+      Host は eos と helios のメモリと CPU の空き率を直近 1 時間、1 分間隔で表示します。残り 20% 未満で赤くなります。
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
@@ -559,6 +560,15 @@
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
+      {
+        name: "Host",
+        rows: [
+          ["eosMem", "eos メモリ", "空き"],
+          ["eosCpu", "eos CPU", "空き"],
+          ["heliosMem", "helios メモリ", "空き"],
+          ["heliosCpu", "helios CPU", "空き"],
+        ],
+      },
     ];
     const METER_META = {
       duetDay: { kind: "promo" },
@@ -651,6 +661,30 @@
         kind: "quota",
         about: "ElevenLabs の月間クレジット残量。均等ペースを下回ると赤表示",
         credits: ["remaining", "limit"],
+      },
+      eosMem: {
+        kind: "quota",
+        lowBalance: true,
+        unknownReset: "直近1時間",
+        about: "eos のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+      },
+      eosCpu: {
+        kind: "quota",
+        lowBalance: true,
+        unknownReset: "直近1時間",
+        about: "eos の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+      },
+      heliosMem: {
+        kind: "quota",
+        lowBalance: true,
+        unknownReset: "直近1時間",
+        about: "helios のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+      },
+      heliosCpu: {
+        kind: "quota",
+        lowBalance: true,
+        unknownReset: "直近1時間",
+        about: "helios の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
       },
       fishAudio: {
         kind: "quota",
@@ -1064,6 +1098,7 @@
         next = `${full}満タン、回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
+      if (Number.isFinite(d.usedPercent)) extra.push(`使用率 ${Math.round(d.usedPercent)}%`);
       if (spec.credits) {
         const [remaining, limit] = spec.credits.map((field) => d[field]);
         extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
@@ -1134,11 +1169,14 @@
       );
       return `<div class="queue" aria-hidden="true">${slots.join("")}</div>`;
     }
+    function staleLabel(m) {
+      return m.d?.offline ? "オフライン" : "古いデータ";
+    }
     function cell(m) {
       const warning = m.missing
         ? m.next
         : m.old
-          ? "古いデータ"
+          ? staleLabel(m)
           : kindOf(m.key) === "queue" && !m.d.running
             ? "停止中"
             : "";
@@ -1147,7 +1185,7 @@
         ${warning ? `<small class="alert">${warning}</small>` : ""}${plot(m)}</button>`;
     }
     function focusItem(m, removable) {
-      const warning = m.old ? '<span class="alert">古いデータ</span>' : "";
+      const warning = m.old ? `<span class="alert">${staleLabel(m)}</span>` : "";
       const close = removable
         ? `<button class="remove" type="button" data-remove="${m.key}" aria-label="${m.title}を閉じる">×</button>`
         : "";
@@ -1178,7 +1216,7 @@
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>
-        ${m.missing ? "" : `<small class="${m.old ? "alert" : ""}">${m.old ? "古いデータ、" : ""}${fmt(m.d.time)} 更新</small>`}`;
+        ${m.missing ? "" : `<small class="${m.old ? "alert" : ""}">${m.old ? staleLabel(m) + "、" : ""}${fmt(m.d.time)} 更新</small>`}`;
       dialog.style.setProperty("--tone", m.tone);
       dialog.querySelector("button").onclick = () => dialog.close();
       dialog.showModal();

@@ -196,6 +196,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
+    Host: ["eosMem", "eosCpu", "heliosMem", "heliosCpu"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -561,6 +562,33 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert.equal(balanceHistory.length, 1);
 });
 
+test("host headroom uses the raw 20% threshold and retains offline readings", () => {
+  for (const key of ["eosMem", "eosCpu", "heliosMem", "heliosCpu"]) {
+    const meter = (left, offline = false) => page.buildMeters({
+      [key]: {
+        ...sample, period: hour, reset: null, left, usedPercent: 100 - left, offline, error: offline,
+        history: [[end - 60000, 35, null], [end, left, null]],
+      },
+    })[key];
+    for (const [left, color] of [[20, "blue"], [19.9, "red"]]) {
+      const m = meter(left);
+      assert.equal(m.value, "20%");
+      assert.equal(m.extra, "使用率 80%");
+      assert.equal(m.next, "直近1時間");
+      assert.equal(m.tone, `var(--${color})`);
+      assert.equal(guide(page.plot(m)), "");
+      assert.doesNotMatch(page.cell(m) + page.focusItem(m, false), /<circle/);
+    }
+    const old = meter(37, true);
+    assert.equal(old.value, "37%");
+    assert.equal(old.extra, "使用率 63%");
+    for (const markup of [page.cell(old), page.focusItem(old, false)]) {
+      assert.match(markup, /オフライン/);
+      assert.doesNotMatch(markup, /古いデータ/);
+    }
+  }
+});
+
 test("Fish Audio without a reset uses the raw 20% threshold and no guide", () => {
   const meter = (left) => page.buildMeters({
     fishAudio: { ...sample, period: 30 * 24 * hour, reset: null, left, balance: Math.round(left * 80), total: 8000 },
@@ -874,7 +902,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(rows.length, 26);
+  assert.equal(rows.length, 30);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
