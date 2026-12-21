@@ -143,6 +143,37 @@ test("Gemini app charts have their own five-hour and weekly windows", () => {
   );
 });
 
+test("Notebook and Google AI credits use the standard reset pace and marker-free charts", () => {
+  for (const [key, label, hours] of [
+    ["notebookFiveHour", "Notebook", 5],
+    ["notebookWeek", "Notebook", 168],
+    ["googleAiCredits", "AI クレジット", 30 * 24],
+  ]) {
+    const period = hours * hour;
+    const reset = end + period / 2;
+    const data = {
+      ...sample, period, reset: iso(reset), left: 50,
+      history: [[end - hour, 60, reset], [end, 50, reset]],
+      ...(key === "googleAiCredits" ? { remaining: 12500, limit: 25000 } : {}),
+    };
+    const meter = page.buildMeters({ [key]: data })[key];
+    assert.match(page.cell(meter), new RegExp(label));
+    assert.equal(meter.value, "50%");
+    assert.equal(meter.next, page.fmt(reset) + " リセット");
+    assert.equal(meter.tone, "var(--blue)");
+    assert.equal(page.buildMeters({ [key]: { ...data, left: 49 } })[key].tone, "var(--red)");
+    const chart = page.chart(label, data);
+    assert(guide(chart));
+    assert.match(chart, /<polyline/);
+    assert.doesNotMatch(chart, /<circle/);
+  }
+  const full = page.buildMeters({
+    googleAiCredits: { ...sample, left: 100, remaining: 25050, limit: 25000 },
+  }).googleAiCredits;
+  assert.equal(full.value, "100%");
+  assert.equal(full.extra, "残り 25,050 / 25,000 クレジット");
+});
+
 test("provider columns keep their order and Dots uses capacity instead of a percentage", () => {
   const dots = { jobs: 2, capacity: 6, running: true, time: iso(end) };
   const meters = page.buildMeters({ dots });
@@ -150,7 +181,10 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(groups, {
     Anthropic: ["duetDay", "duetWeek", "claude"],
-    Google: ["geminiFiveHour", "geminiWeek", "antigravity", "colab", "kaggleGpu", "gcp"],
+    Google: [
+      "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek", "googleAiCredits",
+      "antigravity", "colab", "kaggleGpu", "gcp",
+    ],
     OpenAI: ["codex", "dots"],
     Cognition: ["devin"],
     Meta: ["muse"],
