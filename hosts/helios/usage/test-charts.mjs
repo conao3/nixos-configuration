@@ -427,32 +427,35 @@ const start5h = end - 5 * hour;
 const labels5h = `<span>${page.fmt(start5h)}</span><span>${page.fmt(end)}</span>`;
 const crossing = '<stop offset="0.5" stop-color="var(--blue)"/><stop offset="0.5" stop-color="var(--red)"/>';
 
-test("Boundless rate warns only above refill and rejects invalid measurements", () => {
+test("Boundless net rate assumes constant refill in $/min and warns below zero", () => {
   const meter = (rate, refill = 3) =>
     page.buildMeters({ boundlessRate: { ...boundless, rate, refill } }).boundlessRate;
-  assert.equal(meter(0).value, "$0.00/時");
+  assert.equal(meter(0).value, "+$0.050/分");
   assert.equal(meter(0).tone, "var(--blue)");
+  assert.equal(meter(3).value, "$0.000/分");
   assert.equal(meter(3).tone, "var(--blue)");
-  assert.equal(meter(3.25).value, "$3.25/時");
+  assert.equal(meter(3.25).value, "-$0.004/分");
   assert.equal(meter(3.25).tone, "var(--red)");
-  assert.equal(meter(3.25).next, "回復 $3/時 · 15分平均");
-  assert.equal(meter(3.25).extra, "回復速度の 108%");
+  assert.equal(meter(3.25).next, "回復 $0.05/分 ($3/時) · 15分平均");
+  assert.equal(meter(3.25).extra, "消費 $0.054/分");
+  assert.equal(meter(0, 9).value, "+$0.150/分");
   assert(meter(undefined).missing);
   assert(meter(3, 0).missing);
 });
 
-test("Boundless rate crosses the refill guide and rescales to visible peaks", () => {
+test("Boundless net rate crosses zero and rescales to deep bursts", () => {
   const d = { ...boundless, rate: 4, rateHistory: [[start5h - 1, 99, null], [start5h, 2, null]] };
   const plot = page.plot(page.buildMeters({ boundlessRate: d }).boundlessRate, true);
   assert(plot.includes(labels5h));
   assert.equal(guide(plot), "M3 32.00H317");
   assert(plot.includes('stroke-dasharray="3 3"'));
   assert(plot.includes(crossing));
-  assert(plot.includes('points="3.00 41.33 317.00 22.67"'));
+  // net goes from +1/60 (above zero, blue) to -1/60 (below zero, red).
+  assert(plot.includes('points="3.00 22.67 317.00 41.33"'));
   assert.equal(d.rateHistory.length, 2);
   const peak = page.rateChart("Rate", { ...d, rate: 12 });
-  assert.equal(guide(peak), "M3 47.27H317");
-  assert(peak.includes('317.00 9.09"'));
+  assert.equal(guide(peak), "M3 17.02H317");
+  assert(peak.includes('317.00 56.09"'));
   assert.equal(page.rateReadings({ ...d, rateHistory: [[end, 4, null]] }).length, 1);
 });
 
@@ -467,8 +470,8 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
   const jar = meter(1.5, 3, fullAt);
   assert.equal(jar.value, "50%");
   assert.equal(jar.extra, "残り $1.50 / $3");
-  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 $3/時");
-  assert.equal(meter(0).next, "満タン · 回復 $3/時");
+  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 $0.05/分");
+  assert.equal(meter(0).next, "満タン · 回復 $0.05/分");
   for (const limit of [3, 9]) {
     assert.equal(meter(limit * 80 / 100, limit).tone, "var(--blue)");
     const low = meter(limit * 0.8001, limit);
