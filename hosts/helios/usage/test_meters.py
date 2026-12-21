@@ -9,6 +9,8 @@ import collect
 from collect import record, update_browser
 from meters import (
     cached_gemini_base_path,
+    colab,
+    colab_meter,
     gemini,
     gemini_meter,
     reset_at,
@@ -286,13 +288,94 @@ class ApiTests(unittest.TestCase):
             f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
-        keys = ("boundlessRate", "boundlessBucket", "nexus")
+        keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu")
         self.output.write_text(json.dumps({"items": {k: {"time": self.stamp} for k in keys}}))
         self.api.side_effect = OSError()
         with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browser"), patch("collect.update_duet"),
+              patch("collect.fetch_modal", side_effect=OSError()),
+              patch("collect.fetch_kaggle", side_effect=OSError()),
               patch("collect.sys.stderr")):
             collect.update(widget, self.output, None)
         items = json.loads(self.output.read_text())["items"]
         for key in keys:
             self.assertEqual(items[key], {"time": self.stamp, "error": True})
+
+
+class ComputeTests(unittest.TestCase):
+    stamp = "2026-12-21T05:15:00+00:00"
+
+    @patch("collect.now", return_value=stamp)
+    @patch("collect.get")
+    def test_modal_calendar_month(self, get, now):
+        get.return_value = {
+            "adjustments": {"credits": "-26.84", "free_storage": "-10.24612161"},
+            "billed_cost": "1.23456",
+        }
+        self.assertEqual(collect.fetch_modal()["modal"], dict(
+            time=self.stamp, used=28.0746, limit=30, period=31 * 86400000,
+            reset="2027-01-01T00:00:00+00:00",
+        ))
+        get.assert_called_once_with("modal", "billing", "summary", "--json")
+        now.return_value = "2028-02-29T23:59:59+00:00"
+        get.return_value["adjustments"]["credits"] = "-0E-8"
+        get.return_value["billed_cost"] = "0E-8"
+        modal = collect.fetch_modal()["modal"]
+        self.assertEqual(modal["period"], 29 * 86400000)
+        self.assertEqual(modal["used"], 0)
+        get.return_value["billed_cost"] = "NaN"
+        with self.assertRaises(ValueError):
+            collect.fetch_modal()
+
+    @patch("pathlib.Path.read_text", return_value=" mock\n")
+    @patch("collect.api_json")
+    def test_kaggle_gpu(self, api, read):
+        reset = "2026-12-26T00:00:00Z"
+        gpu = {
+            "totalTimeAllowed": {"seconds": 216000},
+            "timeUsed": {"seconds": 3599, "nanos": 500000000},
+            "timeReserved": {"seconds": 1800, "nanos": 500000000},
+        }
+        api.return_value = {"quotaRefreshTime": reset, "gpuQuota": gpu}
+        quota = collect.fetch_kaggle()["kaggleGpu"]
+        api.assert_called_once_with("https://www.kaggle.com/api/v1/kernels/quota", "mock")
+        self.assertEqual(quota["reset"], reset)
+        self.assertEqual(quota["period"], 7 * 86400000)
+        self.assertEqual(quota["left"], 97.5)
+        self.assertEqual((quota["usedHours"], quota["limitHours"]), (1.5, 60))
+        self.assertEqual(collect.duration_seconds(gpu["timeUsed"]), 3599.5)
+        for total in (0, -1, "NaN", "inf"):
+            gpu["totalTimeAllowed"]["seconds"] = total
+            with self.assertRaises(ValueError):
+                collect.fetch_kaggle()
+        read.return_value = "  "
+        api.reset_mock()
+        with self.assertRaises(ValueError):
+            collect.fetch_kaggle()
+        api.assert_not_called()
+
+    def test_colab_history_and_failure(self):
+        now = dt.datetime.fromisoformat(self.stamp)
+        state = {"items": {}}
+        for day in (0, 1, 61):
+            payload = {"ccu": [2502.653 - day, 1.256, 2, ["H100"]]}
+            sample = colab_meter(payload, now + dt.timedelta(days=day))["colab"]
+            record(state["items"], "colab", sample)
+        self.assertEqual((sample["grant"], sample["rate"], sample["assignments"]), (2000, 1.26, 2))
+        self.assertNotIn("rateHistory", sample)
+        history = [[collect.ms(self.stamp) + day * 86400000, 2502.65 - day, None] for day in (1, 61)]
+        self.assertEqual(sample["balanceHistory"], history)
+        update_browser(state, "colabAttempt", ("colab",), lambda: {})
+        self.assertTrue(state["items"]["colab"]["error"])
+        self.assertEqual(state["items"]["colab"]["balanceHistory"], history)
+        for bad in (None, [], [-1, 0, 0], [1, float("inf"), 0], [1, 0, -1], [float("nan"), 0, 0]):
+            with self.assertRaises(ValueError):
+                colab_meter({"ccu": bad}, now)
+
+    @patch("meters.google_email", return_value="test@example.org")
+    @patch("meters.cached_gemini_base_path", return_value="/u/2")
+    @patch("meters.read_meters")
+    def test_colab_cached_account_then_scan(self, read, cache, email):
+        read.side_effect = [None, None, None, {"ccu": [10, 0, 0], "zone": "UTC"}]
+        self.assertEqual(colab()["colab"]["balance"], 10)
+        self.assertEqual([call.args[0].split("=")[-1] for call in read.call_args_list], ["2", "0", "1", "3"])

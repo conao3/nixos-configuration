@@ -1,7 +1,8 @@
-"""Read Gemini app limits and Duet credits in the local Chrome profile."""
+"""Read Gemini app limits, Colab balance and Duet credits in the local Chrome profile."""
 
 import datetime as dt
 import json
+import math
 import re
 import subprocess
 import sys
@@ -213,11 +214,71 @@ def save_gemini_base_path(email, base_path, path=GEMINI_BASE_CACHE):
         pass
 
 
-def gemini():
+def google_email():
     profile = Path.home() / ".local/share/cwire/gemini/conao3/profile.json"
     email = json.loads(profile.read_text())["Email"].lower()
     if "@" not in email:
         raise ValueError("Missing Gemini account")
+    return email
+
+
+READ_COLAB = r"""async () => {
+  const account = EXPECTED_ACCOUNT;
+  for (let i = 0; i < 20; i++) {
+    if (location.hostname !== "colab.research.google.com" || location.pathname.startsWith("/sorry"))
+      return null;
+    const active = [...document.querySelectorAll("a[aria-label]")].some(
+      a => a.ariaLabel.toLowerCase().split(/[\s(),]+/).includes(account)
+    );
+    if (active) {
+      const response = await fetch("/tun/m/ccu-info?authuser=" + EXPECTED_INDEX, {credentials: "include"});
+      if (!response.ok) return null;
+      const ccu = JSON.parse((await response.text()).replace(/^\)\]\}'\n/, ""));
+      return {ccu, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}"""
+
+
+def colab_meter(payload, now):
+    ccu = payload.get("ccu")
+    if not isinstance(ccu, list) or len(ccu) < 3:
+        raise ValueError("Missing Colab balance")
+    balance, rate, assignments = ccu[:3]
+    if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in ccu[:3]):
+        raise ValueError("Invalid Colab usage")
+    return {
+        "colab": dict(
+            time=now.isoformat(timespec="seconds"),
+            reset=None,
+            period=30 * 86400000,
+            balance=round(float(balance), 2),
+            grant=2000,
+            rate=round(float(rate), 2),
+            assignments=int(assignments),
+        )
+    }
+
+
+def colab():
+    email = google_email()
+    match = re.fullmatch(r"/u/(\d+)", cached_gemini_base_path(email) or "")
+    indices = [int(match[1])] if match else []
+    script = READ_COLAB.replace("EXPECTED_ACCOUNT", json.dumps(email))
+    for index in dict.fromkeys([*indices, 0, 1, 2, 3]):
+        result = read_meters(
+            f"https://colab.research.google.com/?authuser={index}",
+            script.replace("EXPECTED_INDEX", str(index)),
+        )
+        if result:
+            return colab_meter(result, dt.datetime.now(ZoneInfo(result["zone"])))
+    raise ValueError("Colab usage unavailable")
+
+
+def gemini():
+    email = google_email()
     script = READ_GEMINI.replace("EXPECTED_ACCOUNT", json.dumps(email))
     base_path = cached_gemini_base_path(email)
     result = None
@@ -245,6 +306,9 @@ def gemini():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["colab"]:
+        print(json.dumps(colab()))
+        sys.exit(0)
     if sys.argv[1:] == ["gemini"]:
         print(json.dumps(gemini()))
         sys.exit(0)

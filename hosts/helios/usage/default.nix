@@ -25,6 +25,7 @@ in
     unitConfig.ConditionUser = "conao";
     path = [
       pkgs.gh
+      pkgs.modal
       inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default
       cwire
     ];
