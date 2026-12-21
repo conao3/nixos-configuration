@@ -497,7 +497,7 @@
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、1 分間隔で表示します。使用率 80% 超で赤くなります。
-      Board は直近 24 時間のタスク数を、Open は青、Running は緑の 2 本の折れ線で表示します。
+      Board は直近 24 時間のタスク数を、Running は緑、Open は青の 2 本の折れ線で表示します。
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
@@ -531,7 +531,7 @@
           ["eosMem", "Eos Memory", "使用率"],
           ["heliosCpu", "Helios CPU", "使用率"],
           ["heliosMem", "Helios Memory", "使用率"],
-          ["board", "Board", "Open / Run"],
+          ["board", "Board", "Run / Open"],
         ],
       },
       {
@@ -692,7 +692,7 @@
       },
       board: {
         kind: "board",
-        about: "Vercel Board の直近 24 時間のタスク推移。青が Open (waiting + ready)、緑が Running (claimed)",
+        about: "Vercel Board の直近 24 時間のタスク推移。緑が Running (claimed)、青が Open (waiting + ready)",
       },
       heliosMem: {
         kind: "quota",
@@ -1092,10 +1092,10 @@
     }
     function describeReading(key, spec, d, note) {
       if (spec.kind === "board") return {
-        value: `<span style="color:var(--blue)">${Math.round(d.open)}</span><span style="color:var(--mute)"> / </span><span style="color:#7ee787">${Math.round(d.running)}</span>`,
+        value: `<span style="color:#7ee787">${Math.round(d.running)}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${Math.round(d.open)}</span>`,
         tone: "var(--blue)",
         next: "直近24時間",
-        extra: `<span style="color:var(--blue)">Open ${Math.round(d.open)}</span>　<span style="color:#7ee787">Running ${Math.round(d.running)}</span>` +
+        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Open ${Math.round(d.open)}</span>` +
           (Number.isFinite(d.blocked) && d.blocked > 0 ? `　<span style="color:var(--red)">Blocked ${Math.round(d.blocked)}</span>` : ""),
       };
       if (spec.kind === "aws") {
