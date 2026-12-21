@@ -156,6 +156,9 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Meta: ["muse"],
     Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexus"],
+    Vercel: ["vercelGateway"],
+    Exa: ["exa"],
+    AWS: ["awsPersonal", "awsCompany"],
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
@@ -613,4 +616,49 @@ test("GCP plots one week of cost without a pace guide", () => {
       assert(plot.includes(`stroke="${m.tone}"`));
     }
   }
+});
+
+test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
+  const period = 30 * 24 * hour;
+  for (const [key, balance] of [["vercelGateway", 8], ["exa", 20]]) {
+    const data = {
+      ...sample, period, balance, used: 7, expiring: 10,
+      balanceHistory: [[end - period - 1, 99], [end - period, 1]],
+    };
+    const meter = (balance) => page.buildMeters({ [key]: { ...data, balance } })[key];
+    const m = meter(balance);
+    assert.equal(m.value, page.dollars(balance));
+    assert.equal(meter(2).tone, "var(--blue)");
+    assert.equal(meter(1.99).tone, "var(--red)");
+    assert.match(m.next, key === "exa" ? /うち \$10.00 は .* 期限/ : /有料\+無料/);
+    const plot = page.plot(m, true);
+    assert.equal(guide(plot), "");
+    assert.match(plot, /<polyline points="3.00 [\d.]+ 317.00 [\d.]+"/);
+    assert(plot.includes(page.fmt(end - period)));
+    assert.match(plot, /linearGradient/);
+  }
+});
+
+test("AWS spend rises against the entire UTC month and rescales above budget", () => {
+  const start = Date.parse("2026-12-01T00:00Z");
+  const reset = Date.parse("2027-01-01T00:00Z");
+  const data = { time: iso(end), reset: iso(reset), period: reset - start, budget: 10 };
+  const meter = (key, spent, spentHistory) =>
+    page.buildMeters({ [key]: { ...data, spent, spentHistory } })[key];
+  const personal = meter("awsPersonal", 9.51, [[start - 1, 100], [start + 24 * hour, 0]]);
+  const company = meter("awsCompany", 0.06);
+  assert.equal(personal.value, "$9.51");
+  assert.equal(personal.tone, "var(--red)");
+  assert.equal(company.value, "$0.06");
+  assert.equal(company.tone, "var(--blue)");
+  assert.match(company.extra, /均等目安 \$5.81/);
+  assert.equal(guide(page.plot(company)), "M3.00 60.00L317.00 4.00");
+  assert.match(page.plot(company), /<circle /);
+  const plot = page.plot(personal, true);
+  assert(plot.includes(page.fmt(start)) && plot.includes(page.fmt(reset)));
+  assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
+  assert.equal(guide(plot), "M3.00 60.00L317.00 6.47");
+  const over = page.plot(meter("awsCompany", 20, [[start, 0]]));
+  assert.equal(guide(over), "M3.00 60.00L317.00 34.55");
+  assert.match(over, /<polyline points="3.00 60.00 [\d.]+ 9.09"/);
 });

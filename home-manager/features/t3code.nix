@@ -367,6 +367,9 @@ in
       "kaggle-api-token" = { };
       "elevenlabs-api-key" = { };
       "fish-audio-api-key" = { };
+      "vercel-ai-gateway-key" = { };
+      "aws-conao3-billing-creds" = { };
+      "aws-sancode-billing-creds" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b" = { };
       "cgpu-modal-endpoint-qwen3-8-27b" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" = { };
@@ -399,8 +402,8 @@ in
     # home.file sources. Link them into place after activation instead.
     linkAgentSecrets = lib.mkIf isNixos (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.kaggle
-        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.kaggle
+        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.config/sanrecap /home/conao/.config/aws-billing /home/conao/.kaggle
+        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.config/sanrecap /home/conao/.config/aws-billing /home/conao/.kaggle
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."cgpu-modal-api-key".path
         } /home/conao/.config/cgpu/modal/api-key
@@ -421,6 +424,15 @@ in
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."fish-audio-api-key".path
         } /home/conao/.config/fish-audio/api-key
+        $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."vercel-ai-gateway-key".path
+        } /home/conao/.config/sanrecap/ai-gateway.key
+        $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."aws-conao3-billing-creds".path
+        } /home/conao/.config/aws-billing/conao3.json
+        $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."aws-sancode-billing-creds".path
+        } /home/conao/.config/aws-billing/sancode.json
       ''
     );
 

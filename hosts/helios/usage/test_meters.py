@@ -12,6 +12,7 @@ from meters import (
     cached_gemini_base_path,
     colab,
     colab_meter,
+    fetch_exa,
     gemini,
     gemini_meter,
     reset_at,
@@ -373,6 +374,7 @@ class ApiTests(unittest.TestCase):
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
         keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
+        keys += ("vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
         self.output.write_text(json.dumps({"items": {k: previous for k in keys}}))
         self.api.side_effect = OSError()
@@ -381,6 +383,8 @@ class ApiTests(unittest.TestCase):
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
+              patch("collect.fetch_vercel_gateway", side_effect=OSError()),
+              patch("collect.fetch_aws_budget", side_effect=OSError()),
               patch("collect.fetch_kaggle", side_effect=OSError()),
               patch("collect.fetch_gcp") as gcp, patch("collect.time.time") as clock,
               patch("collect.sys.stderr")):
@@ -483,3 +487,76 @@ class ComputeTests(unittest.TestCase):
         read.side_effect = [None, None, None, {"ccu": [10, 0, 0], "zone": "UTC"}]
         self.assertEqual(colab()["colab"]["balance"], 10)
         self.assertEqual([call.args[0].split("=")[-1] for call in read.call_args_list], ["2", "0", "1", "3"])
+
+
+class BillingTests(unittest.TestCase):
+    @patch("collect.api_json")
+    def test_gateway(self, api):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "key"
+            path.write_text("example\n")
+            api.return_value = {"balance": "8.00032587", "total_used": "6.99967413"}
+            data = collect.fetch_vercel_gateway(path)["vercelGateway"]
+            api.assert_called_once_with("https://ai-gateway.vercel.sh/v1/credits", key="example")
+            self.assertEqual((data["balance"], data["used"]), (8.0003, 6.9997))
+            self.assertEqual(data["period"], 30 * 86400000)
+            items = {}
+            record(items, "vercelGateway", data)
+            self.assertEqual(data["balanceHistory"], [[collect.ms(data["time"]), 8.0003, None]])
+            api.return_value = {"balance": "0"}
+            self.assertEqual(collect.fetch_vercel_gateway(path)["vercelGateway"]["used"], 0)
+
+    @patch("meters.read_meters")
+    def test_exa(self, read):
+        expiry = "2027-01-01T08:00:00+00:00"
+        read.return_value = dict(availableCents=2000, expiringCredits=[
+            dict(balanceCents=500, expiresAt="2027-02-01T08:00:00Z"),
+            dict(balanceCents=0, expiresAt="2026-12-01T08:00:00Z"),
+            dict(balanceCents=1000, expiresAt=expiry),
+        ])
+        data = fetch_exa()["exa"]
+        self.assertEqual(read.call_args.args[0], "https://dashboard.exa.ai/billing")
+        self.assertEqual((data["balance"], data["expiring"], data["reset"]), (20, 10, expiry))
+        record({}, "exa", data)
+        self.assertEqual(data["balanceHistory"], [[collect.ms(data["time"]), 20, collect.ms(expiry)]])
+        read.return_value = dict(availableCents=-1, expiringCredits=[])
+        data = fetch_exa()["exa"]
+        self.assertEqual((data["balance"], data["expiring"], data["reset"]), (0, 0, None))
+
+    @patch("collect.now", return_value="2026-12-19T00:00:00+00:00")
+    @patch("collect.urllib.request.urlopen")
+    def test_aws(self, urlopen, now):
+        # Reference signatures from botocore SigV4Auth with fixed example credentials.
+        cases = [
+            ("awsPersonal", "111111111111", "9.514", 9.51,
+             "060483a63809d6b99dfdabaf6d8bed84ef3dc8b8d1973673b9e29db4eaa588ce"),
+            ("awsCompany", "222222222222", "0.06", 0.06,
+             "463eda3e547435feac932cb3353c08170f6625e6039a4728c7b9346a99b0f8d0"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "credentials"
+            response = urlopen.return_value.__enter__.return_value
+            for key, account, amount, expected, signature in cases:
+                path.write_text(json.dumps(dict(account_id=account, access_key_id="example",
+                                                secret_access_key="secret")))
+                response.read.return_value = json.dumps({"Budgets": [
+                    {"TimeUnit": "DAILY", "BudgetType": "COST"},
+                    {"TimeUnit": "MONTHLY", "BudgetType": "COST",
+                     "CalculatedSpend": {"ActualSpend": {"Amount": amount}}},
+                ]})
+                data = collect.fetch_aws_budget(path, key)[key]
+                req = urlopen.call_args.args[0]
+                self.assertEqual(req.full_url, "https://budgets.amazonaws.com/")
+                self.assertEqual(req.get_method(), "POST")
+                self.assertEqual(json.loads(req.data), {"AccountId": account})
+                self.assertEqual(req.get_header("X-amz-target"), "AWSBudgetServiceGateway.DescribeBudgets")
+                self.assertEqual(req.get_header("Authorization"),
+                                 "AWS4-HMAC-SHA256 Credential=example/20261219/us-east-1/budgets/aws4_request, "
+                                 "SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=" + signature)
+                reset = "2027-01-01T00:00:00+00:00"
+                self.assertEqual(data, dict(time=now.return_value, reset=reset, period=31 * 86400000,
+                                            spent=expected, budget=10.0))
+                record({}, key, data)
+                self.assertEqual(data["spentHistory"], [[collect.ms(data["time"]), expected, collect.ms(reset)]])
+            response.read.return_value = '{"Budgets":[{}]}'
+            self.assertEqual(collect.fetch_aws_budget(path, key)[key]["spent"], 0)

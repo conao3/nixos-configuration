@@ -1,6 +1,7 @@
 import base64
 import datetime
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -76,6 +77,8 @@ def record(items, key, sample):
         cutoff = at - sample["period"]
     elif "balance" in sample and "left" not in sample:
         field, value = "balanceHistory", "balance"
+    elif "spent" in sample:
+        field, value = "spentHistory", "spent"
     elif "rate" in sample:
         field, value = "rateHistory", "rate"
     elif "used" in sample:
@@ -320,6 +323,71 @@ def fetch_boundless(output):
     }
 
 
+VERCEL_AI_GATEWAY_KEY_PATH = Path.home() / ".config/sanrecap/ai-gateway.key"
+AWS_CONAO3_CREDS_PATH = Path.home() / ".config/aws-billing/conao3.json"
+AWS_SANCODE_CREDS_PATH = Path.home() / ".config/aws-billing/sancode.json"
+
+
+def calendar_month(stamp):
+    current = datetime.datetime.fromisoformat(stamp)
+    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_month = (month_start + datetime.timedelta(days=32)).replace(day=1)
+    period = int((next_month - month_start).total_seconds() * 1000)
+    reset = next_month.isoformat(timespec="seconds")
+    return reset, period
+
+
+def fetch_vercel_gateway(key_path=VERCEL_AI_GATEWAY_KEY_PATH):
+    data = api_json("https://ai-gateway.vercel.sh/v1/credits", key=key_path.read_text().strip())
+    balance = float(data["balance"])
+    used = float(data.get("total_used") or 0)
+    if not math.isfinite(balance) or not math.isfinite(used):
+        raise ValueError("Invalid gateway credits")
+    return {"vercelGateway": dict(time=now(), reset=None, period=30 * 86400000,
+                                  balance=round(balance, 4), used=round(used, 4))}
+
+
+def fetch_aws_budget(creds_path, key, budget=10.0):
+    creds = json.loads(creds_path.read_text())
+    stamp = now()
+    timestamp = datetime.datetime.fromisoformat(stamp).strftime("%Y%m%dT%H%M%SZ")
+    date = timestamp[:8]
+    host = "budgets.amazonaws.com"
+    payload = json.dumps({"AccountId": creds["account_id"]}).encode()
+    headers = {
+        "content-type": "application/x-amz-json-1.1",
+        "host": host,
+        "x-amz-date": timestamp,
+        "x-amz-target": "AWSBudgetServiceGateway.DescribeBudgets",
+    }
+    signed = ";".join(sorted(headers))
+    canonical = "".join(f"{k}:{headers[k]}\n" for k in sorted(headers))
+    request = "\n".join(["POST", "/", "", canonical, signed, hashlib.sha256(payload).hexdigest()])
+    scope = f"{date}/us-east-1/budgets/aws4_request"
+    digest = hashlib.sha256(request.encode()).hexdigest()
+    message = f"AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{digest}"
+    signing_key = ("AWS4" + creds["secret_access_key"]).encode()
+    for part in scope.split("/"):
+        signing_key = hmac.digest(signing_key, part.encode(), "sha256")
+    signature = hmac.digest(signing_key, message.encode(), "sha256").hex()
+    req = urllib.request.Request(f"https://{host}/", data=payload, headers=headers)
+    req.add_unredirected_header("Authorization", (
+        f"AWS4-HMAC-SHA256 Credential={creds['access_key_id']}/{scope}, "
+        f"SignedHeaders={signed}, Signature={signature}"
+    ))
+    with urllib.request.urlopen(req, timeout=18) as response:
+        budgets = json.load(response)["Budgets"]
+    selected = next((b for b in budgets if b.get("TimeUnit") == "MONTHLY"
+                     and b.get("BudgetType") == "COST"), budgets[0])
+    spend = selected.get("CalculatedSpend")
+    actual = float(spend["ActualSpend"]["Amount"]) if spend else 0.0
+    if not math.isfinite(actual):
+        raise ValueError("Invalid AWS spend")
+    reset, period = calendar_month(stamp)
+    return {key: dict(time=stamp, reset=reset, period=period,
+                      spent=round(max(0.0, actual), 2), budget=float(budget))}
+
+
 def fetch_modal():
     data = get("modal", "billing", "summary", "--json")
     adjustments = data["adjustments"]
@@ -329,11 +397,7 @@ def fetch_modal():
     if not math.isfinite(billed) or not math.isfinite(used):
         raise ValueError("Invalid Modal billing summary")
     stamp = now()
-    current = datetime.datetime.fromisoformat(stamp)
-    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    next_month = (month_start + datetime.timedelta(days=32)).replace(day=1)
-    period = int((next_month - month_start).total_seconds() * 1000)
-    reset = next_month.isoformat(timespec="seconds")
+    reset, period = calendar_month(stamp)
     return {"modal": dict(time=stamp, reset=reset, period=period, used=round(used, 4), limit=30)}
 
 
@@ -523,6 +587,9 @@ def update(widget, output, script):
         }
         futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
         futures[("nexus",)] = pool.submit(fetch_nexus)
+        futures[("vercelGateway",)] = pool.submit(fetch_vercel_gateway)
+        for key, path in (("awsPersonal", AWS_CONAO3_CREDS_PATH), ("awsCompany", AWS_SANCODE_CREDS_PATH)):
+            futures[(key,)] = pool.submit(fetch_aws_budget, path, key)
         futures[("modal",)] = pool.submit(fetch_modal)
         futures[("elevenLabs",)] = pool.submit(fetch_elevenlabs)
         futures[("fishAudio",)] = pool.submit(fetch_fish_audio)
@@ -561,6 +628,12 @@ def update(widget, output, script):
         "geminiAttempt",
         ("geminiFiveHour", "geminiWeek"),
         lambda: get(sys.executable, script, "gemini"),
+    )
+    update_browser(
+        state,
+        "exaAttempt",
+        ("exa",),
+        lambda: get(sys.executable, script, "exa"),
     )
     update_browser(
         state,

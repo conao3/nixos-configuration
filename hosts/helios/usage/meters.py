@@ -1,4 +1,4 @@
-"""Read Gemini app limits, Colab balance and Duet credits in the local Chrome profile."""
+"""Read Gemini app limits, Colab and Exa balances and Duet credits in the local Chrome profile."""
 
 import datetime as dt
 import json
@@ -245,7 +245,7 @@ READ_COLAB = r"""async () => {
 def colab_meter(payload, now):
     ccu = payload.get("ccu")
     if not isinstance(ccu, list) or len(ccu) < 3:
-        raise ValueError("Missing Colab balance")
+        raise ValueError("Missing Colab and Exa balances")
     balance, rate, assignments = ccu[:3]
     if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in ccu[:3]):
         raise ValueError("Invalid Colab usage")
@@ -305,7 +305,29 @@ def gemini():
     }
 
 
+def fetch_exa():
+    data = read_meters("https://dashboard.exa.ai/billing", """async () => {
+        if (location.origin !== "https://dashboard.exa.ai") throw Error("Exa login required");
+        const response = await fetch("/api/get-credits");
+        if (!response.ok) throw Error("Exa credits unavailable");
+        return response.json();
+    }""")
+    balance = round(max(0, int(data["availableCents"])) / 100, 2)
+    entry = min(
+        (c for c in data.get("expiringCredits") or [] if c["balanceCents"] > 0),
+        key=lambda c: dt.datetime.fromisoformat(c["expiresAt"]),
+        default=None,
+    )
+    stamp = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    return {"exa": dict(time=stamp, reset=entry["expiresAt"] if entry else None,
+                        period=30 * 86400000, balance=balance,
+                        expiring=round(entry["balanceCents"] / 100, 2) if entry else 0.0)}
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["exa"]:
+        print(json.dumps(fetch_exa()))
+        sys.exit(0)
     if sys.argv[1:] == ["colab"]:
         print(json.dumps(colab()))
         sys.exit(0)
