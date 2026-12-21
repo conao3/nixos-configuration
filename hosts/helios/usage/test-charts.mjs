@@ -475,7 +475,7 @@ test("Boundless net rate assumes constant refill in cents/min and warns below ze
   assert.equal(meter(3).tone, "var(--blue)");
   assert.equal(meter(3.25).value, "-0.4¢/分");
   assert.equal(meter(3.25).tone, "var(--red)");
-  assert.equal(meter(3.25).next, "回復 5¢/分 ($3/時) · 15分平均");
+  assert.equal(meter(3.25).next, "回復 5¢/分 ($3/時)、15分平均");
   assert.equal(meter(3.25).extra, "消費 5.4¢/分");
   assert.equal(meter(0, 9).value, "+15.0¢/分");
   assert(meter(undefined).missing);
@@ -509,8 +509,8 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
   const jar = meter(1.5, 3, fullAt);
   assert.equal(jar.value, "50%");
   assert.equal(jar.extra, "残り $1.50 / $3");
-  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 5¢/分");
-  assert.equal(meter(0).next, "満タン · 回復 5¢/分");
+  assert.equal(jar.next, page.fmt(fullAt) + " 満タン、回復 5¢/分");
+  assert.equal(meter(0).next, "満タン、回復 5¢/分");
   for (const limit of [3, 9]) {
     assert.equal(meter(limit * 80 / 100, limit).tone, "var(--blue)");
     const low = meter(limit * 0.8001, limit);
@@ -527,7 +527,7 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
 test("Nexus shows monthly balance and only paces a short window with a reset", () => {
   const nexus = { ...sample, period: 8 * 24 * hour, left: 99.96 };
   const monthly = page.buildMeters({ nexus }).nexus;
-  assert.equal(monthly.title, "Nexus · 月間");
+  assert.equal(monthly.title, "Nexus (月間)");
   assert.equal(monthly.value, "100%");
   assert.equal(monthly.next, page.fmt(nexus.reset) + " リセット");
   assert.equal(monthly.extra, "");
@@ -538,7 +538,7 @@ test("Nexus shows monthly balance and only paces a short window with a reset", (
   const shortReset = iso(end + 2 * hour);
   const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
   assert.match(m.extra, /var\(--red\)/);
-  assert.ok(m.extra.endsWith(page.fmt(shortReset) + " リセット"));
+  assert.ok(m.extra.endsWith(`(${page.fmt(shortReset)} リセット)`));
 });
 
 test("Colab shows carried units, current assignments and the low balance threshold", () => {
@@ -546,9 +546,9 @@ test("Colab shows carried units, current assignments and the low balance thresho
     page.buildMeters({ colab: { time: iso(end), balance, ...props } }).colab;
   const idle = meter(2502.65);
   assert.equal(idle.value, "2,503 CU");
-  assert.equal(idle.next, "月 2,000 CU 付与 · 稼働 0 件");
+  assert.equal(idle.next, "月 2,000 CU 付与、稼働 0 件");
   assert.equal(idle.extra, "残高 2502.65 CU");
-  assert.equal(meter(200, { assignments: 2, rate: 3.5 }).next, "稼働 2 件 · 3.50 CU/時");
+  assert.equal(meter(200, { assignments: 2, rate: 3.5 }).next, "稼働 2 件、3.50 CU/時");
   assert.equal(meter(200).tone, "var(--blue)");
   assert.equal(meter(199.99).tone, "var(--red)");
   assert(meter(-1).missing);
@@ -629,11 +629,11 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
   assert.equal(full.value, "$5.00");
   assert.equal(full.tone, "var(--blue)");
   assert.equal(full.next, `${page.fmt(iso(reset))} 補充`);
-  assert.equal(gcp({ pending: true }).next, `初回集計待ち · ${full.next}`);
+  assert.equal(gcp({ pending: true }).next, `初回集計待ち、${full.next}`);
   assert.equal(gcp({ spent: 2.9 }).tone, "var(--blue)");
   const covered = gcp({ spent: 3, credit: 3 });
   assert.equal(covered.tone, "var(--red)");
-  assert.equal(covered.extra, "当月課金 $3.00 / $5 · 均等目安 $2.10 · クレジット適用 $3.00 / 実費 $0.00");
+  assert.equal(covered.extra, "当月課金 $3.00 / $5、均等目安 $2.10、クレジット適用 $3.00 / 実費 $0.00");
   const over = gcp({ spent: 6.2, net: 6.2 });
   assert.equal(over.value, "-$1.20");
   assert.equal(over.tone, "var(--red)");
@@ -684,7 +684,7 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.equal(overspent.value, "-$2.34");
   assert.equal(overspent.tone, "var(--red)");
   assert.match(company.next, /補充$/);
-  assert.match(company.extra, /当月課金 \$0\.06 \/ \$10 · 均等目安 \$4\.19/);
+  assert.match(company.extra, /当月課金 \$0\.06 \/ \$10、均等目安 \$4\.19/);
   // Right edge is latest measurement (same as every other subscription chart).
   assert.match(guide(page.plot(company)), / 4\.00L317\.00 36\.52$/);
   assert.doesNotMatch(page.plot(company), /<circle /);
@@ -901,4 +901,8 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
       /NaN|undefined|Infinity|<circle/);
   }
   assert.equal(opened, rows.length);
+});
+
+test("UI HTML contains no middle dots or em dashes", () => {
+  assert.doesNotMatch(html, /[\u00b7\u30fb\u2014]/);
 });
