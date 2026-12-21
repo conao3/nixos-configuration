@@ -77,6 +77,8 @@ class GeometryAndParsingTests(unittest.TestCase):
         self.assertEqual(rs.normalize_argv(["copy-latest"]), ["copy-latest"])
         self.assertEqual(rs.normalize_argv(["latest", "--path"]), ["latest", "--path"])
         self.assertEqual(rs.normalize_argv(["toggle", "--full"]), ["toggle", "--full"])
+        self.assertEqual(rs.normalize_argv(["sources"]), ["sources"])
+        self.assertEqual(rs.normalize_argv(["--system-audio"]), ["start", "--system-audio"])
 
 
 class FfmpegCommandTests(unittest.TestCase):
@@ -106,15 +108,76 @@ class FfmpegCommandTests(unittest.TestCase):
             output=out,
             fps=30,
             crf=24,
-            audio_source="@DEFAULT_SOURCE@",
+            audio_sources=["@DEFAULT_SOURCE@"],
         )
         self.assertIn("pulse", cmd)
         self.assertIn("@DEFAULT_SOURCE@", cmd)
         self.assertIn("aac", cmd)
+        self.assertIn("-af", cmd)
+        self.assertNotIn("-filter_complex", cmd)
         self.assertNotIn("-an", cmd)
         self.assertEqual(cmd[cmd.index("-framerate") + 1], "30")
         self.assertEqual(cmd[cmd.index("-g") + 1], "30")
         self.assertEqual(cmd[cmd.index("-crf") + 1], "24")
+
+    def test_command_with_system_and_mic_mixes_audio(self) -> None:
+        out = pathlib.Path("/tmp/rec.mp4")
+        cmd = rs.build_ffmpeg_command(
+            display=":0",
+            geometry=(1280, 720, 0, 0),
+            output=out,
+            audio_sources=["alsa_output.default.monitor", "@DEFAULT_SOURCE@"],
+        )
+        self.assertEqual(cmd.count("pulse"), 2)
+        self.assertIn("alsa_output.default.monitor", cmd)
+        self.assertIn("@DEFAULT_SOURCE@", cmd)
+        self.assertIn("-filter_complex", cmd)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[1:a][2:a]amix=inputs=2:duration=longest:normalize=0", fc)
+        self.assertIn("[aout]", cmd)
+        self.assertNotIn("-an", cmd)
+
+    def test_detect_default_monitor(self) -> None:
+        fake = mock.Mock(stdout="alsa_output.pci-0000_00_1f.3.analog-stereo\n")
+        with mock.patch("subprocess.run", return_value=fake):
+            self.assertEqual(
+                rs.detect_default_monitor(),
+                "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+            )
+        already = mock.Mock(stdout="sink.monitor\n")
+        with mock.patch("subprocess.run", return_value=already):
+            self.assertEqual(rs.detect_default_monitor(), "sink.monitor")
+        empty = mock.Mock(stdout="   \n")
+        with mock.patch("subprocess.run", return_value=empty):
+            with self.assertRaises(RuntimeError):
+                rs.detect_default_monitor()
+
+    def test_resolve_audio_sources(self) -> None:
+        parser = rs.build_parser()
+        with mock.patch.object(rs, "detect_default_monitor", return_value="sink0.monitor"):
+            self.assertEqual(rs.resolve_audio_sources(parser.parse_args(["start"])), [])
+            self.assertEqual(
+                rs.resolve_audio_sources(parser.parse_args(["start", "--system-audio"])),
+                ["sink0.monitor"],
+            )
+            self.assertEqual(
+                rs.resolve_audio_sources(parser.parse_args(["start", "--mic"])),
+                ["@DEFAULT_SOURCE@"],
+            )
+            self.assertEqual(
+                rs.resolve_audio_sources(
+                    parser.parse_args(["start", "--system-audio", "--audio"])
+                ),
+                ["sink0.monitor", "@DEFAULT_SOURCE@"],
+            )
+            self.assertEqual(
+                rs.resolve_audio_sources(
+                    parser.parse_args(
+                        ["start", "--system-audio-source", "custom.monitor", "--audio-source", "mic1"]
+                    )
+                ),
+                ["custom.monitor", "mic1"],
+            )
 
 
 class RecordingFolderTests(unittest.TestCase):
