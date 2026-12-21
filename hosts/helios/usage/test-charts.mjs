@@ -180,28 +180,28 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   const groups = {};
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
-    "Host", "Anthropic", "Google", "OpenAI", "Cognition", "Meta", "Boundless",
-    "Fireworks", "Vercel", "Exa", "AWS", "Modal", "ElevenLabs", "Fish Audio", "Apple",
+    "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
+    "Cognition", "AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
     Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem"],
     Anthropic: ["duetDay", "duetWeek", "claude"],
-    Google: [
-      "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek", "googleAiCredits",
-      "antigravity", "colab", "kaggleGpu", "gcp",
-    ],
     OpenAI: ["codex", "dots"],
-    Cognition: ["devin"],
-    Meta: ["muse"],
+    Google: [
+      "antigravity", "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek",
+      "googleAiCredits", "gcp", "colab", "kaggleGpu",
+    ],
     Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexus"],
+    Meta: ["muse"],
+    Cognition: ["devin"],
+    AWS: ["awsPersonal", "awsCompany"],
+    Apple: ["xcodeCloud"],
     Vercel: ["vercelGateway"],
     Exa: ["exa"],
-    AWS: ["awsPersonal", "awsCompany"],
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
-    Apple: ["xcodeCloud"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -762,7 +762,7 @@ test("progressive loading prioritizes selection and patches only the arriving ce
     codex: sample,
     geminiWeek: sample,
   };
-  assert.deepEqual(Array.from(page.fetchOrder(items)), ["claude", "geminiWeek", "codex"]);
+  assert.deepEqual(Array.from(page.fetchOrder(items)), ["claude", "codex", "geminiWeek"]);
   const { deck, button, focused } = mockDeck();
   const history = times.map((t) => [t, 0, end + hour]);
   const full = page.buildMeters({ ...items, claude: { ...sample, history } }).claude;
@@ -792,7 +792,7 @@ test("progressive loading prioritizes selection and patches only the arriving ce
   const endpoints = [...points.slice(0, 2), ...points.slice(-2)];
   const withoutMiddle = page.cell(full).replaceAll(points.join(" "), endpoints.join(" "));
   assert.equal(button.outerHTML, withoutMiddle);
-  assert.deepEqual(Array.from(page.fetchOrder(page.mergeSummary(items))), ["geminiWeek", "codex"]);
+  assert.deepEqual(Array.from(page.fetchOrder(page.mergeSummary(items))), ["codex", "geminiWeek"]);
   assert.equal(page.mergeSummary(items, true).claude.history, undefined);
   for (const change of [{ error: true }, { time: iso(end + hour) }])
     assert.equal(page.mergeSummary({ claude: { ...sample, ...change } }).claude.history, undefined);
