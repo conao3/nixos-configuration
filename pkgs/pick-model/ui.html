@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pick-model ルート管理</title>
+<style>
+:root {
+  --canvas:#faf9f5; --soft:#f5f0e8; --card:#efe9de; --strong:#e8e0d2; --line:#e6dfd8;
+  --ink:#141413; --body:#3d3d3a; --muted:#6c6a64; --primary:#cc785c; --active:#a9583e;
+  --ok:#2e7d47; --warn:#a66a00; --bad:#b83232;
+  --mono:ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font:16px/1.65 -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+  background:var(--canvas); color:var(--body);
+}
+* {box-sizing:border-box}
+body,h1,h2,p,pre {margin:0}
+main,.bar {width:min(1380px,96%); margin:auto}
+header {position:sticky; top:0; z-index:2; background:var(--canvas); border-bottom:1px solid var(--line)}
+.row,.bar,nav {display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.bar {padding:14px 0}
+h1,h2,b,strong {color:var(--ink)}
+h1 {font-size:20px}
+h2 {font:700 23px var(--mono)}
+small,.hint,.badge,.summary {font-size:13.5px; color:var(--muted)}
+.badge {display:inline-block; background:var(--card); border-radius:20px; padding:2px 10px}
+.dirty {color:var(--active)}
+button,input,select,textarea {
+  font:inherit; font-size:15px; color:var(--body); background:var(--canvas); border:1px solid var(--line);
+  padding:6px 11px; border-radius:8px; min-width:0; max-width:100%;
+}
+button,select {cursor:pointer}
+button:hover:enabled {background:var(--strong)}
+button:disabled {opacity:.42; cursor:default}
+button[aria-pressed=true] {border-color:var(--primary); background:var(--card); color:var(--active)}
+:focus-visible {outline:2px solid var(--primary); outline-offset:2px}
+.primary {background:var(--primary); color:var(--ink); border-color:transparent; font-weight:700; min-width:84px}
+.primary:hover:enabled,.primary:active {background:var(--active); color:white}
+.push {margin-left:auto}
+#notice {white-space:pre-wrap; overflow-wrap:anywhere; max-height:20vh; overflow:auto; font-size:14px; color:var(--ok)}
+#notice:not(:empty) {width:96%; margin:auto; padding-bottom:10px}
+#notice.error,.bad {color:var(--bad)}
+#presets {background:var(--soft); border-radius:14px; margin:24px 0 16px; padding:16px}
+#presets b {margin-right:10px}
+label,article {font-size:15px}
+nav {flex-wrap:nowrap; overflow:auto; padding:4px 2px 10px}
+nav button {flex:none; text-align:left}
+nav small {display:block; max-width:155px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+section {margin:28px 0 40px}
+.heading {margin:0 0 12px}
+.heading p {font-size:14px; color:var(--muted)}
+.heading .summary {margin-left:auto; overflow-wrap:anywhere}
+article {border:1px solid var(--line); border-radius:12px; margin:9px 0; overflow-wrap:anywhere; background:var(--soft)}
+article.first {border-left:4px solid var(--ok)}
+.card {display:grid; grid-template-columns:90px minmax(170px,1.25fr) minmax(175px,1fr) 155px auto; gap:14px; align-items:center; padding:14px}
+.grip {cursor:grab; font:700 19px var(--mono); color:var(--muted); padding:5px}
+.rank {font:600 16px var(--mono)}
+.ok,.available {color:var(--ok)}
+.limited {color:var(--warn)}
+.no-balance {color:var(--bad)}
+code {font:15px var(--mono)}
+.actions {gap:4px}
+.actions button {padding:5px 10px}
+.dragging {opacity:.5}
+.drop {outline:2px solid var(--primary)}
+.extra {padding:0 16px 10px; white-space:pre-wrap}
+.editor {padding:16px; background:var(--card); display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr))}
+.editor :is(input,select,textarea) {display:block; width:100%; margin-top:3px}
+.wide {grid-column:1/-1}
+dialog {background:var(--canvas); color:inherit; border:1px solid var(--line); border-radius:16px; width:min(940px,96vw); padding:18px}
+dialog::backdrop {background:#14141370}
+pre {margin:14px 0; padding:16px; background:var(--soft); overflow:auto; height:60vh; font:14px/1.65 var(--mono)}
+pre span {display:block}
+@media(max-width:1000px) {
+  .card {grid-template-columns:75px 1fr 1fr}
+  .actions {grid-column:2/-1; grid-row:2; justify-self:end}
+  .quick {grid-column:1; grid-row:2; width:155px; max-width:none}
+  .heading .summary {order:3; width:100%}
+  .heading button {margin-left:auto}
+}
+@media(max-width:650px) {
+  .bar {padding:8px 0; gap:5px}
+  .bar button,.bar select {padding:5px 7px}
+  .bar .push {margin:0}
+  .bar h1 {font-size:18px; flex:1 0 60%}
+  .card {grid-template-columns:70px minmax(0,1fr); gap:8px; padding:10px}
+  .model {grid-column:2}
+  .quick,.actions {grid-column:1/-1; grid-row:auto; width:100%}
+  .actions button {flex:1}
+  .heading {align-items:start}
+  .heading div:first-child {max-width:60%}
+}
+</style>
+<header>
+  <div class="bar">
+    <h1>pick-model ルート管理</h1><span id="count" class="badge"></span>
+    <button id="reload" class="push">再読み込み</button><button id="reset">変更を破棄</button>
+    <button id="preview">差分を確認</button>
+    <select id="mode" aria-label="保存方法">
+      <option value="commit_sync">保存して commit と同期</option>
+      <option value="commit_local">ローカル commit のみ</option>
+      <option value="save_only">ファイル保存のみ</option>
+    </select>
+    <button id="save" class="primary" disabled>保存</button>
+  </div>
+  <div id="notice" role="status"></div>
+</header>
+<main>
+  <div id="presets" class="row">
+    <b>一括で優先</b><div class="row" id="targets"></div>
+    <label><input type="checkbox" id="haiku"> haiku も含める</label>
+    <div class="hint">fable、opus、sonnet の下書きに反映します。</div>
+  </div>
+  <nav aria-label="クラス"></nav>
+  <div id="sections"></div>
+</main>
+<dialog>
+  <div class="row"><button id="diffTab">差分</button><button id="tomlTab">TOML</button>
+    <button class="push" id="close">閉じる</button></div>
+  <pre tabindex="0"></pre>
+  <div class="row"><button id="copy">コピー</button><button id="download">TOML をダウンロード</button>
+    <small id="copied" role="status"></small></div>
+</dialog>
+<script>
+'use strict'
+const $ = selector => document.querySelector(selector)
+const basePath = location.pathname.replace(/\/index\.html$/, '/').replace(/\/?$/, '/')
+const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
+  .replaceAll('>','&gt;').replaceAll('"','&quot;')
+let original, draft = [], resolved = {}, filter = '', changed = 0, dragging, timer, revision = 0
+let expanded = new Set()
+const presets = ['codex','claude','antigravity','boundless','nexus','devin']
+const matches = (r, key) => [r.id, r.provider, r.provider.split('_')[0], r.id.replace(/^[^-]+-/, '')].includes(key)
+const members = cls => draft.filter(r => r.class === cls)
+const classes = () => [...new Set([...original.classes.map(c => c.id), ...draft.map(r => r.class)])]
+
+async function api(path, data) {
+  const response = await fetch(basePath + 'api/' + path, data && {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  })
+  const result = await response.json()
+  if (!response.ok) throw Error([result.error, ...(result.errors || [])].join('\n'))
+  return result
+}
+function notice(message = '', error = false) {
+  $('#notice').textContent = message
+  $('#notice').classList.toggle('error', error)
+}
+function count() {
+  const prior = original.routes
+  const differs = (r,i) => !prior[i] || Object.keys({...r,...prior[i]}).some(k => r[k] !== prior[i][k])
+  changed = draft.filter(differs).length + Math.max(0,prior.length - draft.length)
+  $('#count').textContent = changed ? '未保存 ' + changed + ' 件' : '変更なし'
+  $('#count').classList.toggle('dirty', !!changed)
+  $('#save').disabled = $('#reset').disabled = !changed
+}
+function reset(data) {
+  original = data
+  draft = data.routes.map(r => ({...r}))
+  resolved = data.resolved
+  expanded.clear()
+  filter = ''
+  revision++
+  clearTimeout(timer)
+  render()
+}
+async function busy(action) {
+  document.body.inert = true
+  notice()
+  try { await action() }
+  catch (error) { notice(error.message, true) }
+  finally { document.body.inert = false }
+}
+const discard = () => !changed || confirm('未保存の変更を破棄しますか？')
+$('#reload').onclick = () => discard() && busy(async () => reset(await api('routes')))
+$('#reset').onclick = () => { if (discard()) { reset(original); notice() } }
+$('#save').onclick = () => busy(async () => {
+  const data = await api('routes', {routes:draft, expectedSha256:original.sha256, mode:$('#mode').value})
+  reset(data)
+  const {committed, warnings, error} = data.commit
+  const status = committed ? '保存して commit しました。' : 'ファイルを保存しました。'
+  notice([status, error, ...warnings].filter(Boolean).join('\n'), !!error || warnings.length > 0)
+})
+window.onbeforeunload = event => {
+  if (changed) { event.preventDefault(); event.returnValue = '' }
+}
+function options(values, selected) {
+  return [...new Set([...values,selected])].map(v =>
+    `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(v || '指定なし')}</option>`).join('')
+}
+function editor(r) {
+  const {launches, statuses, efforts} = original.options
+  const kind = 'series' in r ? 'series' : 'model'
+  const input = (key,label = key) => `<label>${label}<input data-key="${key}" value="${esc(r[key])}"></label>`
+  const select = (key,list) => `<label>${key}<select data-key="${key}">${options(list,r[key] || '')}</select></label>`
+  return `<div class="editor">
+    ${input('id')}${select('class',classes())}${input('provider')}${input('bb_provider')}
+    ${select('launch',launches)}
+    <label>指定方法<select data-key="kind">${options(['series','model'],kind)}</select></label>
+    ${input(kind)}${select('fixed_effort',efforts)}${select('status',statuses)}
+    ${input('until','until (ISO 8601)')}
+    ${r.status === 'limited' ? '<div class="row"><button data-act="hour">+1h UTC</button><button data-act="day">+24h UTC</button></div>' : ''}
+    <label class="wide">note<textarea data-key="note" rows="2">${esc(r.note)}</textarea></label>
+    <div class="wide row"><button data-act="duplicate">複製</button><button class="bad" data-act="delete">削除</button></div>
+  </div>`
+}
+function refreshCard(article, r) {
+  article.querySelector('strong').textContent = r.id || '新規ルート'
+  article.querySelector('.providers').textContent = [r.provider,r.bb_provider].filter(Boolean).join(' / ')
+  article.querySelector('code').textContent = r.series || r.model || ''
+  const extra = article.querySelector('.extra')
+  extra.textContent = [r.until,r.note].filter(Boolean).join(' / ')
+  extra.hidden = !extra.textContent
+}
+function card(r, index, list) {
+  const open = expanded.has(r)
+  const button = (action, label, title, disabled) =>
+    `<button data-act="${action}" aria-label="${title}" title="${title}" ${disabled?'disabled':''}>${label}</button>`
+  return `<article data-index="${draft.indexOf(r)}">
+    <div class="card">
+      <div><span draggable="true" title="ドラッグして並べ替え" class="grip">⠿</span>
+        <span class="rank">#${index+1}</span><div class="priority"></div></div>
+      <div><strong></strong>
+        <div class="providers"></div>
+        <span class="badge">${esc(r.launch)}</span></div>
+      <div class="model"><small>${'series' in r ? 'series' : 'model'} / effort ${esc(r.fixed_effort || '自動')}</small>
+        <div><code></code></div><div class="resolution hint"></div></div>
+      <select aria-label="状態" class="quick ${esc(r.status)}" data-key="status">${options(original.options.statuses,r.status)}</select>
+      <div class="row actions">
+        ${button('top','⇈','先頭へ',!index)}${button('up','↑','上へ',!index)}
+        ${button('down','↓','下へ',index===list.length-1)}
+        <button data-act="edit" aria-expanded="${open}">${open?'閉じる':'編集'}</button>
+      </div>
+    </div>
+    <div class="extra hint"></div>
+    ${open ? editor(r) : ''}
+  </article>`
+}
+function summaries() {
+  document.querySelectorAll('[data-class]').forEach(el => {
+    const info = resolved[el.dataset.class]
+    el.textContent = !info ? '判定待ち' : info.route ?
+      '最優先 ' + info.route + (el.tagName === 'SMALL' ? '' : ' / ' + info.resolvedModel) : '利用可能なルートなし'
+  })
+  document.querySelectorAll('article').forEach(el => {
+    const r = draft[el.dataset.index], info = resolved[r.class]
+    refreshCard(el, r)
+    const detail = info?.routes?.[r.id]
+    const first = info?.route === r.id
+    el.classList.toggle('first', first)
+    el.querySelector('.priority').innerHTML = first ? '<span class="badge ok">最優先</span>' : ''
+    el.querySelector('.resolution').textContent = !detail ? '' :
+      !detail.usable ? detail.reason : r.series ? '解決先 ' + detail.resolvedModel : ''
+  })
+}
+function render() {
+  count()
+  const all = classes()
+  $('#targets').innerHTML = presets.filter(key => draft.some(r => matches(r,key)))
+    .map(key => `<button data-target="${key}">${key}</button>`).join('')
+  $('nav').innerHTML = ['',...all].map(cls => `<button data-filter="${esc(cls)}" aria-pressed="${filter===cls}">
+    ${esc(cls || 'すべて')} (${cls ? members(cls).length : draft.length})
+    ${cls ? `<small data-class="${esc(cls)}"></small>` : ''}</button>`).join('')
+  $('#sections').innerHTML = all.filter(cls => !filter || filter === cls).map(cls => {
+    const meta = original.classes.find(c => c.id === cls)
+    return `<section><div class="heading row">
+      <div><h2>${esc(cls)}</h2><p>${esc(meta?.label)} / ${esc(meta?.description)}</p></div>
+      <div class="summary" data-class="${esc(cls)}"></div>
+      <button data-add="${esc(cls)}">+ ルート追加</button></div>
+      ${members(cls).map(card).join('')}</section>`
+  }).join('')
+  summaries()
+}
+function update(redraw = true) {
+  const current = ++revision
+  clearTimeout(timer)
+  resolved = {}
+  notice()
+  if (redraw) render()
+  else { count(); summaries() }
+  timer = setTimeout(async () => {
+    try {
+      const preview = await api('preview',{routes:draft})
+      if (current !== revision) return
+      resolved = preview.resolved
+      summaries()
+    } catch (error) {
+      if (current === revision) notice(error.message,true)
+    }
+  },350)
+}
+function reveal(route) {
+  const article = $(`article[data-index="${draft.indexOf(route)}"]`)
+  article?.scrollIntoView({block:'center'})
+  article?.querySelector('[data-key="id"]')?.focus({preventScroll:true})
+}
+function insertLast(r) {
+  const last = draft.findLastIndex(item => item.class === r.class)
+  draft.splice(last < 0 ? draft.length : last + 1,0,r)
+}
+function reorder(cls,list) {
+  let i = 0
+  draft = draft.map(r => r.class === cls ? list[i++] : r)
+}
+function move(r, to) {
+  const list = members(r.class)
+  list.splice(list.indexOf(r),1)
+  list.splice(to,0,r)
+  reorder(r.class,list)
+  update()
+}
+$('#targets').onclick = event => {
+  const key = event.target.dataset.target
+  if (!key) return
+  const selected = ['fable','opus','sonnet']
+  if ($('#haiku').checked) selected.push('haiku')
+  for (const cls of selected) {
+    const list = members(cls)
+    reorder(cls,list.sort((a,b) => Number(matches(b,key)) - Number(matches(a,key))))
+  }
+  update()
+  notice(selected.some(cls => members(cls).some(r => matches(r,key))) ?
+    key + ' の優先設定を下書きに反映しました。' : '対象ルートがありません。haiku の設定を確認してください。')
+}
+$('nav').onclick = event => {
+  const button = event.target.closest('button')
+  if (button) { filter = button.dataset.filter; render(); window.scrollTo(0,0) }
+}
+const sections = $('#sections')
+const routeOf = el => draft[el.closest('article')?.dataset.index]
+sections.onclick = event => {
+  const button = event.target.closest('button')
+  if (!button) return
+  const {act,add} = button.dataset
+  if (add) {
+    const route = {id:'',class:add,provider:'',launch:'delegate',series:'',status:'available',until:'',note:''}
+    insertLast(route)
+    expanded.add(route)
+    update()
+    reveal(route)
+    return
+  }
+  const r = routeOf(button), list = members(r.class), index = list.indexOf(r)
+  if (act === 'edit') {
+    if (expanded.has(r)) expanded.delete(r)
+    else expanded.add(r)
+    render()
+  } else if (['up','down','top'].includes(act)) {
+    move(r,act === 'top' ? 0 : index + (act === 'up' ? -1 : 1))
+    const article = $(`article[data-index="${draft.indexOf(r)}"]`)
+    article.querySelector(`[data-act="${act}"]:enabled, [data-act="edit"]`).focus()
+    article.scrollIntoView({block:'center'})
+  } else if (act === 'delete' && confirm(r.id + ' を削除しますか？')) {
+    draft.splice(draft.indexOf(r),1)
+    expanded.delete(r)
+    update()
+  } else if (act === 'duplicate') {
+    let id = r.id + '-copy'
+    while (draft.some(item => item.id === id)) id += '-copy'
+    const copy = {...r,id}
+    draft.splice(draft.indexOf(r)+1,0,copy)
+    expanded.add(copy)
+    update()
+    reveal(copy)
+  } else if (act === 'hour' || act === 'day') {
+    r.until = new Date(Date.now() + (act === 'hour' ? 1 : 24)*3600000).toISOString()
+    update()
+  }
+}
+sections.oninput = ({target}) => {
+  const key = target.dataset.key, r = routeOf(target)
+  if (!key || target.tagName === 'SELECT') return
+  if (!target.value && key === 'bb_provider') delete r[key]
+  else r[key] = target.value
+  update(false)
+}
+sections.onchange = ({target}) => {
+  if (target.tagName !== 'SELECT') return
+  const key = target.dataset.key, r = routeOf(target), value = target.value
+  if (key === 'class') {
+    draft.splice(draft.indexOf(r),1)
+    r.class = value
+    insertLast(r)
+    if (filter) filter = value
+  } else if (key === 'kind') {
+    const name = r.series || r.model || ''
+    delete r.series
+    delete r.model
+    r[value] = name
+  } else if (key === 'fixed_effort' && !value) delete r[key]
+  else {
+    r[key] = value
+    if (key === 'status' && value === 'limited') expanded.add(r)
+    if (key === 'status' && value !== 'limited') r.until = ''
+  }
+  update()
+  if (key === 'class') reveal(r)
+}
+sections.ondragstart = event => {
+  if (!event.target.matches('.grip')) return
+  dragging = routeOf(event.target)
+  event.dataTransfer.setData('text/plain', dragging.id)
+  event.dataTransfer.effectAllowed = 'move'
+  event.target.closest('article').classList.add('dragging')
+}
+sections.ondragover = event => {
+  $('.drop')?.classList.remove('drop')
+  const target = routeOf(event.target)
+  if (!dragging || !target || target.class !== dragging.class || target === dragging) return
+  event.preventDefault()
+  event.target.closest('article').classList.add('drop')
+}
+sections.ondragend = () => {
+  dragging = null
+  $('.dragging')?.classList.remove('dragging')
+  $('.drop')?.classList.remove('drop')
+}
+sections.ondrop = event => {
+  event.preventDefault()
+  const target = routeOf(event.target)
+  if (dragging && target && target.class === dragging.class) move(dragging,members(target.class).indexOf(target))
+  sections.ondragend()
+}
+const dialog = $('dialog')
+let preview, tab
+function showTab(name) {
+  tab = name
+  $('#diffTab').setAttribute('aria-pressed', name === 'diff')
+  $('#tomlTab').setAttribute('aria-pressed', name === 'toml')
+  $('#copied').textContent = ''
+  $('pre').innerHTML = (preview[name] || '変更はありません').split('\n').map(line =>
+    `<span class="${line.startsWith('+')?'ok':line.startsWith('-')?'bad':''}">${esc(line) || ' '}</span>`).join('')
+  $('pre').scrollTop = 0
+}
+$('#preview').onclick = () => busy(async () => {
+  preview = await api('preview',{routes:draft})
+  showTab('diff')
+  dialog.showModal()
+})
+$('#diffTab').onclick = () => showTab('diff')
+$('#tomlTab').onclick = () => showTab('toml')
+$('#close').onclick = () => dialog.close()
+$('#copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(preview[tab])
+    $('#copied').textContent = 'コピーしました'
+  } catch {
+    const range = document.createRange()
+    range.selectNodeContents($('pre'))
+    getSelection().removeAllRanges()
+    getSelection().addRange(range)
+    $('#copied').textContent = '選択したテキストを手動でコピーしてください'
+  }
+}
+$('#download').onclick = () => {
+  const link = document.createElement('a')
+  link.download = 'model-routes.toml'
+  link.href = URL.createObjectURL(new Blob([preview.toml],{type:'application/toml'}))
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href),1000)
+}
+$('#reload').click()
+</script>
+</html>
