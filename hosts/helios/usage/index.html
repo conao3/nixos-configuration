@@ -513,6 +513,15 @@
     const el = (id) => document.getElementById(id);
     const companies = [
       {
+        name: "Host",
+        rows: [
+          ["eosMem", "eos メモリ", "空き"],
+          ["eosCpu", "eos CPU", "空き"],
+          ["heliosMem", "helios メモリ", "空き"],
+          ["heliosCpu", "helios CPU", "空き"],
+        ],
+      },
+      {
         name: "Anthropic",
         rows: [
           ["duetDay", "Duet プロモ", "24時間"],
@@ -560,15 +569,6 @@
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
-      {
-        name: "Host",
-        rows: [
-          ["eosMem", "eos メモリ", "空き"],
-          ["eosCpu", "eos CPU", "空き"],
-          ["heliosMem", "helios メモリ", "空き"],
-          ["heliosCpu", "helios CPU", "空き"],
-        ],
-      },
     ];
     const METER_META = {
       duetDay: { kind: "promo" },
