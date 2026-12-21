@@ -55,6 +55,8 @@ jobs:
           }
           STUB
           done
+          mkdir -p /tmp/nix-flakes-ci/agent-tools/widgets
+          : > /tmp/nix-flakes-ci/agent-tools/widgets/usage-widget.js
           overrides=(
             --no-write-lock-file
             --override-input nix-flakes path:/tmp/nix-flakes-ci
