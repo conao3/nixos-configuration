@@ -71,7 +71,6 @@
       sanlab = inputs.sanlab.packages.${system}.cli;
       sanmemory = inputs.sanmemory.packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
-      texassolver = pkgs.callPackage ../pkgs/texassolver.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
       x-search = inputs.x-search.packages.${system}.default;
       devo = pkgs.rustPlatform.buildRustPackage {
@@ -222,7 +221,6 @@
         speak
         steam-run
         telegram-desktop
-        texassolver
         tigervnc
         vlc
         voice-type
