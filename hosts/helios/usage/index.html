@@ -492,7 +492,7 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      AWS は UTC の月初から翌月初までの累積利用額です。破線は月予算 $10 の均等ペースで、これを超えると赤になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS は毎月 UTC 1 日に $10 補充される月間予算の残額です。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU・ElevenLabs・Fish Audio・Vercel・AWS は約3分ごとに取得します。
@@ -756,24 +756,29 @@
     function isAws(key) {
       return key === "awsPersonal" || key === "awsCompany";
     }
-    function spendCycle(d) {
+    function awsCycle(d) {
       const end = Date.parse(d.reset);
       const start = end - d.period;
-      const pace = (t) => d.budget * Math.max(0, Math.min(1, (t - start) / d.period));
+      const pace = (t) => d.budget * Math.max(0, Math.min(1, (end - t) / d.period));
       return { start, end, pace };
     }
-    function spentChart(m, expanded) {
+    function awsChart(m, expanded) {
       const d = m.d;
-      const { start, end, pace } = spendCycle(d);
-      const rows = latestReadings(d.spentHistory || [], d.time, d.spent);
+      const { start, end, pace } = awsCycle(d);
+      const rows = latestReadings(d.spentHistory || [], d.time, d.spent).map(([t, spent]) => [
+        t,
+        d.budget - spent,
+      ]);
       const range = chartWindow(rows, d.period, end);
       const { samples, x } = range;
-      const ceil = Math.max(d.budget, ...samples.map(([, v]) => v * 1.1));
-      const y = (v) => (60 - (56 * v) / ceil).toFixed(2);
-      return historyPlot(m.title + "の累積利用額", m.key, expanded, range, {
+      const top = d.budget;
+      const floor = Math.min(0, ...samples.map(([, v]) => v * 1.1));
+      const y = (v) => (4 + (56 * (top - v)) / (top - floor)).toFixed(2);
+      const zero = floor < 0 ? ` M3 ${y(0)}H317` : "";
+      return historyPlot(m.title + "の残額推移", m.key, expanded, range, {
         y,
-        guide: `M${x(start)} ${y(0)}L${x(end)} ${y(d.budget)}`,
-        changes: fixedColors(samples, (v, _, t) => pace(t) - v),
+        guide: `M${x(start)} ${y(top)}L${x(end)} ${y(0)}${zero}`,
+        changes: fixedColors(samples, (v, _, t) => v - pace(t)),
         color: m.tone,
       });
     }
@@ -827,6 +832,11 @@
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
     }
+    function signedDollars(value) {
+      const abs = Math.abs(value);
+      if (abs < 0.005) return "$0.00";
+      return (value < 0 ? "-$" : "$") + abs.toFixed(2);
+    }
     function fmtCost(value, currency) {
       return currency === "USD" ? dollars(value) : "¥" + Math.round(value).toLocaleString("en-US");
     }
@@ -860,7 +870,7 @@
       if (key === "boundlessRate")
         return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
       if (isAws(key)) {
-        const { start, end } = spendCycle(d);
+        const { start, end } = awsCycle(d);
         const at = Date.parse(d.time);
         return Number.isFinite(d.spent) && d.spent >= 0 && Number.isFinite(d.budget)
           && d.budget > 0 && start <= at && at < end;
@@ -876,13 +886,14 @@
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
       const old = d.error;
       if (isAws(key)) {
-        const paceNow = spendCycle(d).pace(Date.parse(d.time));
+        const left = d.budget - d.spent;
+        const paceNow = awsCycle(d).pace(Date.parse(d.time));
         return {
           ...base, old,
-          value: dollars(d.spent),
-          tone: d.spent >= d.budget ? "var(--red)" : tone(paceNow, d.spent),
-          next: `${fmt(d.reset)} リセット`,
-          extra: `月予算 ${dollars(d.budget)} の ${Math.round(100 * d.spent / d.budget)}% · 均等目安 ${dollars(paceNow)}`,
+          value: signedDollars(left),
+          tone: tone(left, paceNow),
+          next: `${fmt(d.reset)} 補充`,
+          extra: `当月課金 ${dollars(d.spent)} / $${d.budget} · 均等目安 ${dollars(paceNow)}`,
         };
       }
       if (isCredit(key)) {
@@ -1017,7 +1028,7 @@
     function plot(m, expanded = false) {
       if (m.missing) return "";
       if (m.key === "gcp") return costChart(m, expanded);
-      if (isAws(m.key)) return spentChart(m, expanded);
+      if (isAws(m.key)) return awsChart(m, expanded);
       if (m.key === "colab" || isCredit(m.key))
         return balanceChart(m.title, m.d, expanded, m.key);
       if (m.key === "boundlessRate" && Number.isFinite(m.d?.rate))
@@ -1075,8 +1086,8 @@
         kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
         vercelGateway: "AI Gateway の残高推移（直近30日間）。$2 未満で赤表示",
         exa: "Exa の残高推移（直近30日間）。$2 未満で赤表示",
-        awsPersonal: "個人用 AWS の月間累積利用額。UTC 月初からの均等ペースを超えると赤表示",
-        awsCompany: "会社用 AWS の月間累積利用額。UTC 月初からの均等ペースを超えると赤表示",
+        awsPersonal: "個人用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
+        awsCompany: "会社用 AWS の月間予算（毎月 UTC 1 日に $10 補充・超過時はマイナス表示）。均等ペースを下回ると赤表示",
         modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
         elevenLabs: "ElevenLabs の月間クレジット残量。均等ペースを下回ると赤表示",
         fishAudio: m.d?.reset

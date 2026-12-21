@@ -639,7 +639,7 @@ test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
   }
 });
 
-test("AWS spend rises against the entire UTC month and rescales above budget", () => {
+test("AWS shows remaining monthly budget like a $10 subscription and goes negative when overspent", () => {
   const start = Date.parse("2026-12-01T00:00Z");
   const reset = Date.parse("2027-01-01T00:00Z");
   const data = { time: iso(end), reset: iso(reset), period: reset - start, budget: 10 };
@@ -647,18 +647,22 @@ test("AWS spend rises against the entire UTC month and rescales above budget", (
     page.buildMeters({ [key]: { ...data, spent, spentHistory } })[key];
   const personal = meter("awsPersonal", 9.51, [[start - 1, 100], [start + 24 * hour, 0]]);
   const company = meter("awsCompany", 0.06);
-  assert.equal(personal.value, "$9.51");
+  const overspent = meter("awsCompany", 12.34, [[start, 0]]);
+  assert.equal(personal.value, "$0.49");
   assert.equal(personal.tone, "var(--red)");
-  assert.equal(company.value, "$0.06");
+  assert.equal(company.value, "$9.94");
   assert.equal(company.tone, "var(--blue)");
-  assert.match(company.extra, /均等目安 \$5.81/);
-  assert.equal(guide(page.plot(company)), "M3.00 60.00L317.00 4.00");
+  assert.equal(overspent.value, "-$2.34");
+  assert.equal(overspent.tone, "var(--red)");
+  assert.match(company.next, /補充$/);
+  assert.match(company.extra, /当月課金 \$0\.06 \/ \$10 · 均等目安 \$4\.19/);
+  assert.equal(guide(page.plot(company)), "M3.00 4.00L317.00 60.00");
   assert.match(page.plot(company), /<circle /);
   const plot = page.plot(personal, true);
   assert(plot.includes(page.fmt(start)) && plot.includes(page.fmt(reset)));
   assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
-  assert.equal(guide(plot), "M3.00 60.00L317.00 6.47");
-  const over = page.plot(meter("awsCompany", 20, [[start, 0]]));
-  assert.equal(guide(over), "M3.00 60.00L317.00 34.55");
-  assert.match(over, /<polyline points="3.00 60.00 [\d.]+ 9.09"/);
+  assert.equal(guide(plot), "M3.00 4.00L317.00 60.00");
+  const over = page.plot(overspent);
+  assert.equal(guide(over), "M3.00 4.00L317.00 48.54 M3 48.54H317");
+  assert.match(over, /<polyline points="3\.00 4\.00 [\d.]+ 58\.96"/);
 });
