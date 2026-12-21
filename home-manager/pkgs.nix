@@ -69,6 +69,7 @@
       };
       rec-screen = pkgs.callPackage ../pkgs/rec-screen.nix { };
       [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.cli;
+      [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.cli;
       [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
@@ -169,6 +170,7 @@
         rar
         rlwrap
         ruby
+        [REDACTED-APP]
         [REDACTED-APP]
         [REDACTED-APP]
         sqldef
