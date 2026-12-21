@@ -1060,3 +1060,17 @@ test("all charts extend their newest reading horizontally to the latest collecti
 test("UI HTML contains no middle dots or em dashes", () => {
   assert.doesNotMatch(html, /[\u00b7\u30fb\u2014]/);
 });
+
+test("visible UI text contains no company or sancode identifiers", () => {
+  const visibleHtml = html
+    .replace(/<style>[\s\S]*?<\/style>/g, "")
+    .replace(/<script>[\s\S]*?<\/script>/g, "")
+    .replace(/<[^>]+>/g, " ");
+  const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
+  const texts = [
+    visibleHtml,
+    ...companies.flatMap((c) => [c.name, ...c.rows.flatMap(([, label, period]) => [label, period])]),
+    ...Object.values(specs).map((s) => typeof s.about === "function" ? s.about({}) : s.about || ""),
+  ].join("\n");
+  assert.doesNotMatch(texts, /sancode|サンコード|会社|法人|合同会社/i);
+});
