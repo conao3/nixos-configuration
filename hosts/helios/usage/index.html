@@ -819,7 +819,6 @@
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
           <path d="${guide}" fill="none" stroke="#b5bfcc" stroke-dasharray="3 3"/>
-          ${samples.length === 1 ? `<circle cx="${x(t)}" cy="${y(samples[0][1])}" r="3" fill="${paint}"/>` : ""}
           <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
       </div>${

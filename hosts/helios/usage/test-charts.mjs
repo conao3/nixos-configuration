@@ -657,7 +657,7 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.match(company.next, /補充$/);
   assert.match(company.extra, /当月課金 \$0\.06 \/ \$10 · 均等目安 \$4\.19/);
   assert.equal(guide(page.plot(company)), "M3.00 4.00L317.00 60.00");
-  assert.match(page.plot(company), /<circle /);
+  assert.doesNotMatch(page.plot(company), /<circle /);
   const plot = page.plot(personal, true);
   assert(plot.includes(page.fmt(start)) && plot.includes(page.fmt(reset)));
   assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
