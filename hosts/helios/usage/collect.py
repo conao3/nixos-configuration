@@ -641,6 +641,14 @@ VERCEL_AI_GATEWAY_KEY_PATH = Path.home() / ".config/sanrecap/ai-gateway.key"
 AWS_CONAO3_CREDS_PATH = Path.home() / ".config/aws-billing/conao3.json"
 AWS_SANCODE_CREDS_PATH = Path.home() / ".config/aws-billing/sancode.json"
 
+CF_CONFIG_DIR = Path.home() / ".config/cloudflare/config"
+CF_GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql"
+CF_ACCOUNTS = (
+    ("Main", "personal", "31d70a83a3750c0fd66140fe200f2f29", False),
+    ("Sub", "sancode", "f1f00d8b8fa2088fa166c65830ee2beb", True),
+)
+CF_KEYS = ("cfWorkersMain", "cfWorkersSub", "cfR2Sub", "cfAiMain", "cfAiSub")
+
 
 def calendar_month(stamp):
     current = datetime.datetime.fromisoformat(stamp)
@@ -700,6 +708,114 @@ def fetch_aws_budget(creds_path, key, budget=10.0):
     reset, period = calendar_month(stamp)
     return {key: dict(time=stamp, reset=reset, period=period,
                       spent=round(max(0.0, actual), 2), budget=float(budget))}
+
+
+def utc_day(stamp):
+    current = datetime.datetime.fromisoformat(stamp)
+    day_start = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    next_midnight = day_start + datetime.timedelta(days=1)
+    return next_midnight.isoformat(timespec="seconds"), 86400000
+
+
+def cf_access_token(profile, config_dir=CF_CONFIG_DIR, force_refresh=False):
+    path = Path(config_dir) / f"{profile}.json"
+
+    def read():
+        data = json.loads(path.read_text())
+        return data.get("oauth_token") or "", data.get("expiration_time")
+
+    token, expiration = read()
+    expires = None
+    if isinstance(expiration, (int, float)) and not isinstance(expiration, bool):
+        expires = datetime.datetime.fromtimestamp(expiration, datetime.UTC)
+    elif isinstance(expiration, str) and expiration:
+        try:
+            expires = datetime.datetime.fromisoformat(expiration)
+        except ValueError:
+            expires = None
+    if expires is not None and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=datetime.UTC)
+    stale = expires is None or expires - datetime.datetime.now(datetime.UTC) <= datetime.timedelta(minutes=5)
+    if force_refresh or stale:
+        subprocess.run(
+            ["cf", "auth", "whoami", "--profile", profile],
+            env={**os.environ, "CF_SEND_TELEMETRY": "0"}, check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25,
+        )
+        token, expiration = read()
+    if not token:
+        raise ValueError("Empty Cloudflare OAuth token")
+    return token
+
+
+def fetch_cloudflare_account(label, profile, account_id, include_r2=False, config_dir=CF_CONFIG_DIR):
+    stamp = now()
+    reset, period = utc_day(stamp)
+    current = datetime.datetime.fromisoformat(stamp)
+    day_start = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    query = (
+        "query($accountTag: string, $dayStart: Time, $dayEnd: Time, $monthStart: Time) {"
+        " viewer { accounts(filter: {accountTag: $accountTag}) {"
+        " workersInvocationsAdaptive(limit: 1,"
+        " filter: {datetime_geq: $dayStart, datetime_leq: $dayEnd}) { sum { requests } }"
+        " aiInferenceAdaptiveGroups(limit: 1,"
+        " filter: {datetime_geq: $dayStart, datetime_leq: $dayEnd}) { sum { totalNeurons } }"
+        + (" r2StorageAdaptiveGroups(limit: 1,"
+           " filter: {datetime_geq: $monthStart, datetime_leq: $dayEnd})"
+           " { max { payloadSize metadataSize objectCount } }" if include_r2 else "")
+        + " } } }"
+    )
+    body = {"query": query, "variables": {
+        "accountTag": account_id,
+        "dayStart": day_start.isoformat(),
+        "dayEnd": current.isoformat(),
+        "monthStart": day_start.replace(day=1).isoformat(),
+    }}
+    token = cf_access_token(profile, config_dir)
+    try:
+        data = api_json(CF_GRAPHQL_URL, token, body)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (401, 403):
+            raise
+        token = cf_access_token(profile, config_dir, force_refresh=True)
+        data = api_json(CF_GRAPHQL_URL, token, body)
+    if data.get("errors"):
+        raise ValueError("Cloudflare GraphQL error")
+    accounts = data["data"]["viewer"]["accounts"]
+    if len(accounts) != 1:
+        raise ValueError("Unexpected Cloudflare accounts")
+
+    def value(dataset, aggregate, field):
+        rows = accounts[0].get(dataset) or []
+        return rows[0].get(aggregate, {}).get(field) if rows else None
+
+    workers_used = max(0, int(value("workersInvocationsAdaptive", "sum", "requests") or 0))
+    workers_limit = 100000
+    workers_remaining = max(0, workers_limit - workers_used)
+    samples = {f"cfWorkers{label}": dict(
+        time=stamp, reset=reset, period=period,
+        left=round(max(0.0, min(100.0, 100.0 * workers_remaining / workers_limit)), 2),
+        remaining=workers_remaining, limit=workers_limit,
+    )}
+    ai_used = max(0.0, float(value("aiInferenceAdaptiveGroups", "sum", "totalNeurons") or 0))
+    ai_limit = 10000
+    samples[f"cfAi{label}"] = dict(
+        time=stamp, reset=reset, period=period,
+        left=round(max(0.0, min(100.0, 100.0 * (ai_limit - ai_used) / ai_limit)), 2),
+        remaining=round(max(0.0, ai_limit - ai_used), 1), limit=ai_limit,
+    )
+    if include_r2:
+        used_bytes = max(0, int(value("r2StorageAdaptiveGroups", "max", "payloadSize") or 0)
+                         + int(value("r2StorageAdaptiveGroups", "max", "metadataSize") or 0))
+        used_gb = round(used_bytes / 1e9, 2)
+        limit_gb = 10.0
+        samples[f"cfR2{label}"] = dict(
+            time=stamp, reset=None, period=30 * 86400000,
+            left=round(max(0.0, min(100.0, 100.0 * (limit_gb - used_gb) / limit_gb)), 2),
+            usedGb=used_gb, limitGb=limit_gb,
+            objects=max(0, int(value("r2StorageAdaptiveGroups", "max", "objectCount") or 0)),
+        )
+    return samples
 
 
 def fetch_modal():
@@ -861,6 +977,7 @@ ACTIVE_KEYS = {
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
+    *CF_KEYS,
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
 }
 
@@ -1074,6 +1191,12 @@ def api_jobs(widget, output):
     jobs[("vercelGateway",)] = fetch_vercel_gateway
     jobs[("awsPersonal",)] = lambda: fetch_aws_budget(AWS_CONAO3_CREDS_PATH, "awsPersonal")
     jobs[("awsCompany",)] = lambda: fetch_aws_budget(AWS_SANCODE_CREDS_PATH, "awsCompany")
+    for label, profile, account_id, include_r2 in CF_ACCOUNTS:
+        kinds = ("Workers", "R2", "Ai") if include_r2 else ("Workers", "Ai")
+        keys = tuple(f"cf{kind}{label}" for kind in kinds)
+        jobs[keys] = lambda label=label, profile=profile, account_id=account_id, include_r2=include_r2: (
+            fetch_cloudflare_account(label, profile, account_id, include_r2)
+        )
     jobs[("modal",)] = fetch_modal
     jobs[("elevenLabs",)] = fetch_elevenlabs
     jobs[("fishAudio",)] = fetch_fish_audio

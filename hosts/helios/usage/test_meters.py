@@ -684,6 +684,7 @@ class ApiTests(unittest.TestCase):
               patch("collect.fetch_vercel_gateway", side_effect=OSError()),
               patch("collect.fetch_aws_budget", side_effect=OSError()),
               patch("collect.fetch_kaggle", side_effect=OSError()),
+              patch("collect.fetch_cloudflare_account", side_effect=OSError()),
               patch("collect.fetch_gcp") as gcp, patch("collect.time.time") as clock,
               patch("collect.sys.stderr")):
             clock.return_value = 10000
@@ -997,6 +998,166 @@ class BillingTests(unittest.TestCase):
             self.assertEqual(collect.fetch_aws_budget(path, key)[key]["spent"], 0)
 
 
+class CloudflareTests(unittest.TestCase):
+    stamp = "2026-12-21T12:00:00+00:00"
+    midnight = "2026-12-22T00:00:00+00:00"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.root / "cloudflare"
+        self.enterContext(patch("collect.now", return_value=self.stamp))
+
+    def write_token(self, token, expiration="unset", profile="personal"):
+        self.config.mkdir(parents=True, exist_ok=True)
+        data = {"oauth_token": token}
+        if expiration != "unset":
+            data["expiration_time"] = expiration
+        (self.config / f"{profile}.json").write_text(json.dumps(data))
+
+    def account(self, requests=None, neurons=None, r2=None):
+        workers = [] if requests is None else [{"sum": {"requests": requests}}]
+        ai = [] if neurons is None else [{"sum": {"totalNeurons": neurons}}]
+        entry = {"workersInvocationsAdaptive": workers, "aiInferenceAdaptiveGroups": ai}
+        if r2 is not None:
+            entry["r2StorageAdaptiveGroups"] = [{"max": r2}]
+        return {"data": {"viewer": {"accounts": [entry]}}}
+
+    def test_utc_day(self):
+        self.assertEqual(collect.utc_day(self.stamp), (self.midnight, 86400000))
+        self.assertEqual(collect.utc_day("2026-12-31T23:59:59+00:00"),
+                         ("2027-01-01T00:00:00+00:00", 86400000))
+        self.assertEqual(collect.utc_day(self.midnight), ("2026-12-23T00:00:00+00:00", 86400000))
+
+    def test_accounts_cover_every_cf_key(self):
+        keys = {f"cf{kind}{label}"
+                for label, _, _, r2 in collect.CF_ACCOUNTS
+                for kind in ("Workers", "Ai") + (("R2",) if r2 else ())}
+        self.assertEqual(sorted(keys), sorted(collect.CF_KEYS))
+
+    @patch("collect.subprocess.run")
+    def test_valid_cached_token_skips_refresh(self, run):
+        far = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat()
+        self.write_token("cached", far)
+        self.assertEqual(collect.cf_access_token("personal", self.config), "cached")
+        run.assert_not_called()
+
+    @patch("collect.subprocess.run")
+    def test_stale_tokens_refresh_and_reread(self, run):
+        def refresh(*args, **kwargs):
+            self.write_token("fresh", (dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)).isoformat())
+
+        run.side_effect = refresh
+        for expiration in (
+            dt.datetime.now(dt.UTC) + dt.timedelta(minutes=3),  # Near expiry.
+            None,  # No expiration_time at all.
+        ):
+            with self.subTest(expiration=expiration):
+                run.reset_mock()
+                self.write_token("stale", expiration.isoformat() if expiration else "unset")
+                self.assertEqual(collect.cf_access_token("personal", self.config), "fresh")
+                run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(command, ["cf", "auth", "whoami", "--profile", "personal"])
+        self.assertEqual(run.call_args.kwargs["env"]["CF_SEND_TELEMETRY"], "0")
+        self.assertTrue(run.call_args.kwargs["check"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 25)
+        self.assertIs(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+
+        # A still-valid token is refreshed anyway when forced.
+        run.reset_mock()
+        self.write_token("valid", (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat())
+        self.assertEqual(collect.cf_access_token("personal", self.config, force_refresh=True), "fresh")
+        run.assert_called_once()
+
+        # A refresh that still yields no token fails loudly.
+        run.side_effect = lambda *args, **kwargs: self.write_token("", None)
+        with self.assertRaises(ValueError):
+            collect.cf_access_token("personal", self.config, force_refresh=True)
+
+    @patch("collect.cf_access_token", return_value="tok")
+    def test_main_account_fetches_daily_quotas_only(self, token):
+        with patch("collect.api_json", return_value=self.account(requests=25000, neurons=2500)) as api:
+            samples = collect.fetch_cloudflare_account("Main", "personal", "acct-main")
+        self.assertEqual(api.call_args.args[:2], (collect.CF_GRAPHQL_URL, "tok"))
+        body = api.call_args.args[2]
+        self.assertIn("workersInvocationsAdaptive", body["query"])
+        self.assertIn("aiInferenceAdaptiveGroups", body["query"])
+        self.assertNotIn("r2StorageAdaptiveGroups", body["query"])
+        self.assertEqual(body["variables"], {
+            "accountTag": "acct-main",
+            "dayStart": "2026-12-21T00:00:00+00:00",
+            "dayEnd": self.stamp,
+            "monthStart": "2026-12-01T00:00:00+00:00",
+        })
+        self.assertEqual(samples, {
+            "cfWorkersMain": dict(time=self.stamp, reset=self.midnight, period=86400000,
+                                  left=75.0, remaining=75000, limit=100000),
+            "cfAiMain": dict(time=self.stamp, reset=self.midnight, period=86400000,
+                             left=75.0, remaining=7500.0, limit=10000),
+        })
+
+    @patch("collect.cf_access_token", return_value="tok")
+    def test_sub_account_adds_r2_storage(self, token):
+        r2 = {"payloadSize": 4_600_000_000, "metadataSize": 400_000_000, "objectCount": 2371}
+        with patch("collect.api_json", return_value=self.account(40000, 5000.0, r2)) as api:
+            samples = collect.fetch_cloudflare_account("Sub", "sancode", "acct-sub", True)
+        self.assertIn("r2StorageAdaptiveGroups", api.call_args.args[2]["query"])
+        self.assertEqual(samples["cfWorkersSub"], dict(
+            time=self.stamp, reset=self.midnight, period=86400000,
+            left=60.0, remaining=60000, limit=100000))
+        self.assertEqual(samples["cfAiSub"], dict(
+            time=self.stamp, reset=self.midnight, period=86400000,
+            left=50.0, remaining=5000.0, limit=10000))
+        self.assertEqual(samples["cfR2Sub"], dict(
+            time=self.stamp, reset=None, period=30 * 86400000,
+            left=50.0, usedGb=5.0, limitGb=10.0, objects=2371))
+
+    @patch("collect.cf_access_token", return_value="tok")
+    def test_empty_datasets_report_full_quotas(self, token):
+        with patch("collect.api_json", return_value=self.account()):
+            samples = collect.fetch_cloudflare_account("Sub", "sancode", "acct-sub", True)
+        self.assertEqual(samples["cfWorkersSub"]["left"], 100.0)
+        self.assertEqual(samples["cfWorkersSub"]["remaining"], 100000)
+        self.assertEqual(samples["cfAiSub"]["left"], 100.0)
+        self.assertEqual(samples["cfAiSub"]["remaining"], 10000.0)
+        self.assertEqual(samples["cfR2Sub"], dict(
+            time=self.stamp, reset=None, period=30 * 86400000,
+            left=100.0, usedGb=0.0, limitGb=10.0, objects=0))
+
+    @patch("collect.cf_access_token")
+    def test_expired_credentials_retry_once_with_a_fresh_token(self, token):
+        token.return_value = "tok"
+        denied = HTTPError(collect.CF_GRAPHQL_URL, 401, "denied", {}, None)
+        with patch("collect.api_json", side_effect=[denied, self.account(requests=1000)]) as api:
+            samples = collect.fetch_cloudflare_account("Main", "personal", "acct-main")
+        self.assertEqual(api.call_count, 2)
+        self.assertEqual(token.call_count, 2)
+        self.assertEqual(token.call_args_list[0].args, ("personal", collect.CF_CONFIG_DIR))
+        self.assertTrue(token.call_args_list[1].kwargs.get("force_refresh"))
+        self.assertEqual(samples["cfWorkersMain"]["remaining"], 99000)
+        for code in (401, 403):
+            with patch("collect.api_json", side_effect=HTTPError(collect.CF_GRAPHQL_URL, code, "no", {}, None)):
+                with patch("collect.cf_access_token", side_effect=["tok", "fresh"]) as refresh:
+                    with self.assertRaises(HTTPError):
+                        collect.fetch_cloudflare_account("Main", "personal", "acct-main")
+                    self.assertEqual(refresh.call_count, 2)
+        with patch("collect.api_json", side_effect=HTTPError(collect.CF_GRAPHQL_URL, 500, "boom", {}, None)):
+            with self.assertRaises(HTTPError):
+                collect.fetch_cloudflare_account("Main", "personal", "acct-main")
+
+    @patch("collect.cf_access_token", return_value="tok")
+    def test_graphql_errors_and_account_mismatch_raise(self, token):
+        for data in (
+            {"errors": [{"message": "boom"}]},
+            {"data": {"viewer": {"accounts": []}}},
+            {"data": {"viewer": {"accounts": [{}, {}]}}},
+        ):
+            with self.subTest(data=data):
+                with patch("collect.api_json", return_value=data):
+                    with self.assertRaises(ValueError):
+                        collect.fetch_cloudflare_account("Main", "personal", "acct-main")
+
+
 class SplitTests(unittest.TestCase):
     def test_anchor_and_flat_runs(self):
         rows = [[t, 5, 10] for t in range(0, 11, 2)]
@@ -1124,6 +1285,12 @@ class MeterFileTests(unittest.TestCase):
                 return {key: fetched[key]}
             raise OSError(key)
 
+        def cloudflare(label, profile, account_id, include_r2=False):
+            result = fetched.get("cf" + label)
+            if isinstance(result, dict):
+                return result
+            raise OSError("cf" + label)
+
         fetchers = dict(fetch_nexus="nexus", fetch_vercel_gateway="vercelGateway", fetch_modal="modal",
                         fetch_elevenlabs="elevenLabs", fetch_fish_audio="fishAudio", fetch_xcode_cloud="xcodeCloud",
                         fetch_kaggle="kaggleGpu", fetch_duet="duet")
@@ -1132,6 +1299,7 @@ class MeterFileTests(unittest.TestCase):
             patch("collect.read", side_effect=lambda name, gist: one(name)[name]),
             patch("collect.fetch_aws_budget", side_effect=lambda path, key: one(key)),
             patch("collect.fetch_boundless", side_effect=lambda output: fetched["boundless"]),
+            patch("collect.fetch_cloudflare_account", side_effect=cloudflare),
         ]
         for item in patches:
             item.start()
@@ -1169,6 +1337,24 @@ class MeterFileTests(unittest.TestCase):
         self.assertEqual(set(exported), {"at", "items"})
         self.assertEqual(exported["items"], {p.stem: self.read(p.stem) for p in self.meters.glob("*.json")})
         self.assertEqual(exported["items"]["duetDay"], others["duetDay"])
+
+    def test_cloudflare_accounts_fail_independently(self):
+        rate = dict(time=self.stamp, reset=None, period=1000)
+        self.write("cfWorkersMain", self.sample())
+        self.write("cfAiMain", self.sample())
+        sub = {key: self.sample(marker=key) for key in ("cfWorkersSub", "cfR2Sub", "cfAiSub")}
+        self.run_api({
+            "claude": self.sample(), "duet": dict(rate, used=1),
+            "boundless": {"boundlessRate": dict(rate, rate=1), "boundlessBucket": dict(rate)},
+            "cfSub": sub,
+        })
+        for key in ("cfWorkersMain", "cfAiMain"):
+            self.assertEqual(self.read(key), self.sample(error=True), key)
+        for key, item in sub.items():
+            self.assertEqual(self.read(key)["marker"], key, key)
+            self.assertEqual(self.read(key)["history"], [[self.at, 50, None]], key)
+        exported = json.loads(self.legacy.read_text())["items"]
+        self.assertEqual(exported["cfWorkersSub"], self.read("cfWorkersSub"))
 
     @patch("collect.get")
     def test_browser_updates_only_its_own_meters(self, get):

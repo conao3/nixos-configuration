@@ -503,7 +503,7 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host と Board は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host と Board は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Cloudflare など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -523,6 +523,7 @@
     <a href="https://vercel.com/sancode-system/~/ai-gateway" target="_blank" rel="noopener">Vercel AI Gateway ↗</a>
     <a href="https://dashboard.exa.ai/billing" target="_blank" rel="noopener">Exa ↗</a>
     <a href="https://us-east-1.console.aws.amazon.com/billing/home#/budgets" target="_blank" rel="noopener">AWS Budgets ↗</a>
+    <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare ↗</a>
     <a href="https://conao-nixos-helios.tail6dd115.ts.net/" target="_blank" rel="noopener">Board ↗</a>
   </details>
   <script>
@@ -580,6 +581,13 @@
       { name: "AWS", rows: [
         ["awsPersonal", "Main", "予算"],
         ["awsCompany", "Sub", "予算"],
+      ] },
+      { name: "Cloudflare", rows: [
+        ["cfWorkersMain", "Workers Main", "24時間"],
+        ["cfWorkersSub", "Workers Sub", "24時間"],
+        ["cfR2Sub", "R2 Sub", "月間"],
+        ["cfAiMain", "AI Main", "24時間"],
+        ["cfAiSub", "AI Sub", "24時間"],
       ] },
       { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
@@ -670,6 +678,36 @@
       awsCompany: {
         kind: "aws",
         about: "AWS (Sub) の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+      },
+      cfWorkersMain: {
+        kind: "quota",
+        credits: ["remaining", "limit"],
+        creditsUnit: "req",
+        about: "Cloudflare Workers (Main) の日次無料枠 (10 万リクエスト、毎日 UTC 0 時リセット)。均等ペースを下回ると赤表示",
+      },
+      cfWorkersSub: {
+        kind: "quota",
+        credits: ["remaining", "limit"],
+        creditsUnit: "req",
+        about: "Cloudflare Workers (Sub) の日次無料枠 (10 万リクエスト、毎日 UTC 0 時リセット)。均等ペースを下回ると赤表示",
+      },
+      cfR2Sub: {
+        kind: "quota",
+        lowBalance: true,
+        unknownReset: "月間 10 GB 無料 (超過課金)",
+        about: "Cloudflare R2 (Sub) の標準ストレージ無料枠 (10 GB / 月、超過分は自動課金)。残り 20% 未満 (8 GB 超) で赤表示",
+      },
+      cfAiMain: {
+        kind: "quota",
+        credits: ["remaining", "limit"],
+        creditsUnit: "Neurons",
+        about: "Cloudflare Workers AI (Main) の日次無料枠 (10,000 Neurons、毎日 UTC 0 時リセット)。均等ペースを下回ると赤表示",
+      },
+      cfAiSub: {
+        kind: "quota",
+        credits: ["remaining", "limit"],
+        creditsUnit: "Neurons",
+        about: "Cloudflare Workers AI (Sub) の日次無料枠 (10,000 Neurons、毎日 UTC 0 時リセット)。均等ペースを下回ると赤表示",
       },
       modal: {
         kind: "promo",
@@ -1174,7 +1212,10 @@
       else if (Number.isFinite(d.usedPercent)) extra.push(`使用率 ${Math.round(d.usedPercent)}%`);
       if (spec.credits) {
         const [remaining, limit] = spec.credits.map((field) => d[field]);
-        extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
+        extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} ${spec.creditsUnit || "クレジット"}`);
+      } else if (Number.isFinite(d.limitGb) && Number.isFinite(d.usedGb)) {
+        extra.push(`残り ${Math.max(0, d.limitGb - d.usedGb).toFixed(2)} / ${d.limitGb} GB` +
+          (Number.isFinite(d.objects) ? ` (${d.objects.toLocaleString("en-US")} 件)` : ""));
       } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours)) {
         const runs = Number.isFinite(d.runs) ? ` (当月 ${d.runs} 回)` : "";
@@ -1305,9 +1346,9 @@
       nav = el("companies");
     const companyColumns = [
       ["Host", "AWS"],
-      ["Anthropic", "OpenAI"],
+      ["Anthropic", "OpenAI", "Boundless"],
       ["Google"],
-      ["Boundless", "Fireworks", "Meta", "Cognition"],
+      ["Fireworks", "Meta", "Cognition", "Cloudflare"],
       ["Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
     ];
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
