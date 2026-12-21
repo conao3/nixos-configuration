@@ -68,7 +68,12 @@ def record(items, key, sample):
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
-    field, value = ("usageHistory", "used") if "used" in sample else ("history", "left")
+    if "rate" in sample:
+        field, value = "rateHistory", "rate"
+    elif "used" in sample:
+        field, value = "usageHistory", "used"
+    else:
+        field, value = "history", "left"
     points = items.get(key, {}).get(field, [])
     if points and points[-1][0] > at:
         return
@@ -149,16 +154,16 @@ def fetch_boundless(output):
         raise ValueError("Inactive Boundless plan")
     name = plan.get("name", "").lower()
     if "mega" in name or plan.get("tier") == 500:
-        hourly, daily = 9, 216
+        hourly = 9
     elif "unlimited" in name or plan.get("tier") == 200:
-        hourly, daily = 3, 72
+        hourly = 3
     else:
         raise ValueError("Unsupported Boundless plan")
 
     rates = boundless_rates(output.parent / "boundless-catalog.json")
     stamp = now()
     current = datetime.datetime.fromisoformat(stamp)
-    cutoff = current.timestamp() - 86400
+    cutoff = current.timestamp() - 6 * 3600
     requests = []
     for page in range(1, 21):
         query = urllib.parse.urlencode({"start": int(cutoff), "limit": 100, "page": page})
@@ -183,19 +188,19 @@ def fetch_boundless(output):
     if previous is not None:
         jar = min(hourly, jar + max(0, current.timestamp() - previous) * rate)
     used = max(0, hourly - jar)
-    total = sum(cost for at, cost in requests if at >= cutoff)
-    hour = dict(
-        time=stamp, reset=None, period=3600000, used=round(used, 4),
-        limit=hourly, refill=hourly,
-    )
+    window_sec = 900
+    recent = sum(cost for at, cost in requests
+                 if current.timestamp() - window_sec <= at <= current.timestamp())
+    spend_rate = round(max(0.0, recent * (3600 / window_sec)), 4)
+    common = dict(time=stamp, reset=None, period=5 * 3600000, refill=hourly)
+    bucket = dict(**common, used=round(used, 4), limit=hourly)
     if used > 1e-6:
         full = current + datetime.timedelta(seconds=used / rate)
-        hour["fullAt"] = full.isoformat(timespec="seconds")
-    day = dict(
-        time=stamp, reset=None, period=86400000, used=round(max(0, total), 4),
-        limit=daily, rolling=True,
-    )
-    return {"boundlessHour": hour, "boundlessDay": day}
+        bucket["fullAt"] = full.isoformat(timespec="seconds")
+    return {
+        "boundlessRate": dict(**common, rate=spend_rate, rateWindow=15),
+        "boundlessBucket": bucket,
+    }
 
 
 def fetch_nexus():
@@ -299,7 +304,7 @@ def update(widget, output, script):
             (name,): pool.submit(fetch_source, name, gist)
             for name, gist in sources.items()
         }
-        futures[("boundlessHour", "boundlessDay")] = pool.submit(fetch_boundless, output)
+        futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
         futures[("nexus",)] = pool.submit(fetch_nexus)
         for keys, future in futures.items():
             try:

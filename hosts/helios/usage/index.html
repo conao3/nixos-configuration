@@ -426,7 +426,8 @@
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless と Fireworks Nexus は約3分ごとに API から取得します。
-      Boundless Unlimited の連続補充枠はリクエスト履歴と公開料金表から算出します。
+      Boundless Unlimited はリクエスト履歴と公開料金表から消費速度とバケツ残量を算出し、直近5時間の推移を表示します。
+      消費速度（直近15分平均）は破線の回復速度を超えると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、その他の枠は約15分ごとに更新されます。
     </p>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
@@ -465,8 +466,8 @@
       {
         name: "Boundless",
         rows: [
-          ["boundlessHour", "Boundless", "1時間"],
-          ["boundlessDay", "Boundless", "24時間"],
+          ["boundlessRate", "消費速度", "5時間"],
+          ["boundlessBucket", "バケツ", "5時間"],
         ],
       },
       { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
@@ -519,6 +520,13 @@
         return [...rows, [at, d.left, Number.isFinite(reset) ? reset : null]];
       return rows;
     }
+    function rateReadings(d) {
+      const rows = d.rateHistory || [];
+      const at = Date.parse(d.time);
+      if (Number.isFinite(at) && Number.isFinite(d.rate) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, d.rate, null]];
+      return rows;
+    }
     function evenPace(remaining, period) {
       if (!Number.isFinite(remaining)) return 0;
       return Math.max(0, Math.min(100, (100 * remaining) / period));
@@ -532,6 +540,15 @@
     // Change color exactly where the measured line crosses the guide.
     // Treat the two sides of a reset separately, since the guide jumps there.
     function historyColors(samples, segments, period) {
+      return segmentColors(samples, segments, (v, s, t) => v - paceAt(s, t, period));
+    }
+    function fixedColors(samples, margin) {
+      return segmentColors(samples, [{ from: -Infinity, to: Infinity }], margin);
+    }
+    function rateColors(samples, refill) {
+      return fixedColors(samples, (v) => refill - v);
+    }
+    function segmentColors(samples, segments, margin) {
       const changes = [];
       function add(t, color) {
         if (changes.at(-1)?.color !== color) changes.push({ t, color });
@@ -543,7 +560,7 @@
           const lo = Math.max(a, segment.from),
             hi = Math.min(b, segment.to);
           if (lo >= hi) continue;
-          const diff = (t) => u + (v - u) * ((t - a) / (b - a)) - paceAt(segment, t, period);
+          const diff = (t) => margin(u + (v - u) * ((t - a) / (b - a)), segment, t);
           const start = diff(lo),
             end = diff(hi);
           const before = tone(start, 0),
@@ -558,28 +575,18 @@
       const period = d.period || week;
       const rows = readings(d);
       if (!rows.length) return "<p>期間内の記録なし</p>";
-      const end = rows.at(-1)[0];
-      const start = end - period;
-      const samples = rows.filter(([t]) => t >= start);
-      const segments = paceSegments(rows, start, end, period);
-      const x = (t) => (3 + (314 * (t - start)) / (end - start)).toFixed(2);
+      const range = chartWindow(rows, period);
+      const { start, end, samples, x } = range;
+      const bucket = d.refill && d.reset == null;
+      const segments = bucket ? [] : paceSegments(rows, start, end, period);
       const y = (u) => (60 - 0.56 * Math.min(100, Math.max(0, u))).toFixed(2);
       const pace = (s, t) => paceAt(s, t, period);
-      const pointColor = ([t, u]) => {
-        const segment = segments.findLast((s) => s.from <= t && t <= s.to);
-        return tone(u, segment ? pace(segment, t) : 0);
-      };
-      const changes = historyColors(samples, segments, period);
-      const id = "history-" + key + (expanded ? "-focus" : "");
-      // Paired stops give the stroke and shaded area the same sharp boundary.
-      const stops = changes
-        .map(({ t, color }, i) => {
-          const offset = (t - start) / (end - start);
-          const stop = (c) => `<stop offset="${offset}" stop-color="${c}"/>`;
-          return (i ? stop(changes[i - 1].color) : "") + stop(color);
-        })
-        .join("");
-      const paint = changes.length > 1 ? `url(#${id})` : pointColor(samples[0]);
+      const changes = bucket
+        ? fixedColors(samples, (v) => v - 20)
+        : historyColors(samples, segments, period);
+      const [t, u] = samples[0];
+      const segment = segments.findLast((s) => s.from <= t && t <= s.to);
+      const color = tone(u, bucket ? 20 : segment ? pace(segment, t) : 0);
       const guide = segments
         .map((s) => {
           const a = Math.max(s.from, start),
@@ -589,10 +596,44 @@
             : `M${x(a)} ${y(pace(s, a))}L${x(b)} ${y(pace(s, b))}`;
         })
         .join("");
+      return historyPlot(name + "の残量推移", key, expanded, range, { y, changes, color, guide });
+    }
+    function rateChart(name, d, expanded = false, key = "rate") {
+      const rows = rateReadings(d);
+      if (!rows.length) return "<p>期間内の記録なし</p>";
+      const range = chartWindow(rows, d.period || 5 * 3600000);
+      const { samples } = range;
+      const ceil = Math.max(d.refill * 2, ...samples.map(([, v]) => v * 1.1));
+      const y = (v) => (60 - (56 * v) / ceil).toFixed(2);
+      const guide = `M3 ${y(d.refill)}H317`;
+      return historyPlot(name + "の推移", key, expanded, range, {
+        y, guide,
+        changes: rateColors(samples, d.refill),
+        color: tone(d.refill, samples[0][1]),
+      });
+    }
+    function chartWindow(rows, period) {
+      const end = rows.at(-1)[0];
+      const start = end - period;
+      const samples = rows.filter(([t]) => t >= start);
+      const x = (t) => (3 + (314 * (t - start)) / period).toFixed(2);
+      return { start, end, samples, x };
+    }
+    function historyPlot(label, key, expanded, { start, end, samples, x }, { y, changes, color, guide }) {
+      const id = "history-" + key + (expanded ? "-focus" : "");
+      // Paired stops give the stroke and shaded area the same sharp boundary.
+      const stops = changes
+        .map(({ t, color }, i) => {
+          const offset = (t - start) / (end - start);
+          const stop = (c) => `<stop offset="${offset}" stop-color="${c}"/>`;
+          return (i ? stop(changes[i - 1].color) : "") + stop(color);
+        })
+        .join("");
+      const paint = changes.length > 1 ? `url(#${id})` : color;
       const line = samples.map(([t, u]) => x(t) + " " + y(u));
       const [t] = samples.at(-1);
       return `<div class="chart">
-        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の残量推移　${fmt(start)}〜${fmt(t)}">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${label}　${fmt(start)}〜${fmt(t)}">
           ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
@@ -613,7 +654,11 @@
     // breakdown is a share of Claude usage and never a separate balance.
     function promo(d) {
       if (!Number.isFinite(d?.limit) || d.limit <= 0 || !Number.isFinite(d.used)) return null;
-      const left = (used) => Math.min(100, Math.max(0, (100 * (d.limit - used)) / d.limit));
+      const left = (used) => {
+        // Subtract the spent percentage to keep $7.20 of $9 at exactly 20% left.
+        const remaining = d.refill ? 100 - (100 * used) / d.limit : (100 * (d.limit - used)) / d.limit;
+        return Math.min(100, Math.max(0, remaining));
+      };
       const samples = d.usageHistory || [];
       return {
         ...d,
@@ -626,7 +671,11 @@
       if (
         !d ||
         !Number.isFinite(Date.parse(d.time)) ||
-        (key === "dots" ? !Number.isFinite(d.jobs) : !Number.isFinite(d.left))
+        (key === "dots"
+          ? !Number.isFinite(d.jobs)
+          : key === "boundlessRate"
+            ? !Number.isFinite(d.rate) || !Number.isFinite(d.refill) || d.refill <= 0
+            : !Number.isFinite(d.left))
       )
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
       const old = d.error;
@@ -638,6 +687,15 @@
           next: "未完了 · 最大 " + d.capacity + " 並列" + (d.running ? "" : " · 停止中"),
           tone: "#dce5ea",
         };
+      if (key === "boundlessRate")
+        return {
+          ...base,
+          old,
+          value: `${dollars(d.rate)}/時`,
+          next: `回復 $${d.refill}/時 · ${d.rateWindow || 15}分平均`,
+          tone: tone(d.refill, d.rate),
+          extra: `回復速度の ${percent((100 * d.rate) / d.refill)}`,
+        };
       const left = Math.min(100, Math.max(0, d.left));
       const reset = Date.parse(d.reset);
       const period = d.period || week;
@@ -648,10 +706,10 @@
       let next = "リセット時刻未定";
       if (expires) next = fmt(planEnds) + " 契約終了";
       else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
-      else if (Number.isFinite(Date.parse(d.fullAt)))
-        next = `${fmt(d.fullAt)} 満タン · $${d.refill}/時`;
-      else if (d.refill) next = `連続補充 · $${d.refill}/時`;
-      else if (d.rolling) next = "直近24時間累計";
+      else if (d.refill) {
+        const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";
+        next = `${full}満タン · 回復 $${d.refill}/時`;
+      }
       const extra = [];
       if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (note) extra.push(note);
@@ -673,7 +731,7 @@
         old,
         value: percent(left),
         next,
-        tone: tone(left, pace),
+        tone: tone(left, d.refill ? 20 : pace),
         extra: extra.join("　"),
       };
     }
@@ -682,8 +740,7 @@
         ...items,
         duetDay: promo(items.duetDay),
         duetWeek: promo(items.duetWeek),
-        boundlessHour: promo(items.boundlessHour),
-        boundlessDay: promo(items.boundlessDay),
+        boundlessBucket: promo(items.boundlessBucket),
       };
       const plan = items.duet;
       let share = "";
@@ -706,6 +763,8 @@
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
+      if (m.key === "boundlessRate" && Number.isFinite(m.d?.rate))
+        return rateChart(m.title, m.d, expanded, m.key);
       if (m.key !== "dots") return chart(m.title, m.d, expanded, m.key);
       const slots = Array.from({ length: m.d.capacity }, (_, i) =>
         i < m.d.jobs ? '<i class="busy"></i>' : "<i></i>",
@@ -741,8 +800,8 @@
       const about = {
         claude: "通常枠は Duet と共有",
         antigravity: "Gemini モデル（Gemini アプリとは別枠）",
-        boundlessHour: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited 連続補充枠（リクエスト履歴と公開料金表から算出）`,
-        boundlessDay: `${m.d?.limit === 216 ? "Mega" : "Max"} Unlimited 直近24時間累計（1日上限の目安）`,
+        boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の消費速度（直近${m.d?.rateWindow || 15}分平均）。破線は回復速度（$${m.d?.refill || 3}/時）`,
+        boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}）。20% 未満で赤表示`,
         nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
       }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>

@@ -154,7 +154,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     OpenAI: ["codex", "dots"],
     Cognition: ["devin"],
     Meta: ["muse"],
-    Boundless: ["boundlessHour", "boundlessDay"],
+    Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexus"],
   });
   const out = page.cell(meters.dots);
@@ -421,29 +421,64 @@ test("the chart draws one dashed piece per reset and colors against it", () => {
   assert.match(plot, /stop-color="var\(--red\)".*stop-color="var\(--blue\)"/);
 });
 
-test("Boundless shows dollar balances and refill or rolling labels without a cycle guide", () => {
-  const data = {
-    time: iso(end), reset: null, period: hour, limit: 3, used: 1.5, refill: 3,
-    usageHistory: [[end - hour, 0, null], [end, 1.5, null]],
-  };
-  const fullAt = iso(end + hour / 2);
-  const { boundlessHour: jar, boundlessDay: day } = page.buildMeters({
-    boundlessHour: { ...data, fullAt },
-    boundlessDay: {
-      time: iso(end), reset: null, period: 24 * hour, limit: 72, used: 18, rolling: true,
-      usageHistory: [[end, 18, null]],
+const boundless = { time: iso(end), reset: null, period: 5 * hour, refill: 3 };
+const start5h = end - 5 * hour;
+const labels5h = `<span>${page.fmt(start5h)}</span><span>${page.fmt(end)}</span>`;
+const crossing = '<stop offset="0.5" stop-color="var(--blue)"/><stop offset="0.5" stop-color="var(--red)"/>';
+
+test("Boundless rate warns only above refill and rejects invalid measurements", () => {
+  const meter = (rate, refill = 3) =>
+    page.buildMeters({ boundlessRate: { ...boundless, rate, refill } }).boundlessRate;
+  assert.equal(meter(0).value, "$0.00/時");
+  assert.equal(meter(0).tone, "var(--blue)");
+  assert.equal(meter(3).tone, "var(--blue)");
+  assert.equal(meter(3.25).value, "$3.25/時");
+  assert.equal(meter(3.25).tone, "var(--red)");
+  assert.equal(meter(3.25).next, "回復 $3/時 · 15分平均");
+  assert.equal(meter(3.25).extra, "回復速度の 108%");
+  assert(meter(undefined).missing);
+  assert(meter(3, 0).missing);
+});
+
+test("Boundless rate crosses the refill guide and rescales to visible peaks", () => {
+  const d = { ...boundless, rate: 4, rateHistory: [[start5h - 1, 99, null], [start5h, 2, null]] };
+  const plot = page.plot(page.buildMeters({ boundlessRate: d }).boundlessRate, true);
+  assert(plot.includes(labels5h));
+  assert.equal(guide(plot), "M3 32.00H317");
+  assert(plot.includes('stroke-dasharray="3 3"'));
+  assert(plot.includes(crossing));
+  assert(plot.includes('points="3.00 41.33 317.00 22.67"'));
+  assert.equal(d.rateHistory.length, 2);
+  const peak = page.rateChart("Rate", { ...d, rate: 12 });
+  assert.equal(guide(peak), "M3 47.27H317");
+  assert(peak.includes('317.00 9.09"'));
+  assert.equal(page.rateReadings({ ...d, rateHistory: [[end, 4, null]] }).length, 1);
+});
+
+test("Boundless bucket shows the balance and crosses 20% without a cycle guide", () => {
+  const meter = (used, limit = 3, fullAt) => page.buildMeters({
+    boundlessBucket: {
+      ...boundless, used, limit, refill: limit, fullAt,
+      usageHistory: [[start5h - 1, 0, null], [start5h, 2.1, null]],
     },
-  });
+  }).boundlessBucket;
+  const fullAt = iso(end + hour / 2);
+  const jar = meter(1.5, 3, fullAt);
   assert.equal(jar.value, "50%");
-  assert.equal(jar.d.history[0][1], 100);
   assert.equal(jar.extra, "残り $1.50 / $3");
-  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · $3/時");
-  assert.equal(page.buildMeters({ boundlessHour: { ...data, used: 0 } }).boundlessHour.next,
-    "連続補充 · $3/時");
-  assert.equal(day.d.history[0][1], 75);
-  assert.equal(day.extra, "残り $54.00 / $72");
-  assert.equal(day.next, "直近24時間累計");
-  for (const m of [jar, day]) assert.equal(guide(page.plot(m)), "");
+  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 $3/時");
+  assert.equal(meter(0).next, "満タン · 回復 $3/時");
+  for (const limit of [3, 9]) {
+    assert.equal(meter(limit * 80 / 100, limit).tone, "var(--blue)");
+    const low = meter(limit * 0.8001, limit);
+    assert.equal(low.value, "20%");
+    assert.equal(low.tone, "var(--red)");
+  }
+  const plot = page.plot(meter(2.7), true);
+  assert.equal(guide(plot), "");
+  assert(plot.includes(labels5h));
+  assert(plot.includes(crossing));
+  assert(plot.includes('points="3.00 43.20 317.00 54.40"'));
 });
 
 test("Nexus shows monthly balance and only paces a short window with a reset", () => {
