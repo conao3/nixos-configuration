@@ -237,14 +237,177 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 target, {"providerInstanceId": "cwire_duet", "model": "duet"}
             )
             for invalid in (
-                '{"delegate_task":[{"provider":"shell","task":"ls"}]}',
+                '{"delegate_task":[{"provider":"bad provider","task":"ls"}]}',
                 '{"delegate_task":[{"task":"x","role":"unknown"}]}',
                 '{"delegate_task":[{"task":"x","isolation":"branch"}]}',
+                '{"delegate_task":[{"task":"x","class":"unknown"}]}',
+                '{"delegate_task":[{"task":"x","effort":"high"}]}',
+                '{"delegate_task":[{"task":"x","class":"fable","model":"m"}]}',
+                '{"delegate_task":[{"provider":"dots","class":"fable","task":"x"}]}',
+                '{"delegate_task":[{"task":"x","options":{"effort":1}}]}',
                 '{"delegate_task":[{"task":"x","extra":1}]}',
             ):
                 with self.assertRaises(ValueError):
                     await s.delegate(invalid)
             self.assertEqual(call.await_count, 2)
+
+    async def test_explicit_class_provider_and_model_delegation(self):
+        s = agent.Session("gemini")
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(
+                side_effect=[
+                    {
+                        "target": {
+                            "providerInstanceId": "claude_conao3",
+                            "model": "claude-fable-5-2",
+                            "options": {"effort": "high"},
+                        }
+                    },
+                    {"structuredContent": {"taskId": "fable-1"}},
+                ]
+            ),
+        ) as call:
+            reply = await s.delegate(
+                json.dumps(
+                    {
+                        "delegate_task": [
+                            {
+                                "class": "fable",
+                                "effort": "high",
+                                "role": "review",
+                                "task": "Review design",
+                            }
+                        ]
+                    }
+                )
+            )
+            self.assertEqual(reply, "fable: fable-1")
+            self.assertEqual(
+                call.call_args_list[0].args,
+                ("pick-model", "resolve", "fable", "--effort", "high"),
+            )
+            payload = json.loads(call.call_args_list[1].kwargs["data"])
+            self.assertEqual(
+                payload["target"],
+                {
+                    "providerInstanceId": "claude_conao3",
+                    "model": "claude-fable-5-2",
+                    "options": {"effort": "high"},
+                },
+            )
+
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(
+                side_effect=[
+                    {
+                        "structuredContent": {
+                            "providers": [
+                                {
+                                    "providerInstanceId": "codex_agent001",
+                                    "canRunChildTask": True,
+                                    "models": [{"id": "gpt-6.3-astra"}],
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "evaluated": [
+                            {
+                                "provider": "claude_conao3",
+                                "usable": True,
+                                "target": {
+                                    "providerInstanceId": "claude_conao3",
+                                    "model": "claude-opus-5-6",
+                                },
+                            },
+                            {
+                                "provider": "codex_agent001",
+                                "usable": True,
+                                "target": {
+                                    "providerInstanceId": "codex_agent001",
+                                    "model": "gpt-6.3-astra",
+                                    "options": {"reasoningEffort": "medium"},
+                                },
+                            },
+                        ]
+                    },
+                    {"structuredContent": {"taskId": "codex-1"}},
+                ]
+            ),
+        ) as call:
+            reply = await s.delegate(
+                json.dumps(
+                    {
+                        "delegate_task": [
+                            {"provider": "codex_agent001", "task": "Implement fix"},
+                            {"provider": "shell", "task": "ls"},
+                        ]
+                    }
+                )
+            )
+            self.assertEqual(reply, "codex_agent001: codex-1\nshell unavailable")
+            self.assertEqual(call.await_count, 3)
+            payload = json.loads(call.call_args_list[2].kwargs["data"])
+            self.assertEqual(
+                payload["target"],
+                {
+                    "providerInstanceId": "codex_agent001",
+                    "model": "gpt-6.3-astra",
+                    "options": {"reasoningEffort": "medium"},
+                },
+            )
+
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(
+                side_effect=[
+                    {
+                        "structuredContent": {
+                            "providers": [
+                                {
+                                    "providerInstanceId": "codex_agent001",
+                                    "canRunChildTask": True,
+                                    "models": [{"id": "gpt-6.3-astra"}],
+                                }
+                            ]
+                        }
+                    },
+                    {"structuredContent": {"taskId": "model-1"}},
+                ]
+            ),
+        ) as call:
+            reply = await s.delegate(
+                json.dumps(
+                    {
+                        "delegate_task": [
+                            {
+                                "model": "gpt-6.3-astra",
+                                "options": {"reasoningEffort": "high"},
+                                "task": "Check edge cases",
+                            }
+                        ]
+                    }
+                )
+            )
+            self.assertEqual(reply, "gpt-6.3-astra: model-1")
+            self.assertEqual(
+                json.loads(call.call_args_list[0].kwargs["data"]),
+                {"search": "gpt-6.3-astra"},
+            )
+            payload = json.loads(call.call_args_list[1].kwargs["data"])
+            self.assertEqual(
+                payload["target"],
+                {
+                    "providerInstanceId": "codex_agent001",
+                    "model": "gpt-6.3-astra",
+                    "options": {"reasoningEffort": "high"},
+                },
+            )
 
     async def test_auto_routed_delegation_omits_target_and_capabilities(self):
         s = agent.Session("gemini")
@@ -530,7 +693,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("t3code-helios", prompt)
         self.assertIn(agent.CONTEXTFORGE, agent.ORCHESTRATE)
         self.assertIn("Proactively delegate", agent.ORCHESTRATE)
-        self.assertIn("Omit provider by default", agent.ORCHESTRATE)
+        self.assertIn("Omit routing\noverrides by default", agent.ORCHESTRATE)
         self.assertIn('{"delegate_task":[', agent.ORCHESTRATE)
 
     async def test_delegation_scope(self):
