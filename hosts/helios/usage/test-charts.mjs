@@ -181,7 +181,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "Google", "OpenAI", "Cognition", "Meta", "Boundless",
-    "Fireworks", "Vercel", "Exa", "AWS", "Modal", "ElevenLabs", "Fish Audio",
+    "Fireworks", "Vercel", "Exa", "AWS", "Modal", "ElevenLabs", "Fish Audio", "Apple",
   ]);
   assert.deepEqual(groups, {
     Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem"],
@@ -201,6 +201,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
+    Apple: ["xcodeCloud"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -609,6 +610,7 @@ test("Fish Audio without a reset uses the raw 20% threshold and no guide", () =>
 
 test("weekly and monthly quotas use their reset for pace", () => {
   for (const [key, days, fields, extra] of [
+    ["xcodeCloud", 31, { left: 75, limitHours: 25, usedHours: 6.25, runs: 4 }, "残り 18.8h / 25h (当月 4 回)"],
     ["kaggleGpu", 7, { left: 75, limitHours: 60, usedHours: 15 }, "残り 45.0h / 60h"],
     ["elevenLabs", 31, { left: 75, remaining: 7500, limit: 10000 }, "残り 7,500 / 10,000 クレジット"],
     ["fishAudio", 30, { left: 75, balance: 6000, total: 8000 }, "残り 6,000 / 8,000 クレジット"],
@@ -906,7 +908,8 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(rows.length, 30);
+  assert.equal(companies.length, 15);
+  assert.equal(rows.length, 31);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
