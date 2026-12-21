@@ -907,6 +907,51 @@ test("mounted columns patch changed cells only and an unchanged poll skips focus
   assert.equal(patches, 2);
 });
 
+test("reloading or polling mounted charts keeps previous curves visible without flashing placeholders", async () => {
+  page.selectService("claude");
+  const { deck, button } = mockDeck();
+  const initialHistory = [[end - hour, 80, end + hour], [end, 70, end + hour]];
+  const initial = { ...sample, left: 70, history: initialHistory };
+  page.fetch = async (url) => ({
+    ok: true,
+    json: () => url === "summary.json" ? { at: sample.time, items: { claude: { ...sample, left: 70 } } } : initial,
+  });
+  await page.refresh(true);
+  deck.children = [{ getBoundingClientRect: () => ({}) }];
+  elements.companies.children = [{ classList: { toggle() {} } }];
+  assert.match(button.outerHTML, /<polyline/);
+
+  // Manual reload (force = true) must never flash a loading placeholder while meters/*.json is in flight.
+  const pendingForce = Promise.withResolvers();
+  page.fetch = async (url) => url === "summary.json"
+    ? { ok: true, json: () => ({ at: sample.time, items: { claude: { ...sample, left: 70 } } }) }
+    : pendingForce.promise;
+  const forceRun = page.refresh(true);
+  await new Promise(setImmediate);
+  assert.match(button.outerHTML, /<polyline/);
+  assert.doesNotMatch(button.outerHTML, /を読み込み中/);
+  assert.doesNotMatch(elements.focus.innerHTML, /を読み込み中/);
+  pendingForce.resolve({ ok: true, json: () => initial });
+  await forceRun;
+
+  // Newer reading on a background poll keeps previous history curve while fetching the updated meter.
+  const newerTime = iso(end + 180000);
+  const newerHistory = [...initialHistory, [end + 180000, 68, end + hour]];
+  const pendingPoll = Promise.withResolvers();
+  page.fetch = async (url) => url === "summary.json"
+    ? { ok: true, json: () => ({ at: newerTime, items: { claude: { ...sample, time: newerTime, left: 68 } } }) }
+    : pendingPoll.promise;
+  const pollRun = page.refresh();
+  await new Promise(setImmediate);
+  assert.match(button.outerHTML, /68%/);
+  assert.match(button.outerHTML, /<polyline/);
+  assert.doesNotMatch(button.outerHTML, /を読み込み中/);
+  assert.doesNotMatch(elements.focus.innerHTML, /を読み込み中/);
+  pendingPoll.resolve({ ok: true, json: () => ({ ...sample, time: newerTime, left: 68, history: newerHistory }) });
+  await pollRun;
+  assert.match(button.outerHTML, /<polyline/);
+});
+
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue"]);
