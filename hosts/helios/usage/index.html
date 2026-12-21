@@ -489,6 +489,8 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、Colab などその他の枠は約15分ごとに更新されます。
     </p>
+    <p>GCP は約1時間ごとに直近7日間の利用額を集計します。クレジット適用後の実費があれば赤、なければ青で表示します。</p>
+    <a href="https://console.cloud.google.com/billing/01C3E2-9B6FFC-D8750B/credits/all?authuser=1&amp;organizationId=415851115857" target="_blank" rel="noopener">GCP クレジット ↗</a>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Claude・Duet ↗</a>
     <a href="https://inference.boundless.network/settings/usage" target="_blank" rel="noopener">Boundless ↗</a>
@@ -516,6 +518,7 @@
           ["antigravity", "Antigravity", "週間"],
           ["colab", "Colab", "CCU"],
           ["kaggleGpu", "Kaggle GPU", "週間"],
+          ["gcp", "GCP", "週間"],
         ],
       },
       {
@@ -718,6 +721,18 @@
         color: tone(samples[0][1], grant * 0.1),
       });
     }
+    function costChart(m, expanded) {
+      const d = m.d;
+      const rows = latestReadings(d.costHistory || [], d.time, d.cost);
+      const range = chartWindow(rows, week);
+      const ceil = Math.max(100, ...range.samples.map(([, v]) => v * 1.15));
+      return historyPlot(m.title + "の利用額推移", m.key, expanded, range, {
+        y: (v) => (60 - (56 * v) / ceil).toFixed(2),
+        guide: "",
+        changes: [],
+        color: m.tone,
+      });
+    }
     function chartWindow(rows, period) {
       const end = rows.at(-1)[0];
       const start = end - period;
@@ -756,6 +771,9 @@
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
     }
+    function fmtCost(value, currency) {
+      return currency === "USD" ? dollars(value) : "¥" + Math.round(value).toLocaleString("en-US");
+    }
     function centsPerMin(value, digits = 1) {
       return (Math.max(0, value) * 100).toFixed(digits) + "¢/分";
     }
@@ -791,10 +809,23 @@
             ? !Number.isFinite(d.rate) || !Number.isFinite(d.refill) || d.refill <= 0
             : key === "colab"
               ? !Number.isFinite(d.balance) || d.balance < 0
-              : !Number.isFinite(d.left))
+              : key === "gcp"
+                ? ![d.cost, d.credit, d.net].every(Number.isFinite)
+                : !Number.isFinite(d.left))
       )
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
       const old = d.error;
+      if (key === "gcp")
+        return {
+          ...base,
+          old,
+          value: fmtCost(d.cost, d.currency),
+          tone: d.net > 0 ? "var(--red)" : "var(--blue)",
+          next: d.pending ? "エクスポート初回集計待ち · 1時間更新" : "直近7日間の利用額 · 1時間更新",
+          extra: d.pending
+            ? "BigQuery 標準エクスポート有効化済み"
+            : `クレジット適用 ${fmtCost(d.credit, d.currency)} · 実費 ${fmtCost(d.net, d.currency)}`,
+        };
       if (key === "colab") {
         const grant = colabGrant(d);
         return {
@@ -899,6 +930,7 @@
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
+      if (m.key === "gcp") return costChart(m, expanded);
       if (m.key === "colab" && Number.isFinite(m.d?.balance))
         return balanceChart(m.title, m.d, expanded, m.key);
       if (m.key === "boundlessRate" && Number.isFinite(m.d?.rate))
@@ -952,12 +984,14 @@
         boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${centsPerMin((m.d?.refill || 3) / 60, 0)} − 直近${m.d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
         boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}・常時 ${centsPerMin((m.d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
         colab: "Google AI Ultra 付帯の Colab コンピュートユニット残高（毎月 2,000 CU 付与・繰越あり・200 CU 未満で赤表示）",
+        gcp: "Vertex AI を含む請求先アカウント全体のクレジット適用前の利用額です。実費が発生すると赤で表示します。",
         kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
         modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
         nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
       }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
+        ${m.key === "gcp" ? plot(m, true) : ""}
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>
         ${m.missing ? "" : `<small class="${m.old ? "alert" : ""}">${m.old ? "古いデータ · " : ""}${fmt(m.d.time)} 更新</small>`}`;
       dialog.style.setProperty("--tone", m.tone);

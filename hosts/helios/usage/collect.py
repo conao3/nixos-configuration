@@ -1,10 +1,13 @@
+import base64
 import datetime
+import hashlib
 import json
 import math
 import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -68,7 +71,10 @@ def record(items, key, sample):
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
-    if "balance" in sample:
+    if "cost" in sample:
+        field, value = "costHistory", "cost"
+        cutoff = at - sample["period"]
+    elif "balance" in sample:
         field, value = "balanceHistory", "balance"
     elif "rate" in sample:
         field, value = "rateHistory", "rate"
@@ -81,16 +87,123 @@ def record(items, key, sample):
         return
     sample[field] = [row for row in points if cutoff <= row[0] < at]
     reset = ms(sample["reset"]) if sample.get("reset") else None
-    sample[field].append([at, sample[value], reset])
+    sample[field].append([at, sample[value]] if value == "cost" else [at, sample[value], reset])
     items[key] = sample
 
 
-def api_json(url, key=None):
+def api_json(url, key=None, body=None):
     request = urllib.request.Request(url)
+    if body is not None:
+        request.data = json.dumps(body).encode()
+        request.add_header("Content-Type", "application/json")
     if key:
         request.add_unredirected_header("Authorization", f"Bearer {key}")
     with urllib.request.urlopen(request, timeout=18) as response:
         return json.load(response)
+
+
+GCP_SA_PATH = Path.home() / ".config/gcp/pick-model-decision-sa.json"
+GCP_PROJECT = "total-method-513110-k3"
+GCP_DATASET = "billing_export"
+GCP_TABLE = "gcp_billing_export_v1_01C3E2_9B6FFC_D8750B"
+GCP_LOCATION = "asia-northeast1"
+GCP_INTERVAL_SECONDS = 55 * 60
+
+
+# Same stdlib RS256 signer as pkgs/pick-model (no openssl in the refresh service).
+def _asn1_read(buf, pos):
+    tag = buf[pos]
+    pos += 1
+    length = buf[pos]
+    pos += 1
+    if length & 0x80:
+        n = length & 0x7F
+        length = int.from_bytes(buf[pos:pos + n], "big")
+        pos += n
+    return tag, buf[pos:pos + length], pos + length
+
+
+def _parse_pkcs8_rsa(pem_text):
+    b64 = "".join(line.strip() for line in pem_text.splitlines() if not line.startswith("-----"))
+    der = base64.b64decode(b64)
+    _, seq, _ = _asn1_read(der, 0)
+    _, _, pos = _asn1_read(seq, 0)
+    _, _, pos = _asn1_read(seq, pos)
+    _, pk_octets, _ = _asn1_read(seq, pos)
+    _, rsa_seq, _ = _asn1_read(pk_octets, 0)
+    pos = 0
+    ints = []
+    for _ in range(4):
+        _, val, pos = _asn1_read(rsa_seq, pos)
+        ints.append(int.from_bytes(val, "big"))
+    return ints[1], ints[3]
+
+
+def _rs256_sign(pem_text, message):
+    n, d = _parse_pkcs8_rsa(pem_text)
+    k = (n.bit_length() + 7) // 8
+    digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(message).digest()
+    ps = b"\xff" * (k - len(digest_info) - 3)
+    em = b"\x00\x01" + ps + b"\x00" + digest_info
+    sig = pow(int.from_bytes(em, "big"), d, n)
+    return sig.to_bytes(k, "big")
+
+
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.readonly"):
+    sa = json.loads(Path(sa_path).read_text())
+    issued = int(time.time())
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    claims = _b64url(json.dumps({
+        "iss": sa["client_email"], "scope": scope, "aud": sa["token_uri"],
+        "iat": issued, "exp": issued + 3600,
+    }).encode())
+    signature = _b64url(_rs256_sign(sa["private_key"], f"{header}.{claims}".encode()))
+    data = urllib.parse.urlencode({
+        "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "assertion": f"{header}.{claims}.{signature}",
+    }).encode()
+    with urllib.request.urlopen(sa["token_uri"], data=data, timeout=15) as response:
+        return json.load(response)["access_token"]
+
+
+def fetch_gcp(sa_path=GCP_SA_PATH):
+    token = gcp_access_token(sa_path)
+    base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{GCP_PROJECT}"
+    try:
+        api_json(f"{base}/datasets/{GCP_DATASET}/tables/{GCP_TABLE}", token)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return {"gcp": dict(time=now(), reset=None, period=7 * 86400000, cost=0.0,
+                            credit=0.0, net=0.0, currency="JPY", pending=True)}
+
+    sql = f"""
+        SELECT
+          COALESCE(SUM(cost), 0) AS gross_cost,
+          COALESCE(SUM((SELECT COALESCE(SUM(c.amount), 0) FROM UNNEST(credits) c)), 0) AS credits_amount,
+          ANY_VALUE(currency) AS currency
+        FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`
+        WHERE usage_start_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+    """
+    resp = api_json(f"{base}/queries", token, body={
+        "query": sql, "useLegacySql": False, "useQueryCache": True, "location": GCP_LOCATION,
+    })
+    if not resp.get("jobComplete") or not resp.get("rows"):
+        raise ValueError("Incomplete billing query")
+    row = resp["rows"][0]["f"]
+    gross = float(row[0]["v"] or 0)
+    credits = float(row[1]["v"] or 0)
+    if not math.isfinite(gross) or not math.isfinite(credits):
+        raise ValueError("Invalid billing amount")
+    return {"gcp": dict(
+        time=now(), reset=None, period=7 * 86400000,
+        cost=round(max(0.0, gross), 2), credit=round(max(0.0, -credits), 2),
+        net=round(max(0.0, gross + credits), 2), currency=row[2]["v"] or "JPY",
+    )}
 
 
 def api_key(provider):
@@ -356,6 +469,10 @@ def update(widget, output, script):
         futures[("nexus",)] = pool.submit(fetch_nexus)
         futures[("modal",)] = pool.submit(fetch_modal)
         futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
+        now_ts = int(time.time())
+        if "gcp" not in items or now_ts - state.get("gcpAttempt", 0) >= GCP_INTERVAL_SECONDS:
+            state["gcpAttempt"] = now_ts
+            futures[("gcp",)] = pool.submit(fetch_gcp)
         for keys, future in futures.items():
             try:
                 result = future.result()

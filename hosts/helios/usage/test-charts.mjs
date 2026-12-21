@@ -150,7 +150,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(groups, {
     Anthropic: ["duetDay", "duetWeek", "claude"],
-    Google: ["geminiFiveHour", "geminiWeek", "antigravity", "colab", "kaggleGpu"],
+    Google: ["geminiFiveHour", "geminiWeek", "antigravity", "colab", "kaggleGpu", "gcp"],
     OpenAI: ["codex", "dots"],
     Cognition: ["devin"],
     Meta: ["muse"],
@@ -559,4 +559,39 @@ test("multi-select supports Ctrl/Cmd additive clicks, mobile toggle mode, and pe
   assert.match(first, /data-remove="claude"/);
   assert.match(second, /data-remove="codex"/);
   assert.doesNotMatch(page.focusItem(built.claude, false), /data-remove=/);
+});
+
+test("GCP shows gross cost and colors it by out-of-pocket cost", () => {
+  const gcp = (fields) => page.buildMeters({
+    gcp: { time: iso(end), cost: 0, credit: 0, net: 0, currency: "JPY", ...fields },
+  }).gcp;
+  const pending = gcp({ pending: true });
+  assert.equal(pending.value, "¥0");
+  assert.equal(pending.next, "エクスポート初回集計待ち · 1時間更新");
+  assert.equal(pending.extra, "BigQuery 標準エクスポート有効化済み");
+  const covered = gcp({ cost: 1234.56, credit: 1234.56 });
+  assert.equal(covered.value, "¥1,235");
+  assert.equal(covered.tone, "var(--blue)");
+  assert.equal(covered.extra, "クレジット適用 ¥1,235 · 実費 ¥0");
+  const paid = gcp({ cost: 10, credit: 4.5, net: 5.5, currency: "USD" });
+  assert.equal(paid.value, "$10.00");
+  assert.equal(paid.tone, "var(--red)");
+  assert.equal(paid.next, "直近7日間の利用額 · 1時間更新");
+  assert.equal(paid.extra, "クレジット適用 $4.50 · 実費 $5.50");
+});
+
+test("GCP plots one week of cost without a pace guide", () => {
+  const start = end - 168 * hour;
+  for (const cost of [0, 200]) {
+    const m = page.buildMeters({ gcp: {
+      time: iso(end), cost, credit: 0, net: cost, currency: "JPY",
+      costHistory: [[start - 1, 9999], [start, 0], [end, cost]],
+    } }).gcp;
+    for (const expanded of [false, true]) {
+      const plot = page.plot(m, expanded);
+      assert.equal(guide(plot), "");
+      assert(plot.includes(`<polyline points="3.00 60.00 317.00 ${cost ? "11.30" : "60.00"}"`));
+      assert(plot.includes(`stroke="${m.tone}"`));
+    }
+  }
 });
