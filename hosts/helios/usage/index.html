@@ -484,7 +484,7 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      AWS と GCP は月間予算の残額です。毎月 UTC 1 日に AWS は $10、GCP は $5 補充されます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS は約3分ごとに取得します。
@@ -530,7 +530,7 @@
           ["antigravity", "Antigravity", "週間"],
           ["colab", "Colab", "CCU"],
           ["kaggleGpu", "Kaggle GPU", "週間"],
-          ["gcp", "GCP", "月間"],
+          ["gcp", "GCP", "予算"],
         ],
       },
       {
@@ -553,8 +553,8 @@
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
       { name: "Exa", rows: [["exa", "Exa", "残高"]] },
       { name: "AWS", rows: [
-        ["awsPersonal", "個人 (conao3)", "月間"],
-        ["awsCompany", "会社 (sancode)", "月間"],
+        ["awsPersonal", "個人 (conao3)", "予算"],
+        ["awsCompany", "会社 (sancode)", "予算"],
       ] },
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
@@ -598,7 +598,7 @@
       },
       gcp: {
         kind: "aws",
-        about: "GCP / Vertex AI の月間予算（毎月 UTC 1 日に $5 補充、超過時はマイナス表示、約 1 時間更新）。均等ペースを下回ると赤表示",
+        about: "GCP / Vertex AI の月間予算 $5（毎月 UTC 1 日リセット、超過時はマイナス表示、約 1 時間更新）。均等ペースを下回ると赤表示",
       },
       codex: { kind: "quota" },
       dots: { kind: "queue" },
@@ -637,11 +637,11 @@
       },
       awsPersonal: {
         kind: "aws",
-        about: "個人用 AWS の月間予算（毎月 UTC 1 日に $10 補充、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+        about: "個人用 AWS の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
       },
       awsCompany: {
         kind: "aws",
-        about: "会社用 AWS の月間予算（毎月 UTC 1 日に $10 補充、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+        about: "会社用 AWS の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
       },
       modal: {
         kind: "promo",
@@ -1004,8 +1004,8 @@
         return {
           value: signedDollars(left),
           tone: tone(left, paceNow),
-          next: d.pending ? `初回集計待ち、${fmt(d.reset)} 補充` : `${fmt(d.reset)} 補充`,
-          extra: `当月課金 ${dollars(d.spent)} / $${d.budget}、均等目安 ${dollars(paceNow)}` +
+          next: d.pending ? `初回集計待ち、${fmt(d.reset)} 予算リセット` : `${fmt(d.reset)} 予算リセット`,
+          extra: `当月課金 ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
             (Number.isFinite(d.credit) && d.credit > 0
               ? `、クレジット適用 ${dollars(d.credit)} / 実費 ${dollars(d.net)}`
               : ""),

@@ -625,15 +625,15 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
     spent: 0, credit: 0, net: 0, spentHistory: [[start, 0, reset]], ...fields,
   } }).gcp;
   const full = gcp();
-  assert.equal(full.periodName, "月間");
+  assert.equal(full.periodName, "予算");
   assert.equal(full.value, "$5.00");
   assert.equal(full.tone, "var(--blue)");
-  assert.equal(full.next, `${page.fmt(iso(reset))} 補充`);
+  assert.equal(full.next, `${page.fmt(iso(reset))} 予算リセット`);
   assert.equal(gcp({ pending: true }).next, `初回集計待ち、${full.next}`);
   assert.equal(gcp({ spent: 2.9 }).tone, "var(--blue)");
   const covered = gcp({ spent: 3, credit: 3 });
   assert.equal(covered.tone, "var(--red)");
-  assert.equal(covered.extra, "当月課金 $3.00 / $5、均等目安 $2.10、クレジット適用 $3.00 / 実費 $0.00");
+  assert.equal(covered.extra, "当月課金 $3.00 / 予算 $5、均等目安 $2.10、クレジット適用 $3.00 / 実費 $0.00");
   const over = gcp({ spent: 6.2, net: 6.2 });
   assert.equal(over.value, "-$1.20");
   assert.equal(over.tone, "var(--red)");
@@ -683,8 +683,8 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.equal(company.tone, "var(--blue)");
   assert.equal(overspent.value, "-$2.34");
   assert.equal(overspent.tone, "var(--red)");
-  assert.match(company.next, /補充$/);
-  assert.match(company.extra, /当月課金 \$0\.06 \/ \$10、均等目安 \$4\.19/);
+  assert.match(company.next, /予算リセット$/);
+  assert.match(company.extra, /当月課金 \$0\.06 \/ 予算 \$10、均等目安 \$4\.19/);
   // Right edge is latest measurement (same as every other subscription chart).
   assert.match(guide(page.plot(company)), / 4\.00L317\.00 36\.52$/);
   assert.doesNotMatch(page.plot(company), /<circle /);
