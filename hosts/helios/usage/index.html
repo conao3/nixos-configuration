@@ -1224,7 +1224,8 @@
       }
       const box = el("focus");
       box.classList.toggle("multi", list.length > 1);
-      box.innerHTML = list.map((m) => focusItem(m, list.length > 1)).join("");
+      const html = list.map((m) => focusItem(m, list.length > 1)).join("");
+      if (box.innerHTML !== html) box.innerHTML = html;
     }
     function showDetails(m) {
       const dialog = el("detail");
@@ -1384,9 +1385,16 @@
     }
     function renderCharts(items, progressive = false) {
       rawItems = items;
-      meters = buildMeters(items);
-      const queue = progressive ? fetchOrder(items, meters) : [];
-      for (const key of queue) meters[key].loading = true;
+      const display = { ...items };
+      const queue = progressive ? fetchOrder(items) : [];
+      const pending = new Set();
+      for (const key of queue) {
+        const cached = deck.children.length ? historyCache.get(key) : null;
+        if (cached && items[key]) display[key] = { ...cached, ...items[key] };
+        else pending.add(key);
+      }
+      meters = buildMeters(display);
+      for (const key of pending) meters[key].loading = true;
       if (deck.children.length) {
         const x = deck.scrollLeft;
         for (const key of Object.keys(meters)) patchCell(key);
@@ -1419,8 +1427,12 @@
         rawItems[key] = sameReading(data, current) ? { ...current, ...history } : data;
       } else {
         // Keep the placeholder out of persistent storage so a retry is queued.
+        const cached = historyCache.get(key);
         historyCache.delete(key);
-        items = { ...rawItems, [key]: { ...current, history: [] } };
+        items = {
+          ...rawItems,
+          [key]: cached ? { ...cached, ...current } : { ...current, history: [] },
+        };
       }
       const company = meters[key].company;
       const row = company.rows.find(([id]) => id === key);
@@ -1462,7 +1474,7 @@
         el("collected").textContent = fmt(at, false) + " 集計";
         renderedAt = at;
         queue = renderCharts(merged, split);
-        writeCache(at, rawItems);
+        if (!queue.length) writeCache(at, rawItems);
       } catch {
         if (gen !== loadGen) return;
         el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
