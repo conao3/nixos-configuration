@@ -496,7 +496,7 @@
       AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
-      Host は eos と helios のメモリと CPU の空き率を直近 1 時間、1 分間隔で表示します。残り 20% 未満で赤くなります。
+      Host は Eos と Helios のメモリと CPU の空き率を直近 1 時間、1 分間隔で表示します。残り 20% 未満で赤くなります。
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
@@ -525,10 +525,10 @@
       {
         name: "Host",
         rows: [
-          ["eosCpu", "eos CPU", "空き"],
-          ["eosMem", "eos メモリ", "空き"],
-          ["heliosCpu", "helios CPU", "空き"],
-          ["heliosMem", "helios メモリ", "空き"],
+          ["eosCpu", "Eos CPU", "空き"],
+          ["eosMem", "Eos Memory", "空き"],
+          ["heliosCpu", "Helios CPU", "空き"],
+          ["heliosMem", "Helios Memory", "空き"],
         ],
       },
       {
@@ -677,25 +677,25 @@
         kind: "quota",
         lowBalance: true,
         unknownReset: "直近1時間",
-        about: "eos のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+        about: "Eos のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
       },
       eosCpu: {
         kind: "quota",
         lowBalance: true,
         unknownReset: "直近1時間",
-        about: "eos の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+        about: "Eos の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
       },
       heliosMem: {
         kind: "quota",
         lowBalance: true,
         unknownReset: "直近1時間",
-        about: "helios のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+        about: "Helios のメモリ空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
       },
       heliosCpu: {
         kind: "quota",
         lowBalance: true,
         unknownReset: "直近1時間",
-        about: "helios の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
+        about: "Helios の CPU 空き率 (直近 1 時間、1 分間隔)。残り 20% 未満 (使用率 80% 以上) で赤表示",
       },
       xcodeCloud: {
         kind: "quota",
