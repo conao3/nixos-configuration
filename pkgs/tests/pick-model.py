@@ -763,6 +763,8 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("pick-model route", rendered)
         self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
+        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", rendered)
+        self.assertIn("--mode task", rendered)
         self.assertNotIn('"providerInstanceId": "codex_agent001"', rendered)
         self.assertNotIn('"model": "gpt-6.2-sol"', rendered)
         self.assertIn("model-routes.toml", rendered)
