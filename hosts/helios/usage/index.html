@@ -485,7 +485,7 @@
     </p>
     <p>
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU は約3分ごとに取得します。
-      Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max $0.05/分・Mega $0.15/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
+      Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分・Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
       Muse は毎時、Colab などその他の枠は約15分ごとに更新されます。
     </p>
@@ -756,13 +756,13 @@
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
     }
-    function perMin(value, digits = 3) {
-      return "$" + Math.max(0, value).toFixed(digits) + "/分";
+    function centsPerMin(value, digits = 1) {
+      return (Math.max(0, value) * 100).toFixed(digits) + "¢/分";
     }
-    function signedPerMin(value) {
-      if (value === 0) return "$0.000/分";
+    function signedCentsPerMin(value) {
+      if (value === 0) return "0.0¢/分";
       const sign = value < 0 ? "-" : "+";
-      return `${sign}$${Math.abs(value).toFixed(3)}/分`;
+      return `${sign}${(Math.abs(value) * 100).toFixed(1)}¢/分`;
     }
     // Convert dollar balances to percentages. The Duet plan
     // breakdown is a share of Claude usage and never a separate balance.
@@ -823,10 +823,10 @@
         return {
           ...base,
           old,
-          value: signedPerMin(netMin),
-          next: `回復 ${perMin(refillMin, 2)} ($${d.refill}/時) · ${d.rateWindow || 15}分平均`,
+          value: signedCentsPerMin(netMin),
+          next: `回復 ${centsPerMin(refillMin, 0)} ($${d.refill}/時) · ${d.rateWindow || 15}分平均`,
           tone: tone(d.refill, d.rate),
-          extra: `消費 ${perMin(spendMin, 3)}`,
+          extra: `消費 ${centsPerMin(spendMin, 1)}`,
         };
       }
       const left = Math.min(100, Math.max(0, d.left));
@@ -841,7 +841,7 @@
       else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
       else if (d.refill) {
         const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";
-        next = `${full}満タン · 回復 ${perMin(d.refill / 60, 2)}`;
+        next = `${full}満タン · 回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
       if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
@@ -949,8 +949,8 @@
       const about = {
         claude: "通常枠は Duet と共有",
         antigravity: "Gemini モデル（Gemini アプリとは別枠）",
-        boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${perMin((m.d?.refill || 3) / 60, 2)} − 直近${m.d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
-        boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}・常時 ${perMin((m.d?.refill || 3) / 60, 2)} で回復）。20% 未満で赤表示`,
+        boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${centsPerMin((m.d?.refill || 3) / 60, 0)} − 直近${m.d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
+        boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}・常時 ${centsPerMin((m.d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
         colab: "Google AI Ultra 付帯の Colab コンピュートユニット残高（毎月 2,000 CU 付与・繰越あり・200 CU 未満で赤表示）",
         kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
         modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
