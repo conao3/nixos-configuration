@@ -180,7 +180,7 @@ let
     };
     defaultModelSelection = {
       instanceId = "claude_conao3";
-      model = "claude-opus-5-5";
+      model = "claude-opus-5-6";
     };
     projectSettingsFolded = true;
     compactIdleThreads = true;
