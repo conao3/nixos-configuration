@@ -23,7 +23,7 @@
       --red: #ff7979;
     }
     body {
-      max-width: 1568px;
+      max-width: 1440px;
       margin: auto;
       padding: env(safe-area-inset-top) 14px calc(16px + env(safe-area-inset-bottom));
     }
@@ -114,8 +114,6 @@
       display: none;
     }
     nav {
-      flex-wrap: wrap;
-      row-gap: 0;
       border-bottom: 1px solid var(--edge);
       margin-bottom: 10px;
     }
@@ -436,8 +434,7 @@
         height: 185px;
       }
     }
-    /* Fit eight whole columns until all ten can fit. */
-    @media (min-width: 1260px) and (max-width: 1567px) {
+    @media (min-width: 1260px) {
       #columns {
         grid-auto-columns: calc((100% - 56px) / 8);
       }
@@ -1096,7 +1093,6 @@
       }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
-        ${m.key === "gcp" ? plot(m, true) : ""}
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>
         ${m.missing ? "" : `<small class="${m.old ? "alert" : ""}">${m.old ? "古いデータ · " : ""}${fmt(m.d.time)} 更新</small>`}`;
       dialog.style.setProperty("--tone", m.tone);
