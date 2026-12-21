@@ -5,7 +5,8 @@
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
     pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
-    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all] [--history-file PATH | --no-history]
+    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all] [--source SRC] [--parent-thread-id ID] [--title TITLE] [--role ROLE] [--history-file PATH | --no-history]
+    pick-model.py history [--limit 20] [--summary] [--class CLASS] [--source SRC] [--host HOST] [--all-hosts] [--json] [--history-file PATH]
     pick-model.py prefer TARGET [--class CLASS|all] [--effort medium] [--t3-dir DIR] [--no-sync]
     pick-model.py prompt [--class opus] [--effort medium] [--t3-dir DIR]
     pick-model.py board opus --harness t3 [--effort medium]
@@ -75,6 +76,9 @@ ROUTES = pathlib.Path(__file__).resolve().parent / "model-routes.toml"
 LAST = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "pick-model/last.json"
 VERTEX_TOKEN_CACHE = LAST.parent / "vertex-token.json"
 ROUTE_HISTORY = LAST.parent / "route-history.jsonl"
+ROUTE_HISTORY_MAX_BYTES = 10 * 1024 * 1024
+ROUTE_HISTORY_BACKUPS = 5
+PEERS = {"conao-nixos-eos": "conao-nixos-helios", "conao-nixos-helios": "conao-nixos-eos"}
 _DEFAULT_HISTORY = object()
 STATUSES = ("available", "limited", "no-balance")
 CLI_COMMANDS = {
@@ -187,8 +191,7 @@ def commit_routes(message, *, no_sync):
         return
     if ghq_sync := shutil.which("ghq-sync"):
         sync_repo([ghq_sync, f"--repo={repo}"], "local host")
-    peers = {"conao-nixos-eos": "conao-nixos-helios", "conao-nixos-helios": "conao-nixos-eos"}
-    if peer := peers.get(socket.gethostname()):
+    if peer := PEERS.get(socket.gethostname()):
         sync_repo(
             [
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer,
@@ -553,12 +556,36 @@ def call_decision_api(route, task, questions, timeout=15):
     return data, latency_ms
 
 
-def append_route_history(history_path, record):
+def _short_host(host):
+    if not host:
+        return "-"
+    return host.removeprefix("conao-nixos-")
+
+
+def _rotate_route_history(path, now=None):
+    if ROUTE_HISTORY_MAX_BYTES <= 0 or not path.exists():
+        return
+    if path.stat().st_size < ROUTE_HISTORY_MAX_BYTES:
+        return
+    stamp = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y%m%dT%H%M%S%fZ")
+    rotated = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
+    os.replace(path, rotated)
+    backups = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}"))
+    if ROUTE_HISTORY_BACKUPS >= 0 and len(backups) > ROUTE_HISTORY_BACKUPS:
+        for old in backups[: len(backups) - ROUTE_HISTORY_BACKUPS]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
+def append_route_history(history_path, record, *, now=None):
     if history_path is None:
         return
     path = pathlib.Path(history_path).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_route_history(path, now=now)
         line = json.dumps(record, ensure_ascii=False) + "\n"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
@@ -567,6 +594,155 @@ def append_route_history(history_path, record):
             os.close(fd)
     except OSError:
         pass
+
+
+def _read_jsonl_file(path, *, default_host=None):
+    records = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return records
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if default_host:
+            ctx = rec.get("context")
+            if not isinstance(ctx, dict):
+                rec["context"] = {"host": default_host}
+            elif not ctx.get("host"):
+                ctx["host"] = default_host
+        records.append(rec)
+    return records
+
+
+def _sync_peer_history(history_path, peer):
+    peer_dir = history_path.parent / "peers"
+    peer_file = peer_dir / f"{peer}.jsonl"
+    try:
+        result = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer,
+                "cat ~/.local/state/pick-model/route-history*.jsonl 2>/dev/null || true",
+            ],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        print(f"warning: peer history sync ({peer}): {error}", file=sys.stderr)
+        return peer_file
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        msg = detail[-1] if detail else f"exit {result.returncode}"
+        print(f"warning: peer history sync ({peer}): {msg}", file=sys.stderr)
+        return peer_file
+    try:
+        peer_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=peer_dir, prefix=f".{peer}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fp:
+                fp.write(result.stdout)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, peer_file)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+    except OSError as error:
+        print(f"warning: peer history cache ({peer}): {error}", file=sys.stderr)
+    return peer_file
+
+
+def load_route_history(history_path=None, *, all_hosts=False):
+    path = pathlib.Path(history_path).expanduser() if history_path is not None else ROUTE_HISTORY
+    local_host = socket.gethostname()
+    records = []
+    if path.parent.exists():
+        for rotated in sorted(path.parent.glob(f"{path.stem}.*{path.suffix}")):
+            records.extend(_read_jsonl_file(rotated, default_host=local_host))
+    if path.exists():
+        records.extend(_read_jsonl_file(path, default_host=local_host))
+    if all_hosts:
+        if peer := PEERS.get(local_host):
+            _sync_peer_history(path, peer)
+        peer_dir = path.parent / "peers"
+        if peer_dir.exists():
+            for peer_file in sorted(peer_dir.glob("*.jsonl")):
+                records.extend(_read_jsonl_file(peer_file, default_host=peer_file.stem))
+    seen = set()
+    unique = []
+    for rec in records:
+        ctx = rec.get("context") if isinstance(rec.get("context"), dict) else {}
+        key = (rec.get("timestamp"), ctx.get("host"), rec.get("task"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(rec)
+    unique.sort(key=lambda r: str(r.get("timestamp") or ""))
+    return unique
+
+
+def summarize_route_history(records):
+    by_class = {}
+    by_effort = {}
+    by_decision_route = {}
+    by_source = {}
+    by_host = {}
+    latencies = []
+    fallbacks = 0
+    total_input_tokens = 0
+    for rec in records:
+        res = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+        dec = rec.get("decision") if isinstance(rec.get("decision"), dict) else {}
+        ctx = rec.get("context") if isinstance(rec.get("context"), dict) else {}
+        cls = res.get("class") or "unknown"
+        eff = res.get("effort") or "unknown"
+        d_route = dec.get("decisionRoute") or "none"
+        src = ctx.get("source") or "unknown"
+        host = _short_host(ctx.get("host"))
+        by_class[cls] = by_class.get(cls, 0) + 1
+        by_effort[eff] = by_effort.get(eff, 0) + 1
+        by_decision_route[d_route] = by_decision_route.get(d_route, 0) + 1
+        by_source[src] = by_source.get(src, 0) + 1
+        by_host[host] = by_host.get(host, 0) + 1
+        if dec.get("fallback"):
+            fallbacks += 1
+        if isinstance(dec.get("latencyMs"), (int, float)):
+            latencies.append(dec["latencyMs"])
+        usage = dec.get("usage") if isinstance(dec.get("usage"), dict) else {}
+        tokens = usage.get("total_input_tokens")
+        if isinstance(tokens, int):
+            total_input_tokens += tokens
+    latencies.sort()
+
+    def _pct(values, p):
+        if not values:
+            return None
+        idx = min(len(values) - 1, max(0, int(round((len(values) - 1) * p))))
+        return values[idx]
+
+    return {
+        "total": len(records),
+        "fallbacks": fallbacks,
+        "fallbackRate": round(fallbacks / len(records), 4) if records else 0.0,
+        "byClass": by_class,
+        "byEffort": by_effort,
+        "byDecisionRoute": by_decision_route,
+        "bySource": by_source,
+        "byHost": by_host,
+        "latencyMs": {
+            "avg": round(sum(latencies) / len(latencies)) if latencies else None,
+            "p50": _pct(latencies, 0.5),
+            "p95": _pct(latencies, 0.95),
+        },
+        "totalInputTokens": total_input_tokens,
+    }
 
 
 def build_route_payload(
@@ -583,6 +759,7 @@ def build_route_payload(
     timeout=15,
     now=None,
     history_path=_DEFAULT_HISTORY,
+    context=None,
 ):
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
     if classes:
@@ -688,11 +865,18 @@ def build_route_payload(
         include_all=include_all,
     )
     payload["decision"] = decision_meta
+    record_context = {"host": socket.gethostname(), "source": "cli"}
+    if isinstance(context, dict):
+        for key in ("host", "source", "parentThreadId", "title", "role"):
+            val = context.get(key)
+            if isinstance(val, str) and val.strip():
+                record_context[key] = val.strip()
     resolved_history_path = ROUTE_HISTORY if history_path is _DEFAULT_HISTORY else history_path
     append_route_history(
         resolved_history_path,
         {
             "timestamp": current_time.isoformat(),
+            "context": record_context,
             "task": task,
             "request": {
                 "questions": questions,
@@ -712,6 +896,7 @@ def build_route_payload(
                 "target": payload["target"],
             },
         },
+        now=current_time,
     )
     return payload, ok
 
@@ -866,6 +1051,12 @@ def cmd_route(args):
         history_path = pathlib.Path(raw_history).expanduser() if raw_history else None
     else:
         history_path = _DEFAULT_HISTORY
+    context = {
+        "source": args.source,
+        "parentThreadId": args.parent_thread_id,
+        "title": args.title,
+        "role": args.role,
+    }
     payload, ok = build_route_payload(
         task,
         classes=classes,
@@ -878,6 +1069,7 @@ def cmd_route(args):
         include_all=args.all,
         timeout=args.timeout,
         history_path=history_path,
+        context=context,
     )
     if not ok:
         if args.all:
@@ -885,6 +1077,70 @@ def cmd_route(args):
             sys.exit(1)
         sys.exit(f"no usable T3 route of the class {payload['class']!r}")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def cmd_history(args):
+    history_path = pathlib.Path(args.history_file).expanduser() if args.history_file else None
+    records = load_route_history(history_path, all_hosts=args.all_hosts)
+    filtered = []
+    for rec in records:
+        res = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+        ctx = rec.get("context") if isinstance(rec.get("context"), dict) else {}
+        if args.cls and res.get("class") != args.cls:
+            continue
+        if args.source and ctx.get("source") != args.source:
+            continue
+        if args.host:
+            host = ctx.get("host") or ""
+            if args.host not in (host, _short_host(host)):
+                continue
+        filtered.append(rec)
+
+    if args.summary:
+        summary = summarize_route_history(filtered)
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return
+        lat = summary["latencyMs"]
+        print(f"total: {summary['total']}  fallbacks: {summary['fallbacks']} ({summary['fallbackRate'] * 100:.1f}%)  input_tokens: {summary['totalInputTokens']}")
+        if lat["avg"] is not None:
+            print(f"latency_ms: avg={lat['avg']} p50={lat['p50']} p95={lat['p95']}")
+        for label, key in (
+            ("class", "byClass"),
+            ("effort", "byEffort"),
+            ("decision_route", "byDecisionRoute"),
+            ("source", "bySource"),
+            ("host", "byHost"),
+        ):
+            items = sorted(summary[key].items(), key=lambda kv: (-kv[1], kv[0]))
+            if items:
+                formatted = ", ".join(f"{k}={v}" for k, v in items)
+                print(f"{label}: {formatted}")
+        return
+
+    shown = filtered[-args.limit:] if args.limit > 0 else filtered
+    if args.json:
+        print(json.dumps(shown, ensure_ascii=False, indent=2))
+        return
+    for rec in shown:
+        ts = str(rec.get("timestamp") or "")[:19].replace("T", " ")
+        ctx = rec.get("context") if isinstance(rec.get("context"), dict) else {}
+        dec = rec.get("decision") if isinstance(rec.get("decision"), dict) else {}
+        res = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+        host = _short_host(ctx.get("host"))
+        src = ctx.get("source") or "-"
+        cls = res.get("class") or "-"
+        eff = res.get("effort") or "-"
+        conf = dec.get("classConfidence")
+        conf_s = f"{conf:.2f}" if isinstance(conf, (int, float)) else "-"
+        fb_s = "!" if dec.get("fallback") else ""
+        route = res.get("route") or "-"
+        lat = dec.get("latencyMs")
+        lat_s = f"{lat}ms" if isinstance(lat, (int, float)) else "-"
+        label = ctx.get("title") or " ".join(str(rec.get("task") or "").split())
+        if len(label) > 64:
+            label = label[:61] + "..."
+        print(f"{ts}  {host:7}  {src:11}  {cls}/{eff}({conf_s}){fb_s:1}  {route:20}  {lat_s:6}  {label}")
 
 
 PREFER_DEFAULT_CLASSES = ("fable", "opus", "sonnet")
@@ -992,9 +1248,23 @@ def main():
     route_cmd.add_argument("--skip", action="append", default=[])
     route_cmd.add_argument("--all", action="store_true")
     route_cmd.add_argument("--timeout", type=float, default=15.0)
+    route_cmd.add_argument("--source", default="cli", help="caller source label (e.g. t3code, agent-board, cli)")
+    route_cmd.add_argument("--parent-thread-id", help="caller thread id for history context")
+    route_cmd.add_argument("--title", help="task title for history context")
+    route_cmd.add_argument("--role", help="task role for history context")
     route_cmd.add_argument("--history-file", help="append JSONL routing history to PATH (empty string disables)")
     route_cmd.add_argument("--no-history", action="store_true", help="do not append to routing history")
     route_cmd.set_defaults(func=cmd_route)
+    history_cmd = sub.add_parser("history")
+    history_cmd.add_argument("-n", "--limit", type=int, default=20, help="number of latest entries to display (0 for all)")
+    history_cmd.add_argument("--summary", action="store_true", help="print aggregated routing statistics")
+    history_cmd.add_argument("--class", dest="cls", help="filter by resolved capability class")
+    history_cmd.add_argument("--source", help="filter by caller source")
+    history_cmd.add_argument("--host", help="filter by host name (full or short)")
+    history_cmd.add_argument("--all-hosts", action="store_true", help="sync and merge peer host history over SSH")
+    history_cmd.add_argument("--json", action="store_true", help="output JSON")
+    history_cmd.add_argument("--history-file", help="read local history from PATH")
+    history_cmd.set_defaults(func=cmd_history)
     prefer = sub.add_parser("prefer")
     prefer.add_argument("target", metavar="TARGET")
     prefer.add_argument("--class", dest="cls", default=None)

@@ -856,6 +856,101 @@ class PickModelTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(stdout)["class"], "opus")
 
+    def test_route_context_rotation_and_history_cli(self) -> None:
+        routes = pick_model.load()
+        routes.append(
+            {
+                "id": "decision-vertex",
+                "class": "decision",
+                "provider": "vertex-decision",
+                "launch": "api",
+                "model": "gemini-decision-2",
+                "status": "available",
+                "until": "",
+                "note": "",
+            }
+        )
+        pick_model.save(routes)
+
+        fake_resp = (
+            {
+                "answers": {
+                    "class": {"type": "choice", "choice": "opus", "confidence": 0.92},
+                    "effort": {"type": "choice", "choice": "medium", "confidence": 0.88},
+                },
+                "usage": {"total_input_tokens": 250},
+            },
+            120,
+        )
+        with (
+            mock.patch.object(pick_model, "call_decision_api", return_value=fake_resp),
+            mock.patch.object(pick_model.socket, "gethostname", return_value="conao-nixos-helios"),
+            mock.patch.object(pick_model, "ROUTE_HISTORY_MAX_BYTES", 200),
+            mock.patch.object(pick_model, "ROUTE_HISTORY_BACKUPS", 1),
+        ):
+            for idx in range(3):
+                self.run_command(
+                    "route",
+                    f"Task {idx}",
+                    "--source",
+                    "t3code",
+                    "--parent-thread-id",
+                    f"thr-{idx}",
+                    "--title",
+                    f"Title {idx}",
+                    "--role",
+                    "implementation",
+                    "--t3-dir",
+                    str(self.t3_dir),
+                )
+
+            backups = sorted(self.route_history_path.parent.glob("route-history.*.jsonl"))
+            self.assertEqual(len(backups), 1)
+            records = pick_model.load_route_history(self.route_history_path)
+            self.assertEqual(len(records), 2)
+            self.assertEqual(
+                records[-1]["context"],
+                {
+                    "host": "conao-nixos-helios",
+                    "source": "t3code",
+                    "parentThreadId": "thr-2",
+                    "title": "Title 2",
+                    "role": "implementation",
+                },
+            )
+
+            peer_record = json.dumps(
+                {
+                    "timestamp": "2026-12-21T00:00:00+00:00",
+                    "context": {"host": "conao-nixos-eos", "source": "agent-board", "title": "board task 7"},
+                    "task": "Board task",
+                    "decision": {"decisionRoute": "decision-vertex", "classConfidence": 0.85, "fallback": False, "latencyMs": 90, "usage": {"total_input_tokens": 100}},
+                    "result": {"ok": True, "class": "sonnet", "effort": "medium", "route": "sonnet-claude", "target": None},
+                }
+            ) + "\n"
+            with mock.patch.object(
+                pick_model.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["ssh"], 0, stdout=peer_record, stderr=""),
+            ):
+                stdout, _ = self.run_command("history", "--all-hosts", "--summary", "--json")
+            summary = json.loads(stdout)
+            self.assertEqual(summary["total"], 3)
+            self.assertEqual(summary["byHost"], {"helios": 2, "eos": 1})
+            self.assertEqual(summary["bySource"], {"t3code": 2, "agent-board": 1})
+            self.assertEqual(summary["totalInputTokens"], 600)
+
+            # Peer offline falls back to cached peer file cleanly
+            with mock.patch.object(
+                pick_model.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["ssh"], 255, stdout="", stderr="offline\n"),
+            ):
+                stdout, stderr = self.run_command("history", "--all-hosts", "--host", "eos")
+            self.assertIn("warning: peer history sync (conao-nixos-eos): offline", stderr)
+            self.assertIn("board task 7", stdout)
+            self.assertNotIn("Title 2", stdout)
+
     def test_get_gcp_access_token_uses_valid_cache(self) -> None:
         sa_path = self.root / "sa.json"
         write_json(

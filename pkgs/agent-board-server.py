@@ -225,10 +225,39 @@ def again_new_prompt(task, host, harness, earlier):
     return f"{intro(task, host, harness)} The task's earlier thread {earlier} is archived or stopped with an error, and the task has a new reply from its creator or the board owner.{left} Do these steps in order.\n{steps(task, harness, REPLY)}"
 
 
+def route_task_class(task):
+    root = task_root(task)
+    channel = root.get("channel") or ""
+    text = root.get("text") or ""
+    body = f"Channel: {channel}\n\n{text}".strip() if channel else text.strip()
+    if not body:
+        raise ValueError(f"Task #{task} has no model label and empty text.")
+    args = [
+        sys.executable,
+        str(PICKER),
+        "route",
+        "--source",
+        "agent-board",
+        "--title",
+        f"board task {task}",
+        "--classes",
+        "fable,opus,sonnet,haiku",
+        "-",
+    ]
+    routed = subprocess.run(args, input=body, capture_output=True, text=True)
+    if routed.returncode != 0:
+        raise ValueError(f"Task #{task} auto-routing failed: {(routed.stderr or routed.stdout).strip()}")
+    cls = json.loads(routed.stdout)["class"]
+    try:
+        vb("label", task, f"model={cls}")
+    except RuntimeError as e:
+        log(f"task {task}: failed to persist auto-routed label model={cls}: {e}")
+    return cls
+
+
 def pick_model(task, labels, harness, skip=()):
-    if "model" not in labels:
-        raise ValueError(f"Task #{task} has no model label. Add one with: vb label {task} model=<fable|opus|sonnet|haiku>")
-    args = [sys.executable, str(PICKER), "board", labels["model"], "--harness", harness]
+    cls = labels.get("model") or route_task_class(task)
+    args = [sys.executable, str(PICKER), "board", cls, "--harness", harness]
     for provider in skip:
         args += ["--skip-provider", provider]
     if harness == "bb":
@@ -238,7 +267,7 @@ def pick_model(task, labels, harness, skip=()):
     picked = subprocess.run(args, capture_output=True, text=True)
     if picked.returncode != 0:
         effort = f" effort={labels['effort']}" if "effort" in labels else ""
-        raise ValueError(f"Task #{task} has model={labels['model']}{effort}, which picks no model: {(picked.stderr or picked.stdout).strip()}")
+        raise ValueError(f"Task #{task} has model={cls}{effort}, which picks no model: {(picked.stderr or picked.stdout).strip()}")
     pick = json.loads(picked.stdout)
     if harness == CLOUD:
         return ["--model", pick["model"]]
