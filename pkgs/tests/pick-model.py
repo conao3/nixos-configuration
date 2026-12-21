@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -10,6 +12,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -204,6 +207,138 @@ class PickModelTest(unittest.TestCase):
             patcher.start()
         self.addCleanup(self._stop_patchers)
         self.addCleanup(self.tmp.cleanup)
+
+    def test_validate_routes(self):
+        routes = pick_model.load()
+        self.assertEqual(pick_model.validate_routes(routes), (routes, []))
+        route = dict(routes[0], model="", fixed_effort="", bb_provider="")
+        del route["until"], route["note"]
+        normalized, errors = pick_model.validate_routes([route])
+        self.assertFalse(errors)
+        self.assertEqual(normalized, [{k: v for k, v in routes[0].items() if k != "bb_provider"}])
+        for candidate in (None, [], {}, [None], [route, route]):
+            with self.subTest(candidate=candidate):
+                self.assertTrue(pick_model.validate_routes(candidate)[1])
+        for changes in (
+            {"class": " "}, {"id": ""}, {"provider": 1}, {"launch": "shell"},
+            {"status": "bad"}, {"status": "limited"}, {"until": "tomorrow"},
+            {"series": ""}, {"series": None}, {"model": "also"}, {"extra": "bad"},
+            {"note": 1}, {"fixed_effort": []}, {"bb_provider": False}, {"until": None},
+        ):
+            with self.subTest(changes=changes):
+                self.assertTrue(pick_model.validate_routes([{**route, **changes}])[1])
+        self.assertFalse(pick_model.validate_routes([
+            dict(route, status="limited", until="2030-01-01T12:00:00Z")
+        ])[1])
+
+    def test_ui_punctuation(self):
+        html = TOOL_PATH.with_name("ui.html").read_text()
+        for char in "\u00b7\u30fb\u2014":
+            self.assertNotIn(char, html)
+
+    def start_server(self, **kwargs):
+        self.init_git()
+        server = pick_model.RoutesServer(("127.0.0.1", 0), t3_dir=self.t3_dir, **kwargs)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.address = server.server_address
+
+    def request(self, path, data=None, status=200, headers=None):
+        conn = http.client.HTTPConnection(*self.address, timeout=5)
+        try:
+            body = json.dumps(data) if isinstance(data, dict) else data
+            conn.request("GET" if data is None else "POST", path, body, headers or {})
+            response = conn.getresponse()
+            raw = response.read()
+            self.assertEqual(response.status, status, raw[:300])
+            if path in ("/", "/index.html"):
+                self.assertEqual(response.getheader("Content-Type"), "text/html; charset=utf-8")
+                self.assertEqual(response.getheader("Cache-Control"), "no-cache")
+                return raw.decode()
+            return json.loads(raw)
+        finally:
+            conn.close()
+
+    def test_http_routes_and_preview(self):
+        self.start_server()
+        for path in ("/", "/index.html"):
+            self.assertEqual(self.request(path), TOOL_PATH.with_name("ui.html").read_text())
+        state = self.request("/api/routes")
+        self.assertEqual(state["routes"], pick_model.load())
+        self.assertEqual(state["toml"], SAMPLE_ROUTES)
+        self.assertEqual(state["sha256"], hashlib.sha256(SAMPLE_ROUTES.encode()).hexdigest())
+        self.assertEqual([c["id"] for c in state["classes"]], ["fable", "opus", "haiku"])
+        opus = state["resolved"]["opus"]
+        self.assertEqual(opus["route"], "opus-codex")
+        self.assertEqual(opus["resolvedModel"], "gpt-6.2-sol")
+        self.assertFalse(opus["routes"]["opus-opencode-models"]["usable"])
+        self.assertEqual(state["options"]["statuses"], list(pick_model.STATUSES))
+        routes = state["routes"]
+        routes[0].update(note="日本語", launch="api", **{"class": "decision"})
+        preview = self.request("/api/preview", {"routes": routes})
+        self.assertEqual(preview["resolved"]["decision"]["route"], routes[0]["id"])
+        self.assertTrue(preview["changed"])
+        self.assertEqual(preview["toml"], pick_model.render_routes(routes))
+        self.assertIn('+note = "日本語"', preview["diff"])
+        self.assertIn('-note = ""', preview["diff"])
+        self.assertEqual(self.routes_path.read_text(), SAMPLE_ROUTES)
+
+    def test_http_save_and_commit(self):
+        self.start_server()
+        state = self.request("/api/routes")
+        routes = state["routes"]
+        routes[0], routes[1] = routes[1], routes[0]
+        data = {"routes": routes, "expectedSha256": state["sha256"], "mode": "save_only"}
+        saved = self.request("/api/routes", data)
+        self.assertTrue(saved["saved"])
+        self.assertFalse(saved["commit"]["committed"])
+        self.assertEqual(pick_model.load(), routes)
+        self.assertFalse(self.request("/api/preview", data)["changed"])
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
+        routes[0]["note"] = "edited"
+        conflict = self.request("/api/routes", data, 409)
+        self.assertEqual(conflict["currentSha256"], saved["sha256"])
+        self.assertEqual(pick_model.load(), saved["routes"])
+        data.update(expectedSha256=saved["sha256"], mode="commit_local", commitMessage="pick-model: test edit")
+        result = self.request("/api/routes", data)
+        self.assertTrue(result["commit"]["committed"])
+        self.assertEqual(result["routes"], routes)
+        self.assert_route_commit(data["commitMessage"])
+
+    def test_http_no_sync_and_commit_error(self):
+        self.start_server(no_sync=True)
+        state = self.request("/api/routes")
+        with mock.patch.object(pick_model, "sync_repo") as sync:
+            result = self.request("/api/routes", {"routes": state["routes"], "expectedSha256": state["sha256"]})
+            self.assertEqual(result["mode"], "commit_local")
+            sync.assert_not_called()
+        self.assert_route_commit("pick-model: update routes via web UI")
+        hooks = self.root / "no-hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        result["routes"][0]["note"] = "changed"
+        failed = self.request("/api/routes", {"routes": result["routes"], "expectedSha256": result["sha256"]})
+        self.assertTrue(failed["commit"]["error"])
+        self.assertFalse(failed["commit"]["committed"])
+        self.assertEqual(self.request("/api/routes")["routes"], result["routes"])
+
+    def test_http_request_guards(self):
+        self.start_server()
+        data = {"routes": [], "expectedSha256": self.request("/api/routes")["sha256"]}
+        for path in ("/api/preview", "/api/routes"):
+            for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://other.invalid"}):
+                self.request(path, data, 403, headers)
+            self.request(path, "{", 400)
+            self.request(path, "[]", 400)
+            self.request(path, "{}", 413, {"Content-Length": str(1024**2 + 1)})
+            error = self.request(path, data, 400, {"Origin": "http://%s:%s" % self.address})
+            self.assertTrue(error["errors"])
+        self.assertEqual(self.routes_path.read_text(), SAMPLE_ROUTES)
 
     def _stop_patchers(self) -> None:
         for patcher in reversed(self.patchers):

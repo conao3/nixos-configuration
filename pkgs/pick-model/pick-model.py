@@ -2,6 +2,7 @@
 #! nix shell nixpkgs#python3 --command python3
 """Pick the launch target of a capability class from pkgs/pick-model/model-routes.toml.
 
+    pick-model.py serve [--bind 127.0.0.1] [--port 18767] [--t3-dir DIR] [--no-sync]
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
     pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
@@ -54,7 +55,9 @@ sync with ghq-sync. Pass `--no-sync` to keep the commit local.
 import argparse
 import base64
 import datetime
+import difflib
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
@@ -64,6 +67,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -80,6 +84,7 @@ ROUTE_HISTORY_MAX_BYTES = 10 * 1024 * 1024
 ROUTE_HISTORY_BACKUPS = 5
 PEERS = {"conao-nixos-eos": "conao-nixos-helios", "conao-nixos-helios": "conao-nixos-eos"}
 _DEFAULT_HISTORY = object()
+LAUNCHES = ("delegate", "agent", "cli", "api", "dots")
 STATUSES = ("available", "limited", "no-balance")
 CLI_COMMANDS = {
     "opencode": lambda model: ["opencode", "run", "--auto", "--archived", "-m", model],
@@ -127,15 +132,66 @@ def load():
     return tomllib.loads(ROUTES.read_text())["route"]
 
 
-def save(routes):
+def validate_routes(routes) -> tuple[list[dict], list[str]]:
+    if not isinstance(routes, list) or not routes:
+        return [], ["routes must be a non-empty list"]
+    normalized, errors = [], []
+    seen = set()
+    for index, item in enumerate(routes, 1):
+        prefix = f"#{index}: "
+        if not isinstance(item, dict):
+            errors.append(prefix + "expected a route object")
+            continue
+        for key in item.keys() - set(FIELDS):
+            errors.append(prefix + f"unknown field {key}")
+        route = {}
+        for key in FIELDS:
+            value = item.get(key, "")
+            if not isinstance(value, str) or any(0xd800 <= ord(c) <= 0xdfff for c in value):
+                errors.append(prefix + f"{key} must be a valid string")
+                value = ""
+            if key != "note":
+                value = value.strip()
+            if value or key in ("until", "note"):
+                route[key] = value
+        for key in ("id", "class", "provider"):
+            if not route.get(key):
+                errors.append(prefix + f"{key} is required")
+        if "id" in route:
+            if route["id"] in seen:
+                errors.append(prefix + f"duplicate id {route['id']}")
+            seen.add(route["id"])
+        if route.get("launch") not in LAUNCHES:
+            errors.append(prefix + "invalid launch")
+        if ("series" in route) == ("model" in route):
+            errors.append(prefix + "specify exactly one of series or model")
+        if route.get("status") not in STATUSES:
+            errors.append(prefix + "invalid status")
+        if route["until"]:
+            try:
+                datetime.datetime.fromisoformat(route["until"])
+            except ValueError:
+                errors.append(prefix + "until must be an ISO 8601 timestamp")
+        elif route.get("status") == "limited":
+            errors.append(prefix + "limited requires until")
+        normalized.append(route)
+    return normalized, errors
+
+
+def render_routes(routes) -> str:
     blocks = []
     for route in routes:
         lines = ["[[route]]"]
         for key in FIELDS:
             if key in route:
-                lines.append(f"{key} = {json.dumps(route[key], ensure_ascii=False)}")
+                value = json.dumps(route[key], ensure_ascii=False).replace("\x7f", "\\u007f")
+                lines.append(f"{key} = {value}")
         blocks.append("\n".join(lines))
-    content = HEADER + "\n" + "\n\n".join(blocks) + "\n"
+    return HEADER + "\n" + "\n\n".join(blocks) + "\n"
+
+
+def save(routes):
+    content = render_routes(routes)
     ROUTES.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=ROUTES.parent, prefix=".model-routes.", suffix=".tmp")
     try:
@@ -149,21 +205,40 @@ def save(routes):
         raise
 
 
-def sync_repo(command, host):
+def sync_repo(command, host, report):
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except OSError as error:
-        print(f"warning: ghq-sync on {host}: {error}", file=sys.stderr)
+        report["warnings"].append(f"ghq-sync on {host}: {error}")
         return
     if result.returncode:
         lines = result.stdout.strip().splitlines()
         detail = lines[-1] if lines else f"exit {result.returncode}"
-        print(f"warning: ghq-sync on {host}: {detail}", file=sys.stderr)
+        report["warnings"].append(f"ghq-sync on {host}: {detail}")
     elif result.stdout:
-        print(result.stdout, file=sys.stderr, end="")
+        report["output"] += result.stdout
+
+
+def commit_routes_result(message, *, no_sync):
+    report = {"committed": False, "output": "", "warnings": [], "error": None}
+    try:
+        _commit_routes(message, no_sync, report)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        report["error"] = str(error)
+        report["exitCode"] = getattr(error, "returncode", 1)
+    return report
 
 
 def commit_routes(message, *, no_sync):
+    report = commit_routes_result(message, no_sync=no_sync)
+    print(report["output"], file=sys.stderr, end="")
+    for warning in report["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
+    if report["error"]:
+        sys.exit(report["exitCode"])
+
+
+def _commit_routes(message, no_sync, report):
     worktree = subprocess.run(
         ["git", "-C", str(ROUTES.parent), "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -183,21 +258,23 @@ def commit_routes(message, *, no_sync):
             text=True,
         )
         if result.stdout:
-            print(result.stdout, file=sys.stderr, end="")
+            report["output"] += result.stdout
         if result.returncode:
-            sys.exit(result.returncode)
+            report.update(error=result.stdout.strip() or "git commit failed", exitCode=result.returncode)
+            return
+        report["committed"] = True
 
     if no_sync:
         return
     if ghq_sync := shutil.which("ghq-sync"):
-        sync_repo([ghq_sync, f"--repo={repo}"], "local host")
+        sync_repo([ghq_sync, f"--repo={repo}"], "local host", report)
     if peer := PEERS.get(socket.gethostname()):
         sync_repo(
             [
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer,
                 "ghq-sync", '--repo="$HOME/ghq/github.com/conao3/nixos-configuration"',
             ],
-            peer,
+            peer, report,
         )
 
 
@@ -312,7 +389,7 @@ def _resolve_route_from_cache(route, cache, effort):
     return entry["slug"], _select_t3_reasoning_option(entry, effort), None
 
 
-def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home_dir=None):
+def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home_dir=None, *, routes=None):
     t3_path = pathlib.Path(t3_dir) if t3_dir is not None else pathlib.Path.home() / ".t3"
     home_path = pathlib.Path(home_dir) if home_dir is not None else pathlib.Path.home()
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
@@ -322,7 +399,7 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
 
     usable_entries = []
     evaluated = []
-    for route in load():
+    for route in (load() if routes is None else routes):
         if route["class"] != cls:
             continue
         provider = route["provider"]
@@ -345,6 +422,9 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
         resolved_model = None
         options = None
         fail_reason = None
+        if "/" in provider or "\x00" in provider or len(provider.encode()) > 250:
+            evaluated.append({**record, "usable": False, "reason": "invalid provider name"})
+            continue
         cache_path = t3_path / "caches" / f"{provider}.json"
         if cache_path.exists():
             cache = _load_json(cache_path)
@@ -399,8 +479,8 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
     return usable_entries, evaluated
 
 
-def build_resolve_payload(cls, effort="medium", t3_dir=None, skip=(), include_all=False):
-    usable_entries, evaluated = resolve_t3_routes(cls, effort=effort, t3_dir=t3_dir, skip=skip)
+def build_resolve_payload(cls, effort="medium", t3_dir=None, skip=(), include_all=False, *, routes=None):
+    usable_entries, evaluated = resolve_t3_routes(cls, effort=effort, t3_dir=t3_dir, skip=skip, routes=routes)
     if not usable_entries:
         payload = {"class": cls, "route": None, "target": None, "fallbacks": []}
         if include_all:
@@ -1221,9 +1301,182 @@ def cmd_mark(args):
     commit_routes(f"pick-model: mark {args.id} {args.status}", no_sync=args.no_sync)
 
 
+CLASS_INFO = {
+    "fable": ("設計審査", "重要な設計判断や高度なレビュー"),
+    "opus": ("開発", "複雑な実装や不具合の原因調査"),
+    "sonnet": ("調査", "検索やコードの調査、中規模の編集"),
+    "haiku": ("軽作業", "定型処理や小さな修正"),
+    "write": ("執筆", "記事やドキュメントの作成"),
+    "proofread": ("推敲", "文章の校正や読みやすさの確認"),
+    "decision": ("判断", "依頼に適したクラスの選択"),
+    "dots": ("個別作業", "Dots のサブエージェント向け設定"),
+}
+
+
+def resolve_for_ui(routes, t3_dir):
+    result = {}
+    for cls in dict.fromkeys(r["class"] for r in routes):
+        members = [r for r in routes if r["class"] == cls]
+        details = {}
+        if any(r["launch"] == "delegate" for r in members):
+            payload, _ = build_resolve_payload(cls, t3_dir=t3_dir, include_all=True, routes=members)
+            for entry in payload["evaluated"]:
+                target = entry.get("target", {})
+                details[entry["route"]] = {
+                    "usable": entry["usable"], "reason": entry["reason"],
+                    "resolvedModel": target.get("model"), "options": target.get("options", {}),
+                }
+        else:
+            now = datetime.datetime.now(datetime.timezone.utc)
+            for route in members:
+                ready = usable(route, now)
+                details[route["id"]] = {
+                    "usable": ready, "reason": "ready" if ready else route["status"],
+                    "resolvedModel": route.get("model") or route.get("series"),
+                    "options": {"effort": route["fixed_effort"]} if route.get("fixed_effort") else {},
+                }
+        first = next((key for key, info in details.items() if info["usable"]), None)
+        primary = details.get(first, {})
+        result[cls] = {"route": first, "resolvedModel": primary.get("resolvedModel"),
+                       "options": primary.get("options", {}), "routes": details}
+    return result
+
+
+def routes_payload(t3_dir):
+    raw = ROUTES.read_bytes()
+    toml = raw.decode("utf-8")
+    routes = tomllib.loads(toml)["route"]
+    resolved = resolve_for_ui(routes, t3_dir)
+    classes = []
+    for cls in resolved:
+        label, description = CLASS_INFO.get(cls, (cls, ""))
+        classes.append({"id": cls, "label": label, "description": description})
+    return {
+        "routes": routes, "classes": classes, "resolved": resolved,
+        "options": {"launches": LAUNCHES, "statuses": STATUSES,
+                    "efforts": ["", "low", "medium", "high", "xhigh", "max", "persistent"]},
+        "sha256": hashlib.sha256(raw).hexdigest(), "toml": toml,
+    }
+
+
+class RoutesServer(ThreadingHTTPServer):
+    def __init__(self, address, *, t3_dir=None, no_sync=False):
+        self.t3_dir = t3_dir
+        self.no_sync = no_sync
+        self.save_lock = threading.Lock()
+        super().__init__(address, RoutesHandler)
+
+
+class RoutesHandler(BaseHTTPRequestHandler):
+    def reply(self, status, data):
+        html = isinstance(data, bytes)
+        body = data if html else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        if path in ("/", "/index.html"):
+            return self.reply(200, pathlib.Path(__file__).with_name("ui.html").read_bytes())
+        if path == "/api/routes":
+            try:
+                return self.reply(200, routes_payload(self.server.t3_dir))
+            except (ValueError, KeyError, OSError) as error:
+                return self.reply(500, {"error": str(error)})
+        self.reply(404, {"error": "Not found"})
+
+    def same_site(self):
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        try:
+            url = urllib.parse.urlsplit(origin)
+            return (url.scheme in ("http", "https") and bool(url.netloc)
+                    and url.netloc.lower() == self.headers.get("Host", "").lower())
+        except ValueError:
+            return False
+
+    def do_POST(self):
+        if not self.same_site():
+            return self.reply(403, {"error": "Cross-site request denied"})
+        path = self.path.partition("?")[0]
+        if path not in ("/api/routes", "/api/preview"):
+            return self.reply(404, {"error": "Not found"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 1024 * 1024:
+                return self.reply(413, {"error": "Request exceeds 1 MiB"})
+            if length <= 0:
+                raise ValueError
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self.reply(400, {"error": "Expected a JSON object"})
+        try:
+            with self.server.save_lock:
+                status, payload = self.update(path, data)
+        except (OSError, KeyError, ValueError) as error:
+            return self.reply(500, {"error": str(error)})
+        self.reply(status, payload)
+
+    def update(self, path, data):
+        raw = ROUTES.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if path == "/api/routes" and data.get("expectedSha256") != digest:
+            return 409, {"error": "ファイルが更新されています。再読み込みしてください。", "currentSha256": digest}
+        routes, errors = validate_routes(data.get("routes"))
+        if errors:
+            return 400, {"error": "入力内容を確認してください", "errors": errors}
+        if path == "/api/preview":
+            old = raw.decode("utf-8")
+            new = render_routes(routes)
+            diff = difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                        "a/model-routes.toml", "b/model-routes.toml")
+            return 200, {"toml": new, "diff": "".join(diff), "changed": old != new,
+                         "resolved": resolve_for_ui(routes, self.server.t3_dir)}
+
+        mode = data.get("mode", "commit_sync")
+        if mode not in ("commit_sync", "commit_local", "save_only"):
+            return 400, {"error": "Unknown save mode"}
+        if mode == "commit_sync" and self.server.no_sync:
+            mode = "commit_local"
+        message = data.get("commitMessage", "")
+        if not isinstance(message, str) or (message and not message.isprintable()):
+            return 400, {"error": "Expected a single-line commit message"}
+        save(routes)
+        commit = {"committed": False, "output": "", "warnings": [], "error": None}
+        if mode != "save_only":
+            commit = commit_routes_result(message.strip() or "pick-model: update routes via web UI",
+                                          no_sync=mode == "commit_local")
+        return 200, {**routes_payload(self.server.t3_dir), "saved": True, "mode": mode, "commit": commit}
+
+
+def cmd_serve(args):
+    with RoutesServer((args.bind, args.port), t3_dir=args.t3_dir, no_sync=args.no_sync) as server:
+        print(f"Serving pick-model at http://{args.bind}:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
+    serve = sub.add_parser("serve", help="edit routes in a local browser")
+    serve.add_argument("--bind", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=18767)
+    serve.add_argument("--t3-dir")
+    serve.add_argument("--no-sync", action="store_true")
+    serve.set_defaults(func=cmd_serve)
     sub.add_parser("list").set_defaults(func=cmd_list)
     pick = sub.add_parser("pick")
     pick.add_argument("cls", metavar="CLASS")
