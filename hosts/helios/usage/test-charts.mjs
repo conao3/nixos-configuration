@@ -639,8 +639,6 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
   assert.equal(over.tone, "var(--red)");
   for (const expanded of [false, true]) {
     assert.match(page.plot(full, expanded), /<polyline points="[\d.]+ 4\.00 317\.00 4\.00"/);
-    const singleZero = gcp({ spentHistory: [[end, 0, reset]] });
-    assert.match(page.plot(singleZero, expanded), /<polyline points="[\d.]+ 4\.00 317\.00 4\.00"/);
     const plot = page.plot(over, expanded);
     assert.match(plot, /stop-color="var\(--blue\)".*stop-color="var\(--red\)"/);
     assert.match(guide(plot), / M3 48\.30H317$/);
@@ -903,6 +901,46 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
       /NaN|undefined|Infinity|<circle/);
   }
   assert.equal(opened, rows.length);
+});
+
+test("all charts extend their newest reading horizontally to the latest collection time", async () => {
+  mockDeck();
+  const later = end + 2 * hour;
+  const reset = Date.parse("2027-01-01T00:00Z");
+  const monthStart = Date.parse("2026-12-01T00:00Z");
+  const items = {
+    claude: { ...sample, left: 80, history: [[end, 80, end + hour]] },
+    gcp: {
+      time: iso(end), reset: iso(reset), period: reset - monthStart,
+      budget: 5, spent: 0, credit: 0, net: 0, spentHistory: [[end, 0, reset]],
+    },
+    boundlessRate: {
+      time: iso(end), reset: null, period: 5 * hour, refill: 3, rate: 0,
+      rateHistory: [[end, 0, null]],
+    },
+    colab: {
+      time: iso(end), reset: null, period: 30 * 24 * hour, balance: 2500, grant: 2000,
+      balanceHistory: [[end, 2500, null]],
+    },
+  };
+  page.fetch = async () => ({ ok: true, json: () => ({ at: iso(later), items }) });
+  await page.refresh(true);
+  for (const key of ["claude", "gcp", "boundlessRate", "colab"]) {
+    const plot = page.plot(page.buildMeters(items)[key], true);
+    const coords = plot.match(/<polyline points="([^"]+)"/)[1].split(" ").map(Number);
+    assert.equal(coords.length, 4, key);
+    assert(coords[0] < 317 && coords[2] === 317, key);
+    assert.equal(coords[1], coords[3], key);
+    assert(plot.includes(`<span>${page.fmt(later)}</span>`), key);
+  }
+  // A reading older than one full period still draws horizontally across the window.
+  const stale = page.chartWindow([[end - 10 * hour, 50, null]], 5 * hour, end);
+  assert.equal(stale.samples.length, 2);
+  assert.equal(stale.samples[0][0], end - 5 * hour);
+  assert.equal(stale.samples[1][0], end);
+  // Restore renderedAt for subsequent tests.
+  page.fetch = async () => ({ ok: true, json: () => ({ at: sample.time, items }) });
+  await page.refresh(true);
 });
 
 test("UI HTML contains no middle dots or em dashes", () => {
