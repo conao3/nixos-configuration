@@ -817,7 +817,7 @@
       const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
       function series(column, color, opacity) {
         const points = samples.map((row) => `${x(row[0])} ${y(row[column])}`).join(" ");
-        return `<polygon points="${x(samples[0][0])} 64 ${points} ${x(samples.at(-1)[0])} 64" fill="${color}" opacity="${opacity}"/>
+        return `<polygon points="${x(samples[0][0])} 60 ${points} ${x(samples.at(-1)[0])} 60" fill="${color}" opacity="${opacity}"/>
           <polyline points="${points}" fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="1.5"/>`;
       }
       return `<div class="chart">
@@ -1024,7 +1024,7 @@
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${label}　${fmt(start)}〜${fmt(end)}">
           ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          <polygon points="${x(samples[0][0])} 64 ${line.join(" ")} ${x(t)} 64" fill="${paint}" opacity=".14"/>
+          <polygon points="${x(samples[0][0])} 60 ${line.join(" ")} ${x(t)} 60" fill="${paint}" opacity=".14"/>
           <path d="${guide}" fill="none" stroke="#b5bfcc" stroke-dasharray="3 3"/>
           <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>

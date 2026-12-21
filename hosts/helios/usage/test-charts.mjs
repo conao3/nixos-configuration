@@ -582,8 +582,11 @@ test("Board shows Open and Running on a shared scale in one chart", () => {
     assert.equal(markup.match(/<polyline/g).length, 2);
     assert.match(markup, /<polyline [^>]*stroke="var\(--blue\)"/);
     assert.match(markup, /<polyline [^>]*stroke="#7ee787"/);
+    assert.match(markup, /<polygon points="[^"]* 60 [^"]* 60"/);
+    assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
     assert.doesNotMatch(markup, /<circle/);
   }
+  assert.doesNotMatch(page.plot(page.buildMeters({ claude: { ...sample, left: 0, history: [[end, 0, null]] } }).claude), /<polygon points="[^"]* 64"/);
   assert.equal(d.boardHistory.length, 1);
   assert.equal(page.validReading("board", { ...d, running: -1 }), false);
 });
