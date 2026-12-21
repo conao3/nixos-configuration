@@ -427,18 +427,18 @@ const start5h = end - 5 * hour;
 const labels5h = `<span>${page.fmt(start5h)}</span><span>${page.fmt(end)}</span>`;
 const crossing = '<stop offset="0.5" stop-color="var(--blue)"/><stop offset="0.5" stop-color="var(--red)"/>';
 
-test("Boundless net rate assumes constant refill in $/min and warns below zero", () => {
+test("Boundless net rate assumes constant refill in cents/min and warns below zero", () => {
   const meter = (rate, refill = 3) =>
     page.buildMeters({ boundlessRate: { ...boundless, rate, refill } }).boundlessRate;
-  assert.equal(meter(0).value, "+$0.050/分");
+  assert.equal(meter(0).value, "+5.0¢/分");
   assert.equal(meter(0).tone, "var(--blue)");
-  assert.equal(meter(3).value, "$0.000/分");
+  assert.equal(meter(3).value, "0.0¢/分");
   assert.equal(meter(3).tone, "var(--blue)");
-  assert.equal(meter(3.25).value, "-$0.004/分");
+  assert.equal(meter(3.25).value, "-0.4¢/分");
   assert.equal(meter(3.25).tone, "var(--red)");
-  assert.equal(meter(3.25).next, "回復 $0.05/分 ($3/時) · 15分平均");
-  assert.equal(meter(3.25).extra, "消費 $0.054/分");
-  assert.equal(meter(0, 9).value, "+$0.150/分");
+  assert.equal(meter(3.25).next, "回復 5¢/分 ($3/時) · 15分平均");
+  assert.equal(meter(3.25).extra, "消費 5.4¢/分");
+  assert.equal(meter(0, 9).value, "+15.0¢/分");
   assert(meter(undefined).missing);
   assert(meter(3, 0).missing);
 });
@@ -470,8 +470,8 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
   const jar = meter(1.5, 3, fullAt);
   assert.equal(jar.value, "50%");
   assert.equal(jar.extra, "残り $1.50 / $3");
-  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 $0.05/分");
-  assert.equal(meter(0).next, "満タン · 回復 $0.05/分");
+  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · 回復 5¢/分");
+  assert.equal(meter(0).next, "満タン · 回復 5¢/分");
   for (const limit of [3, 9]) {
     assert.equal(meter(limit * 80 / 100, limit).tone, "var(--blue)");
     const low = meter(limit * 0.8001, limit);
