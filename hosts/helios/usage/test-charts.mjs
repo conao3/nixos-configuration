@@ -154,6 +154,8 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     OpenAI: ["codex", "dots"],
     Cognition: ["devin"],
     Meta: ["muse"],
+    Boundless: ["boundlessHour", "boundlessDay"],
+    Fireworks: ["nexus"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -417,4 +419,46 @@ test("the chart draws one dashed piece per reset and colors against it", () => {
   assert.doesNotMatch(plot, /NaN|undefined|Infinity/);
   // 18% is below the old guide (20%) and the new cycle starts above its guide.
   assert.match(plot, /stop-color="var\(--red\)".*stop-color="var\(--blue\)"/);
+});
+
+test("Boundless shows dollar balances and refill or rolling labels without a cycle guide", () => {
+  const data = {
+    time: iso(end), reset: null, period: hour, limit: 3, used: 1.5, refill: 3,
+    usageHistory: [[end - hour, 0, null], [end, 1.5, null]],
+  };
+  const fullAt = iso(end + hour / 2);
+  const { boundlessHour: jar, boundlessDay: day } = page.buildMeters({
+    boundlessHour: { ...data, fullAt },
+    boundlessDay: {
+      time: iso(end), reset: null, period: 24 * hour, limit: 72, used: 18, rolling: true,
+      usageHistory: [[end, 18, null]],
+    },
+  });
+  assert.equal(jar.value, "50%");
+  assert.equal(jar.d.history[0][1], 100);
+  assert.equal(jar.extra, "残り $1.50 / $3");
+  assert.equal(jar.next, page.fmt(fullAt) + " 満タン · $3/時");
+  assert.equal(page.buildMeters({ boundlessHour: { ...data, used: 0 } }).boundlessHour.next,
+    "連続補充 · $3/時");
+  assert.equal(day.d.history[0][1], 75);
+  assert.equal(day.extra, "残り $54.00 / $72");
+  assert.equal(day.next, "直近24時間累計");
+  for (const m of [jar, day]) assert.equal(guide(page.plot(m)), "");
+});
+
+test("Nexus shows monthly balance and only paces a short window with a reset", () => {
+  const nexus = { ...sample, period: 8 * 24 * hour, left: 99.96 };
+  const monthly = page.buildMeters({ nexus }).nexus;
+  assert.equal(monthly.title, "Nexus · 月間");
+  assert.equal(monthly.value, "100%");
+  assert.equal(monthly.next, page.fmt(nexus.reset) + " リセット");
+  assert.equal(monthly.extra, "");
+  for (const shortReset of [undefined, null, "invalid"]) {
+    const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
+    assert.equal(m.extra, '5時間枠 残り <span style="color:var(--blue)">10%</span>');
+  }
+  const shortReset = iso(end + 2 * hour);
+  const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
+  assert.match(m.extra, /var\(--red\)/);
+  assert.ok(m.extra.endsWith(page.fmt(shortReset) + " リセット"));
 });

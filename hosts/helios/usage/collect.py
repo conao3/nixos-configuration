@@ -1,10 +1,15 @@
 import datetime
 import json
+import math
 import re
 import subprocess
 import sys
 import time
+import urllib.parse
+import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 
 
@@ -73,6 +78,167 @@ def record(items, key, sample):
     items[key] = sample
 
 
+def api_json(url, key=None):
+    request = urllib.request.Request(url)
+    if key:
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
+    with urllib.request.urlopen(request, timeout=18) as response:
+        return json.load(response)
+
+
+def api_key(provider):
+    key = (Path.home() / ".config" / provider / "agent001.key").read_text().strip()
+    if not key:
+        raise ValueError("Empty API key")
+    return key
+
+
+def boundless_rates(cache):
+    cached = None
+    try:
+        cached = json.loads(cache.read_text())["data"]
+        fresh = time.time() - cache.stat().st_mtime < 6 * 3600
+    except (OSError, ValueError, KeyError, TypeError):
+        fresh = False
+    models = cached
+    if not fresh:
+        try:
+            catalog = api_json("https://inference.boundless.network/api/catalog")
+            models = catalog["data"]
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            if cached is None:
+                raise
+        else:
+            temp = cache.with_suffix(".tmp")
+            temp.write_text(json.dumps(catalog))
+            temp.replace(cache)
+
+    rates = {m["id"]: m for m in models}
+    counts = Counter(name.split("/")[-1] for name in rates)
+    for model in models:
+        short = model["id"].split("/")[-1]
+        if counts[short] == 1:
+            rates[short] = model
+    return rates
+
+
+def request_cost(row, rates):
+    name = row.get("model") or ""
+    model = rates.get(name) or rates.get(name.split("/")[-1])
+    if not model:
+        return 0.0
+    inp = int(row.get("input_tokens") or 0)
+    cached = min(inp, int(row.get("cached_tokens") or 0))
+    out = int(row.get("output_tokens") or 0)
+    in_rate = float(model.get("inputPerMillionTokens") or 0)
+    cached_rate = model.get("cachedInputPerMillionTokens")
+    cached_rate = in_rate if cached_rate is None else float(cached_rate)
+    out_rate = float(model.get("outputPerMillionTokens") or 0)
+    # output_tokens already includes reasoning tokens.
+    cost = (max(0, inp - cached) * in_rate + cached * cached_rate + out * out_rate) / 1_000_000
+    if not math.isfinite(cost):
+        raise ValueError("Invalid request cost")
+    return cost
+
+
+def fetch_boundless(output):
+    key = api_key("boundless")
+    base = "https://api.inference.boundless.network/v1"
+    plan = api_json(f"{base}/credits", key)["plan"]
+    if not plan or plan.get("status") != "active":
+        raise ValueError("Inactive Boundless plan")
+    name = plan.get("name", "").lower()
+    if "mega" in name or plan.get("tier") == 500:
+        hourly, daily = 9, 216
+    elif "unlimited" in name or plan.get("tier") == 200:
+        hourly, daily = 3, 72
+    else:
+        raise ValueError("Unsupported Boundless plan")
+
+    rates = boundless_rates(output.parent / "boundless-catalog.json")
+    stamp = now()
+    current = datetime.datetime.fromisoformat(stamp)
+    cutoff = current.timestamp() - 86400
+    requests = []
+    for page in range(1, 21):
+        query = urllib.parse.urlencode({"start": int(cutoff), "limit": 100, "page": page})
+        result = api_json(f"{base}/requests?{query}", key)
+        for row in result["data"]:
+            if row.get("status") == "succeeded" and float(row.get("cost") or 0) == 0:
+                at = datetime.datetime.fromisoformat(row["created_at"]).timestamp()
+                requests.append((at, request_cost(row, rates)))
+        if not result.get("has_more"):
+            break
+    else:
+        raise ValueError("Incomplete Boundless history")
+
+    jar = float(hourly)
+    rate = hourly / 3600
+    previous = None
+    for at, cost in sorted(requests):
+        if previous is not None:
+            jar = min(hourly, jar + max(0, at - previous) * rate)
+        jar = max(0, jar - cost)
+        previous = at
+    if previous is not None:
+        jar = min(hourly, jar + max(0, current.timestamp() - previous) * rate)
+    used = max(0, hourly - jar)
+    total = sum(cost for at, cost in requests if at >= cutoff)
+    hour = dict(
+        time=stamp, reset=None, period=3600000, used=round(used, 4),
+        limit=hourly, refill=hourly,
+    )
+    if used > 1e-6:
+        full = current + datetime.timedelta(seconds=used / rate)
+        hour["fullAt"] = full.isoformat(timespec="seconds")
+    day = dict(
+        time=stamp, reset=None, period=86400000, used=round(max(0, total), 4),
+        limit=daily, rolling=True,
+    )
+    return {"boundlessHour": hour, "boundlessDay": day}
+
+
+def fetch_nexus():
+    key = api_key("nexus")
+
+    def fetch(path):
+        return api_json(f"https://api.fireworks.ai/v1/{path}", key)
+
+    def left(used):
+        if not math.isfinite(used):
+            raise ValueError("Invalid Nexus usage")
+        return round(max(0, min(100, 100 - used)), 2)
+
+    account = fetch("accounts")["accounts"][0]["name"]
+    if not re.fullmatch(r"accounts/[^/]+", account):
+        raise ValueError("Invalid Nexus account")
+    user = fetch(f"{account}/users")["users"][0]["name"]
+    if not user.startswith(f"{account}/users/"):
+        raise ValueError("Invalid Nexus user")
+    usage = fetch(f"{user}/nexusPlanUsage")
+    monthly = usage["monthly"]
+    start, reset = monthly.get("startTime"), monthly.get("endTime")
+    period = ms(reset) - ms(start) if start and reset else 0
+    item = dict(
+        time=now(), left=left(float(monthly["usedPercent"])), reset=reset,
+        period=period if period > 0 else 30 * 86400000,
+    )
+    rolling = usage.get("rollingWindow")
+    if isinstance(rolling, dict):
+        used = rolling.get("usedPercent")
+        if type(used) in (int, float) and math.isfinite(used):
+            item["short"] = left(used)
+            if rolling.get("endTime"):
+                item["shortReset"] = rolling["endTime"]
+    plans = fetch(f"{account}/nexusPlans").get("nexusPlans", [])
+    plan = next((p for p in plans if p.get("state") in ("ACTIVE", "CANCELING")), None)
+    if not plan:
+        plan = next((p for p in plans if p.get("state") != "ENDED"), {})
+    if plan.get("endTime"):
+        item["end"] = plan["endTime"]
+    return {"nexus": item}
+
+
 def update_duet(state):
     items = state["items"]
     try:
@@ -124,27 +290,40 @@ def update(widget, output, script):
     sources["dots"] = None
     state = json.loads(output.read_text()) if output.exists() else {"items": {}}
     items = state["items"]
-    with ThreadPoolExecutor(max_workers=6) as pool:
+
+    def fetch_source(name, gist):
+        return {name: read(name, gist)}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
-            name: pool.submit(read, name, gist) for name, gist in sources.items()
+            (name,): pool.submit(fetch_source, name, gist)
+            for name, gist in sources.items()
         }
-        for name, future in futures.items():
+        futures[("boundlessHour", "boundlessDay")] = pool.submit(fetch_boundless, output)
+        futures[("nexus",)] = pool.submit(fetch_nexus)
+        for keys, future in futures.items():
             try:
-                item = future.result()
-                if name == "dots":
-                    items[name] = item
-                else:
-                    record(items, name, item)
+                result = future.result()
+                for name in keys:
+                    if name == "dots":
+                        items[name] = result[name]
+                    else:
+                        record(items, name, result[name])
             except (
                 OSError,
+                HTTPException,
+                IndexError,
+                AttributeError,
+                OverflowError,
                 subprocess.SubprocessError,
                 KeyError,
                 TypeError,
                 ValueError,
             ) as exc:
-                print(f"{name}: {type(exc).__name__}", file=sys.stderr)
-                if name in items:
-                    items[name]["error"] = True
+                print(f"{keys[0]}: {type(exc).__name__}", file=sys.stderr)
+                for name in keys:
+                    if name in items:
+                        items[name]["error"] = True
 
     update_duet(state)
     update_browser(

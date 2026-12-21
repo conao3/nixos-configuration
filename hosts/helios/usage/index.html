@@ -23,7 +23,7 @@
       --red: #ff7979;
     }
     body {
-      max-width: 1280px;
+      max-width: 1400px;
       margin: auto;
       padding: env(safe-area-inset-top) 14px calc(16px + env(safe-area-inset-bottom));
     }
@@ -333,8 +333,8 @@
         padding-inline: 24px;
       }
       #columns {
-        grid-auto-columns: minmax(0, 1fr);
-        gap: 12px;
+        grid-auto-columns: minmax(148px, 1fr);
+        gap: 10px;
       }
       #focus svg {
         height: 155px;
@@ -347,12 +347,25 @@
       h1 {
         font-size: 28px;
       }
+      #columns {
+        grid-auto-columns: minmax(162px, 1fr);
+      }
       .cell {
         display: grid;
-        grid-template-columns: 1fr auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: 5px;
-        padding: 12px;
+        padding: 10px;
+      }
+      .cell .label {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 4px;
+        grid-column: 1 / -1;
+      }
+      .cell .alert {
+        grid-area: 3 / 1 / auto / -1;
       }
       .cell small {
         font-size: 14px;
@@ -412,11 +425,14 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      時刻は端末の現地時間です。helios は約3分ごとに集計します。各枠のデータは約15分ごと、Muse
-      は毎時更新されます。
+      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless と Fireworks Nexus は約3分ごとに API から取得します。
+      Boundless Unlimited の連続補充枠はリクエスト履歴と公開料金表から算出します。
+      Muse は毎時、その他の枠は約15分ごとに更新されます。
     </p>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Claude・Duet ↗</a>
+    <a href="https://inference.boundless.network/settings/usage" target="_blank" rel="noopener">Boundless ↗</a>
+    <a href="https://nexus.fireworks.ai" target="_blank" rel="noopener">Fireworks Nexus ↗</a>
   </details>
   <script>
     const el = (id) => document.getElementById(id);
@@ -446,6 +462,14 @@
       },
       { name: "Cognition", rows: [["devin", "Devin", "週間"]] },
       { name: "Meta", rows: [["muse", "Muse", "週間"]] },
+      {
+        name: "Boundless",
+        rows: [
+          ["boundlessHour", "Boundless", "1時間"],
+          ["boundlessDay", "Boundless", "24時間"],
+        ],
+      },
+      { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
     ];
     let selected = "claude";
     let meters = {};
@@ -585,7 +609,7 @@
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
     }
-    // Only the two promotional meters have a dollar limit. The Duet plan
+    // Convert dollar balances to percentages. The Duet plan
     // breakdown is a share of Claude usage and never a separate balance.
     function promo(d) {
       if (!Number.isFinite(d?.limit) || d.limit <= 0 || !Number.isFinite(d.used)) return null;
@@ -621,20 +645,27 @@
       const pace = evenPace(reset - time, period);
       const planEnds = Date.parse(d.end);
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
-      const next = expires
-        ? fmt(planEnds) + " 契約終了"
-        : Number.isFinite(reset)
-          ? fmt(reset) + " リセット"
-          : "リセット時刻未定";
+      let next = "リセット時刻未定";
+      if (expires) next = fmt(planEnds) + " 契約終了";
+      else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
+      else if (Number.isFinite(Date.parse(d.fullAt)))
+        next = `${fmt(d.fullAt)} 満タン · $${d.refill}/時`;
+      else if (d.refill) next = `連続補充 · $${d.refill}/時`;
+      else if (d.rolling) next = "直近24時間累計";
       const extra = [];
       if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (note) extra.push(note);
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");
       if (d.short != null) {
-        const shortColor = tone(d.short, evenPace(Date.parse(d.shortReset) - time, 5 * 3600000));
+        const shortReset = Date.parse(d.shortReset);
+        const known = Number.isFinite(shortReset);
+        const shortColor = known
+          ? tone(d.short, evenPace(shortReset - time, 5 * 3600000))
+          : "var(--blue)";
+        const suffix = known ? ` · ${fmt(shortReset)} リセット` : "";
         extra.push(
-          `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span> · ${fmt(d.shortReset)} リセット`,
+          `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span>${suffix}`,
         );
       }
       return {
@@ -647,7 +678,13 @@
       };
     }
     function buildMeters(items) {
-      const data = { ...items, duetDay: promo(items.duetDay), duetWeek: promo(items.duetWeek) };
+      const data = {
+        ...items,
+        duetDay: promo(items.duetDay),
+        duetWeek: promo(items.duetWeek),
+        boundlessHour: promo(items.boundlessHour),
+        boundlessDay: promo(items.boundlessDay),
+      };
       const plan = items.duet;
       let share = "";
       if (
@@ -684,7 +721,7 @@
             ? "停止中"
             : "";
       return `<button class="cell" style="--tone:${m.tone}" aria-pressed="${m.key === selected}" data-service="${m.key}">
-        <b>${m.name}</b><small>${m.periodName}</small><strong>${m.value}</strong>
+        <span class="label"><b>${m.name}</b><small>${m.periodName}</small></span><strong>${m.value}</strong>
         ${warning ? `<small class="alert">${warning}</small>` : ""}${plot(m)}</button>`;
     }
     function showFocus() {
@@ -701,12 +738,13 @@
     }
     function showDetails(m) {
       const dialog = el("detail");
-      const about =
-        m.key === "claude"
-          ? "通常枠は Duet と共有"
-          : m.key === "antigravity"
-            ? "Gemini モデル（Gemini アプリとは別枠）"
-            : "";
+      const about = {
+        claude: "通常枠は Duet と共有",
+        antigravity: "Gemini モデル（Gemini アプリとは別枠）",
+        boundlessHour: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited 連続補充枠（リクエスト履歴と公開料金表から算出）`,
+        boundlessDay: `${m.d?.limit === 216 ? "Mega" : "Max"} Unlimited 直近24時間累計（1日上限の目安）`,
+        nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
+      }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>
         <h2 id="detailName">${m.title}</h2><strong>${m.value}</strong>
         <p>${m.next}</p><p>${m.extra || ""}</p><p>${about}</p>

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import collect
 from collect import record, update_browser
 from meters import (
     cached_gemini_base_path,
@@ -157,3 +158,125 @@ class GeminiTests(unittest.TestCase):
                 self.assertEqual(
                     cached_gemini_base_path("agent@example.com", (cache, tab)), "/u/2"
                 )
+
+
+class ApiTests(unittest.TestCase):
+    stamp = "2026-12-21T12:00:00+00:00"
+    catalog = {"data": [
+        {"id": "z-ai/glm-5.3-flash", "inputPerMillionTokens": 1,
+         "cachedInputPerMillionTokens": 0.25, "outputPerMillionTokens": 2},
+        {"id": "a/shared", "inputPerMillionTokens": 4},
+        {"id": "b/shared", "inputPerMillionTokens": 5},
+    ]}
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.root / "data.json"
+        self.enterContext(patch("collect.now", return_value=self.stamp))
+        self.enterContext(patch("collect.api_key", return_value="test"))
+        self.api = self.enterContext(patch("collect.api_json"))
+
+    def row(self, seconds, **changes):
+        at = dt.datetime.fromisoformat(self.stamp) - dt.timedelta(seconds=seconds)
+        return {"created_at": at.isoformat(), "status": "succeeded", "cost": "0",
+                "model": "glm-5.3-flash", "input_tokens": 1000000, **changes}
+
+    def test_refill_and_paginated_rolling_total(self):
+        self.api.side_effect = [
+            {"plan": {"name": "Max Unlimited", "status": "active"}},
+            self.catalog,
+            {"has_more": True, "data": [
+                self.row(300, cached_tokens=1000000, output_tokens=250000,
+                         reasoning_tokens=100000),  # $0.75
+                self.row(0, cost="0.01"), self.row(0, status="failed"),
+                self.row(0, model="unknown"), self.row(0, model="shared"),
+            ]},
+            {"has_more": False, "data": [
+                self.row(900, input_tokens=4000000),  # empty the jar
+                self.row(86400), self.row(86401),
+            ]},
+        ]
+        data = collect.fetch_boundless(self.output)
+        # $0.50 refills between requests, then $0.25 after the second burst.
+        hour = data["boundlessHour"]
+        self.assertEqual(hour["used"], 2.75)
+        self.assertEqual(hour["fullAt"], "2026-12-21T12:55:00+00:00")
+        self.assertEqual(hour["limit"], hour["refill"])
+        day = data["boundlessDay"]
+        self.assertEqual((day["used"], day["limit"], day["rolling"]), (5.75, 72, True))
+        for item in (day, hour):
+            self.assertIsNone(item["reset"])
+        start = collect.ms(self.stamp) // 1000 - 86400
+        for n in (1, 2):
+            url, key = self.api.call_args_list[n + 1].args
+            self.assertTrue(url.endswith(f"requests?start={start}&limit=100&page={n}"))
+            self.assertEqual(key, "test")
+        self.assertEqual(len(self.api.call_args_list[1].args), 1)
+
+    def test_mega_caps_refill_and_uses_cached_catalog(self):
+        cache = self.root / "boundless-catalog.json"
+        cache.write_text(json.dumps(self.catalog))
+        self.api.side_effect = [
+            {"plan": {"tier": 500, "status": "active"}},
+            {"data": [self.row(7200, model="a/shared", cached_tokens=2000000)]},
+        ]
+        data = collect.fetch_boundless(self.output)
+        hour = data["boundlessHour"]
+        self.assertEqual((hour["used"], hour["limit"]), (0, 9))
+        self.assertNotIn("fullAt", hour)
+        day = data["boundlessDay"]
+        self.assertEqual((day["used"], day["limit"]), (4, 216))
+        self.api.side_effect = OSError()
+        with patch("collect.time.time", return_value=cache.stat().st_mtime + 21601):
+            self.assertIn("glm-5.3-flash", collect.boundless_rates(cache))
+        self.assertEqual(self.api.call_count, 3)
+
+    def test_reject_inactive_or_unsupported_plan(self):
+        for plan in [{"status": "ended", "tier": 200}, {"status": "active", "tier": 1}]:
+            self.api.return_value = {"plan": plan}
+            with self.assertRaises(ValueError):
+                collect.fetch_boundless(self.output)
+
+    def nexus(self, rolling, plans, start="2026-12-20T00:00:00Z"):
+        self.api.side_effect = [
+            {"accounts": [{"name": "accounts/a"}]},
+            {"users": [{"name": "accounts/a/users/u"}]},
+            {"monthly": {"startTime": start, "endTime": "2026-12-28T00:00:00Z",
+                         "usedPercent": 0.03729467}, "rollingWindow": rolling},
+            {"nexusPlans": plans},
+        ]
+        return collect.fetch_nexus()["nexus"]
+
+    def test_nexus_windows_and_cancellation(self):
+        active = self.nexus(None, [{"state": "ACTIVE", "endTime": None}])
+        self.assertEqual(active, dict(time=self.stamp, left=99.96, period=8 * 86400000,
+                                      reset="2026-12-28T00:00:00Z"))
+        cancel = self.nexus({"usedPercent": 12.34, "endTime": self.stamp}, [
+            {"state": "ENDED"}, {"state": "PENDING"},
+            {"state": "CANCELING", "endTime": self.stamp},
+        ])
+        self.assertEqual(cancel["short"], 87.66)
+        self.assertEqual(cancel["shortReset"], self.stamp)
+        self.assertEqual(cancel["end"], self.stamp)
+        partial = self.nexus({"usedPercent": 102}, [], start=None)
+        self.assertEqual(partial["short"], 0)
+        self.assertNotIn("shortReset", partial)
+        self.assertEqual(partial["period"], 30 * 86400000)
+        self.assertNotIn("short", self.nexus({"usedPercent": float("nan")}, []))
+
+    def test_failed_fetch_preserves_previous_samples(self):
+        widget = self.root / "widget"
+        widget.write_text(" ".join(
+            f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
+            for name in ("claude", "codex", "devin", "muse", "antigravity")
+        ))
+        keys = ("boundlessHour", "boundlessDay", "nexus")
+        self.output.write_text(json.dumps({"items": {k: {"time": self.stamp} for k in keys}}))
+        self.api.side_effect = OSError()
+        with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
+              patch("collect.update_browser"), patch("collect.update_duet"),
+              patch("collect.sys.stderr")):
+            collect.update(widget, self.output, None)
+        items = json.loads(self.output.read_text())["items"]
+        for key in keys:
+            self.assertEqual(items[key], {"time": self.stamp, "error": True})
