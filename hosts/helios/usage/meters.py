@@ -1,4 +1,4 @@
-"""Read Gemini app limits, Colab and Exa balances and Duet credits in the local Chrome profile."""
+"""Read Google usage limits, Exa balances and Duet credits in the local Chrome profile."""
 
 import datetime as dt
 import json
@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 READ_METERS = r"""async () => {
@@ -277,32 +277,206 @@ def colab():
     raise ValueError("Colab usage unavailable")
 
 
-def gemini():
+def google_usage(url, reader, service):
     email = google_email()
-    script = READ_GEMINI.replace("EXPECTED_ACCOUNT", json.dumps(email))
+    script = reader.replace("EXPECTED_ACCOUNT", json.dumps(email))
     base_path = cached_gemini_base_path(email)
     result = None
     if base_path is not None:
         result = read_meters(
-            f"https://gemini.google.com{base_path}/usage?hl=ja",
+            url.format(base_path) + "?hl=ja",
             script,
         )
     if not result:
         result = read_meters(
-            "https://gemini.google.com/usage?"
+            url.format("") + "?"
             + urlencode({"authuser": email, "hl": "ja"}),
             script,
         )
     if not result:
-        raise ValueError("Gemini usage unavailable")
+        raise ValueError(f"{service} usage unavailable")
     if "basePath" in result and result["basePath"] != base_path:
         save_gemini_base_path(email, result["basePath"])
-    now = dt.datetime.now(ZoneInfo(result["zone"]))
+    return result, dt.datetime.now(ZoneInfo(result["zone"]))
+
+
+def gemini():
+    result, now = google_usage("https://gemini.google.com{}/usage", READ_GEMINI, "Gemini")
     current, weekly = result["meters"]
     return {
         "geminiFiveHour": gemini_meter(current, now, 5),
         "geminiWeek": gemini_meter(weekly, now, 168),
     }
+
+
+# The home page creates an untitled notebook. Only open this featured notebook.
+NOTEBOOK_URL = "https://notebook.google.com/notebook/6a7bc7f9-1185-4372-9975-08091cc80cd2"
+
+READ_NOTEBOOK = r"""async () => {
+  const account = EXPECTED_ACCOUNT;
+  let opened = false, requested = false, readings = 0;
+  for (let i = 0; i < 40; i++) {
+    if (location.hostname === "accounts.google.com" || location.pathname.startsWith("/sorry")) return null;
+    const active = [...document.querySelectorAll("a[aria-label]")].some(
+      a => a.ariaLabel.toLowerCase().split(/[\s(),]+/).includes(account)
+    );
+    if (location.hostname !== "notebook.google.com" || !location.pathname.endsWith(FEATURED_PATH)) return null;
+    if (active && !opened) {
+      const settings = document.querySelector('button[aria-label="設定"]');
+      if (settings?.checkVisibility()) {
+        settings.click();
+        opened = true;
+      }
+    } else if (active && !requested) {
+      const usage = [...document.querySelectorAll('[role="menuitem"], button')].find(
+        el => el.checkVisibility() && /使用量|Usage/i.test(el.innerText)
+      );
+      if (usage) {
+        usage.click();
+        requested = true;
+      }
+    } else if (active) {
+      const dialog = document.querySelector("usage-limits-dialog");
+      const text = dialog?.innerText;
+      // Percentages can render before the reset times.
+      if (text?.includes("%") && (text.match(/リセット|reset/gi)?.length >= 2 || ++readings >= 9))
+        return {text, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}"""
+
+
+def dated_reset(now, month, day, hour, minute):
+    reset = now.replace(
+        year=now.year + (month < now.month), month=month, day=day,
+        hour=hour, minute=minute, second=0, microsecond=0,
+    )
+    if reset <= now:
+        reset = reset.replace(year=now.year + 1)
+    return reset
+
+
+def notebook_meter(section, now, hours):
+    match = re.search(r"(?<![-\d.])([\d.]+)%\s*(?:使用済み|使用中|used)", section, re.I)
+    if not match or not 0 <= (used := float(match[1])) <= 100:
+        raise ValueError("Notebook usage unavailable")
+    reset = None
+    clock = re.search(r"(?<!\d)(\d{1,2}):(\d\d)\s*(AM|PM)?", section, re.I)
+    if clock:
+        hour, minute = map(int, clock.group(1, 2))
+        if clock[3]:
+            if not 1 <= hour <= 12:
+                raise ValueError("Invalid Notebook clock")
+            hour = hour % 12 + (12 if clock[3].upper() == "PM" else 0)
+        if hours == 168:
+            date = re.search(r"(\d+)月(\d+)日", section)
+            if date:
+                month, day = map(int, date.groups())
+            else:
+                date = re.search(r"\b([A-Za-z]{3})\s+(\d+)\b", section)
+                if not date:
+                    raise ValueError("Missing Notebook weekly reset date")
+                month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(date[1].title()) + 1
+                day = int(date[2])
+            reset = dated_reset(now, month, day, hour, minute)
+        else:
+            reset = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if reset <= now:
+                reset += dt.timedelta(days=1)
+        # At zero usage the provisional reset can round past the end of the window.
+        if not now < reset <= now + dt.timedelta(hours=hours, minutes=5):
+            raise ValueError("Notebook reset outside quota window")
+    return {
+        "time": now.isoformat(timespec="seconds"),
+        "reset": reset.isoformat() if reset else None,
+        "period": hours * 3600000,
+        "left": round(100 - used, 2),
+    }
+
+
+def notebook_meters(text, now):
+    current, weekly = re.split(r"1\s*週間の上限|Weekly limit", text, maxsplit=1, flags=re.I)
+    return {
+        "notebookFiveHour": notebook_meter(current, now, 5),
+        "notebookWeek": notebook_meter(weekly, now, 168),
+    }
+
+
+def notebook():
+    email = google_email()
+    result = read_meters(
+        NOTEBOOK_URL + "?" + urlencode({"authuser": email, "hl": "ja"}),
+        READ_NOTEBOOK.replace("EXPECTED_ACCOUNT", json.dumps(email)).replace(
+            "FEATURED_PATH", json.dumps(urlsplit(NOTEBOOK_URL).path)
+        ),
+    )
+    if not result:
+        raise ValueError("Notebook usage unavailable")
+    return notebook_meters(result["text"], dt.datetime.now(ZoneInfo(result["zone"])))
+
+
+READ_AI_CREDITS = r"""async () => {
+  const account = EXPECTED_ACCOUNT;
+  let opened = false;
+  for (let i = 0; i < 40; i++) {
+    if (location.hostname === "accounts.google.com" || location.pathname.startsWith("/sorry")) return null;
+    const link = [...document.querySelectorAll("a[aria-label]")].find(
+      a => a.ariaLabel.toLowerCase().split(/[\s(),]+/).includes(account)
+    );
+    if (!opened && link?.checkVisibility()) {
+      link.click();
+      opened = true;
+    }
+    const wrap = document.querySelector(".credits-info-wrapper");
+    if (opened && /クレジット|credit/i.test(wrap?.innerText)) {
+      const basePath = location.pathname.match(/^(\/u\/\d+)/)?.[1] || "";
+      return {text: wrap.innerText, basePath, zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}"""
+
+
+def monthly_period(reset):
+    if not reset:
+        return 30 * 86400000
+    last_day = reset.replace(day=1) - dt.timedelta(days=1)
+    start = last_day.replace(day=min(reset.day, last_day.day))
+    return int((reset - start).total_seconds() * 1000)
+
+
+def ai_credits_meter(text, now, limit=25000):
+    match = re.search(
+        r"(?<![-\d.,])(\d{1,3}(?:,\d{3})+|\d+)\s*(?:Google\s+Flow\s+)?(?:クレジット|credits?\b)",
+        text, re.I,
+    )
+    if not match:
+        raise ValueError("Google AI credits unavailable")
+    remaining = int(match[1].replace(",", ""))
+    reset = None
+    date = re.search(r"(\d+)月(\d+)日の(\d{1,2}):(\d\d)\s*にリセット", text)
+    if date:
+        reset = dated_reset(now, *map(int, date.groups()))
+        if not now < reset <= now + dt.timedelta(days=32):
+            raise ValueError("Google AI credit reset outside quota window")
+    return {
+        "googleAiCredits": {
+            "time": now.isoformat(timespec="seconds"),
+            "reset": reset.isoformat() if reset else None,
+            "period": monthly_period(reset),
+            "left": round(min(100.0, remaining / limit * 100), 2),
+            "remaining": remaining,
+            "limit": limit,
+        }
+    }
+
+
+def ai_credits():
+    result, now = google_usage("https://flow.google.com{}/", READ_AI_CREDITS, "Google AI credits")
+    return ai_credits_meter(result["text"], now)
 
 
 def fetch_exa():
@@ -325,6 +499,12 @@ def fetch_exa():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["notebook"]:
+        print(json.dumps(notebook()))
+        sys.exit(0)
+    if sys.argv[1:] == ["ai-credits"]:
+        print(json.dumps(ai_credits()))
+        sys.exit(0)
     if sys.argv[1:] == ["exa"]:
         print(json.dumps(fetch_exa()))
         sys.exit(0)

@@ -631,6 +631,18 @@ def update(widget, output, script):
     )
     update_browser(
         state,
+        "notebookAttempt",
+        ("notebookFiveHour", "notebookWeek"),
+        lambda: get(sys.executable, script, "notebook"),
+    )
+    update_browser(
+        state,
+        "aiCreditsAttempt",
+        ("googleAiCredits",),
+        lambda: get(sys.executable, script, "ai-credits"),
+    )
+    update_browser(
+        state,
         "exaAttempt",
         ("exa",),
         lambda: get(sys.executable, script, "exa"),

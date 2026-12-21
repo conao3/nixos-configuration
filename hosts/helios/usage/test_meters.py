@@ -9,12 +9,17 @@ from unittest.mock import patch
 import collect
 from collect import record, update_browser
 from meters import (
+    ai_credits,
+    ai_credits_meter,
     cached_gemini_base_path,
     colab,
     colab_meter,
     fetch_exa,
     gemini,
     gemini_meter,
+    notebook,
+    notebook_meter,
+    notebook_meters,
     reset_at,
     save_gemini_base_path,
 )
@@ -162,6 +167,120 @@ class GeminiTests(unittest.TestCase):
                 self.assertEqual(
                     cached_gemini_base_path("agent@example.com", (cache, tab)), "/u/2"
                 )
+
+
+class NotebookTests(unittest.TestCase):
+    now = dt.datetime.fromisoformat("2026-12-21T15:07:00+09:00")
+
+    def test_provisional_resets(self):
+        result = notebook_meters(
+            "現在の Gemini Notebook AI 使用量\n0% 使用済み\n8:07 PM にリセット\n"
+            "1 週間の上限\n0% 使用済み\nDec 28 3:07 PM にリセット",
+            self.now,
+        )
+        for key, hours in [("notebookFiveHour", 5), ("notebookWeek", 168)]:
+            self.assertEqual(result[key], {
+                "time": self.now.isoformat(),
+                "reset": (self.now + dt.timedelta(hours=hours)).isoformat(),
+                "period": hours * 3600000,
+                "left": 100,
+            })
+
+    def test_24_hour_clock_and_year_rollover(self):
+        now = self.now.replace(day=31, hour=23)
+        result = notebook_meters(
+            "15.25% 使用中\n0:07 にリセット\n1週間の上限\n100% 使用済み\n1月6日 15:07 にリセット",
+            now,
+        )
+        self.assertEqual(result["notebookFiveHour"]["left"], 84.75)
+        self.assertEqual(result["notebookFiveHour"]["reset"], "2027-01-01T00:07:00+09:00")
+        self.assertEqual(result["notebookWeek"]["left"], 0)
+        self.assertEqual(result["notebookWeek"]["reset"], "2027-01-06T15:07:00+09:00")
+        english = notebook_meters(
+            "1% used\nResets 12:07 AM\nWeekly limit\n2% used\nResets Jan 6 12:07 PM", now
+        )
+        self.assertEqual(english["notebookFiveHour"]["reset"], "2027-01-01T00:07:00+09:00")
+        self.assertEqual(english["notebookWeek"]["reset"], "2027-01-06T12:07:00+09:00")
+
+    def test_missing_and_skewed_resets(self):
+        for hours, clock in [(5, "20:12"), (168, "Dec 28 3:12 PM")]:
+            self.assertIsNone(notebook_meter("0% used", self.now, hours)["reset"])
+            reset = notebook_meter(f"0% used\n{clock} にリセット", self.now, hours)["reset"]
+            self.assertEqual(dt.datetime.fromisoformat(reset), self.now + dt.timedelta(hours=hours, minutes=5))
+            with self.assertRaises(ValueError):
+                notebook_meter("0% used\n" + clock.replace(":12", ":13"), self.now, hours)
+
+    def test_invalid_readings(self):
+        for text, hours in [
+            ("", 5), ("-1% used", 5), ("101% 使用済み", 5), ("1% used 13:12 PM", 5),
+            ("0% used 15:00", 168), ("0% used Feb 30 3:00 PM", 168),
+        ]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                notebook_meter(text, self.now, hours)
+        with self.assertRaises(ValueError):
+            notebook_meters("0% 使用中", self.now)
+
+    @patch("meters.google_email", return_value="agent@example.com")
+    @patch("meters.read_meters", return_value=None)
+    def test_only_featured_notebook_even_on_failure(self, read, email):
+        with self.assertRaises(ValueError):
+            notebook()
+        read.assert_called_once()
+        url, script = read.call_args.args
+        self.assertEqual(url, "https://notebook.google.com/notebook/6a7bc7f9-1185-4372-9975-08091cc80cd2"
+                         "?authuser=agent%40example.com&hl=ja")
+        self.assertIn(email.return_value, script)
+
+
+class AiCreditsTests(unittest.TestCase):
+    now = dt.datetime.fromisoformat("2026-12-21T15:07:00+09:00")
+
+    def test_daily_bonus_preserved(self):
+        result = ai_credits_meter(
+            "movie_filter_auto\n25,050 Google Flow クレジット\n12月30日の0:24にリセットされます",
+            self.now,
+        )
+        self.assertEqual(result["googleAiCredits"], {
+            "time": self.now.isoformat(), "reset": "2026-12-30T00:24:00+09:00",
+            "period": 30 * 86400000, "remaining": 25050, "limit": 25000, "left": 100,
+        })
+
+    def test_partial_and_zero(self):
+        for text, left in [("12,500 Google Flow Credits", 50), ("0 クレジット", 0)]:
+            data = ai_credits_meter(text, self.now)["googleAiCredits"]
+            self.assertEqual(data["left"], left)
+            self.assertIsNone(data["reset"])
+            self.assertEqual(data["period"], 30 * 86400000)
+
+    def test_calendar_month(self):
+        for now, date, expected in [
+            (self.now, "1月10日", "2027-01-10"),
+            (self.now.replace(month=3), "3月31日", "2026-03-31"),
+            (self.now.replace(month=3), "3月22日", "2026-03-22"),
+        ]:
+            data = ai_credits_meter(f"10 credits\n{date}の0:24にリセット", now)["googleAiCredits"]
+            self.assertEqual(data["reset"], expected + "T00:24:00+09:00")
+            self.assertEqual(data["period"], collect.monthly_period(data["reset"]))
+
+    def test_invalid_readings(self):
+        for text in ["", "-5 credits", "3,50 credits", "1 credits\n2月1日の0:24にリセット",
+                     "1 credits\n12月20日の0:24にリセット", "1 credits\n12月32日の0:24にリセット"]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                ai_credits_meter(text, self.now)
+
+    @patch("meters.google_email", return_value="agent@example.com")
+    @patch("meters.cached_gemini_base_path", return_value="/u/1")
+    @patch("meters.save_gemini_base_path")
+    @patch("meters.read_meters")
+    def test_flow_retries_by_email_and_caches_verified_path(self, read, save, cache, email):
+        read.side_effect = [None, {"zone": "Asia/Tokyo", "basePath": "/u/2", "text": "20 credits"}]
+        self.assertEqual(ai_credits()["googleAiCredits"]["remaining"], 20)
+        self.assertEqual([call.args[0] for call in read.call_args_list], [
+            "https://flow.google.com/u/1/?hl=ja",
+            "https://flow.google.com/?authuser=agent%40example.com&hl=ja",
+        ])
+        cache.assert_called_once_with(email.return_value)
+        save.assert_called_once_with(email.return_value, "/u/2")
 
 
 class ApiTests(unittest.TestCase):

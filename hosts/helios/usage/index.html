@@ -495,11 +495,13 @@
       時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU・ElevenLabs・Fish Audio・Vercel・AWS は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分・Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
-      Muse は毎時、Colab・Exa などその他の枠は約15分ごとに更新されます。
+      Muse は毎時、Notebook・AI クレジット・Colab・Exa などその他の枠は約15分ごとに更新されます。
     </p>
     <p>GCP は約1時間ごとに直近7日間の利用額を集計します。クレジット適用後の実費があれば赤、なければ青で表示します。</p>
     <a href="https://console.cloud.google.com/billing/01C3E2-9B6FFC-D8750B/credits/all?authuser=1&amp;organizationId=415851115857" target="_blank" rel="noopener">GCP クレジット ↗</a>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
+    <a href="https://notebook.google.com/" target="_blank" rel="noopener">Gemini Notebook ↗</a>
+    <a href="https://one.google.com/ai/activity" target="_blank" rel="noopener">Google AI クレジット ↗</a>
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Claude・Duet ↗</a>
     <a href="https://inference.boundless.network/settings/usage" target="_blank" rel="noopener">Boundless ↗</a>
     <a href="https://nexus.fireworks.ai" target="_blank" rel="noopener">Fireworks Nexus ↗</a>
@@ -528,6 +530,9 @@
         rows: [
           ["geminiFiveHour", "Gemini アプリ", "5時間"],
           ["geminiWeek", "Gemini アプリ", "週間"],
+          ["notebookFiveHour", "Notebook", "5時間"],
+          ["notebookWeek", "Notebook", "週間"],
+          ["googleAiCredits", "AI クレジット", "月間"],
           ["antigravity", "Antigravity", "週間"],
           ["colab", "Colab", "CCU"],
           ["kaggleGpu", "Kaggle GPU", "週間"],
@@ -983,8 +988,8 @@
         next = `${full}満タン · 回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
-      if (key === "elevenLabs" || key === "fishAudio") {
-        const [remaining, limit] = key === "elevenLabs" ? [d.remaining, d.limit] : [d.balance, d.total];
+      if (key === "elevenLabs" || key === "fishAudio" || key === "googleAiCredits") {
+        const [remaining, limit] = key === "fishAudio" ? [d.balance, d.total] : [d.remaining, d.limit];
         extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} クレジット`);
       } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours))
@@ -1092,6 +1097,9 @@
       const dialog = el("detail");
       const about = {
         claude: "通常枠は Duet と共有",
+        notebookFiveHour: "Gemini Notebook（NotebookLM）の 5 時間枠（Gemini アプリとは別枠）",
+        notebookWeek: "Gemini Notebook（NotebookLM）の週間枠（Gemini アプリとは別枠）",
+        googleAiCredits: "Google AI Ultra 付帯の月間 AI クレジット（月 25,000 付与 + 毎日 50 Flow クレジット）。均等ペースを下回ると赤表示",
         antigravity: "Gemini モデル（Gemini アプリとは別枠）",
         boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の正味増減速度（常時回復 ${centsPerMin((m.d?.refill || 3) / 60, 0)} − 直近${m.d?.rateWindow || 15}分平均の消費速度）。破線は 0（収支均衡）`,
         boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}・常時 ${centsPerMin((m.d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
