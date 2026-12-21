@@ -5,15 +5,15 @@
   unzip,
 }:
 let
-  version = "1.6.9";
+  version = "1.8.2";
   sources = {
     x86_64-linux = {
       url = "https://github.com/k1LoW/mo/releases/download/v${version}/mo_v${version}_linux_amd64.tar.gz";
-      hash = "sha256-1pp5Y8x76U3u2rszWuWleAydwDjn9la0Cs5peHbKCWE=";
+      hash = "sha256-O4o1uJxB3wWldps7f7E+P/7zWMXpkOiVIEhyGKJo/PE=";
     };
     aarch64-darwin = {
       url = "https://github.com/k1LoW/mo/releases/download/v${version}/mo_v${version}_darwin_arm64.zip";
-      hash = "sha256-lNqJG0WjiJvxu7kI5OEsyv0fFit2DOfrnEceG0U1RbU=";
+      hash = "sha256-TCloqasC82h+qBlhCFwQbyMqLGO6UIjsgZs5VaFCTF4=";
     };
   };
 in

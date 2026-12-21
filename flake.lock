@@ -201,16 +201,16 @@
     "agmsg": {
       "flake": false,
       "locked": {
-        "lastModified": 1783125234,
-        "narHash": "sha256-9QvK/GS4w8OWifb0fwr9n8dTLV3HPFkrl9v4zisrzNo=",
+        "lastModified": 1796168747,
+        "narHash": "sha256-Wmy+Rw0laAYXV4uA5LbIPewYBaKaqeCRiDomk5hYFwk=",
         "owner": "fujibee",
         "repo": "agmsg",
-        "rev": "56fe4b260b350eb6b18b329332206e38b3eca139",
+        "rev": "87ca1631d504899c5da07167338955586644af15",
         "type": "github"
       },
       "original": {
         "owner": "fujibee",
-        "ref": "v1.1.5",
+        "ref": "v1.9.5",
         "repo": "agmsg",
         "type": "github"
       }
@@ -599,16 +599,16 @@
     "cosense-cli": {
       "flake": false,
       "locked": {
-        "lastModified": 1783032541,
-        "narHash": "sha256-1lZnO4C2w74EAHFqXe6JtskxwfD1O+yyEkBgBuLfJ+I=",
+        "lastModified": 1797144863,
+        "narHash": "sha256-s4jmq/JvemsLAfu04FobYGcm/Ffqd/X5SqyMvR4Cr3M=",
         "owner": "helpfeel",
         "repo": "cosense-cli",
-        "rev": "036b1ea439e001d49cebd743a0a9b0200ec2005e",
+        "rev": "5ec30d35118b2f5a031b41bd1a4b730aa9241a25",
         "type": "github"
       },
       "original": {
         "owner": "helpfeel",
-        "ref": "v1.6.0",
+        "ref": "v1.23.1",
         "repo": "cosense-cli",
         "type": "github"
       }
