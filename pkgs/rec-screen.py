@@ -24,7 +24,7 @@ GEMINI_VIDEO_LIMIT_BYTES = 20 * 1024 * 1024
 T3_FILE_LIMIT_BYTES = 50 * 1024 * 1024
 
 SUBCOMMANDS = frozenset({"start", "stop", "toggle", "copy-latest", "latest", "list"})
-GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)\+(\d+)\+(\d+)$")
+GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
 XRANDR_CURRENT_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)")
 
 
@@ -42,14 +42,33 @@ def state_file_path() -> pathlib.Path:
     return pathlib.Path(f"/tmp/rec-screen-{os.getuid()}.json")
 
 
-def parse_geometry(spec: str) -> tuple[int, int, int, int]:
+def parse_geometry(spec: str, *, allow_negative: bool = False) -> tuple[int, int, int, int]:
     match = GEOMETRY_RE.match(spec.strip())
     if not match:
         raise ValueError(f"invalid geometry {spec!r}: expected WxH+X+Y")
     width, height, x, y = (int(group) for group in match.groups())
     if width <= 0 or height <= 0:
         raise ValueError(f"invalid geometry {spec!r}: width and height must be positive")
+    if not allow_negative and (x < 0 or y < 0):
+        raise ValueError(f"invalid geometry {spec!r}: x and y must be non-negative")
     return width, height, x, y
+
+
+def clamp_geometry(
+    geometry: tuple[int, int, int, int],
+    screen: tuple[int, int, int, int],
+) -> tuple[int, int, int, int]:
+    width, height, x, y = geometry
+    screen_w, screen_h, _, _ = screen
+    x0 = max(0, x)
+    y0 = max(0, y)
+    x1 = min(screen_w, x + width)
+    y1 = min(screen_h, y + height)
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError(
+            f"selected geometry {width}x{height}+{x}+{y} lies outside screen {screen_w}x{screen_h}"
+        )
+    return x1 - x0, y1 - y0, x0, y0
 
 
 def parse_xrandr_dimensions(output: str) -> tuple[int, int, int, int]:
@@ -267,9 +286,17 @@ def write_state(state_path: pathlib.Path, *, pid: int, ffmpeg_pid: int, output: 
     tmp_path.replace(state_path)
 
 
-def select_region_slop(display: str) -> tuple[int, int, int, int] | None:
+def select_region_slop(
+    display: str,
+    *,
+    window_only: bool = False,
+) -> tuple[int, int, int, int] | None:
+    cmd = ["slop", "-q", "-f", "%wx%h+%x+%y"]
+    if window_only:
+        # High tolerance turns every click into a window-bounds selection without drag.
+        cmd.extend(["-t", "999999"])
     res = subprocess.run(
-        ["slop", "-f", "%wx%h+%x+%y"],
+        cmd,
         capture_output=True,
         text=True,
         env=x11_env(display),
@@ -277,7 +304,8 @@ def select_region_slop(display: str) -> tuple[int, int, int, int] | None:
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None
-    return parse_geometry(res.stdout.strip())
+    selected = parse_geometry(res.stdout.strip(), allow_negative=True)
+    return clamp_geometry(selected, detect_full_screen(display))
 
 
 def detect_full_screen(display: str) -> tuple[int, int, int, int]:
@@ -327,6 +355,12 @@ def run_start(args: argparse.Namespace, *, state_path: pathlib.Path | None = Non
         geometry = parse_geometry(args.geometry)
     elif args.full:
         geometry = detect_full_screen(display)
+    elif args.window:
+        selected = select_region_slop(display, window_only=True)
+        if selected is None:
+            print("rec-screen: selection cancelled", file=sys.stderr)
+            return 1
+        geometry = selected
     else:
         selected = select_region_slop(display)
         if selected is None:
@@ -461,12 +495,19 @@ def add_record_options(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_CRF,
         help=f"x264 CRF quality (default: {DEFAULT_CRF})",
     )
-    parser.add_argument(
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument(
         "--full",
         action="store_true",
         help="capture full X11 screen instead of selecting a region with slop",
     )
-    parser.add_argument(
+    target_group.add_argument(
+        "-w",
+        "--window",
+        action="store_true",
+        help="click a window to automatically capture its rectangle (slop window mode)",
+    )
+    target_group.add_argument(
         "-g",
         "--geometry",
         help="capture explicit geometry WxH+X+Y (skips slop)",
