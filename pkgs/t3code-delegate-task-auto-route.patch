@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
-index 927c98f..b7671ee 100644
+index 927c98fe53..39557b21b1 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
 @@ -140,6 +140,11 @@ import {
@@ -14,12 +14,18 @@ index 927c98f..b7671ee 100644
  import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
  import * as SecretRequests from "../secrets/SecretRequests.ts";
  import * as PeerForwarding from "../peer/PeerForwarding.ts";
-@@ -2861,10 +2866,14 @@ const make = Effect.gen(function* () {
+@@ -2861,10 +2866,20 @@ const make = Effect.gen(function* () {
        if (input.target !== undefined && environmentId !== undefined) {
          yield* requireCapability(callerScope);
          const scope = yield* requireThreadScope(callerScope, "delegate_task");
++        const routeContext = {
++          source: "t3code",
++          parentThreadId: scope.thread.threadId,
++          title: input.title,
++          role: input.role,
++        };
 +        const [routed] = shouldAutoRouteTarget(input.target)
-+          ? yield* routeDelegateTaskTarget(taskPrompt(input))
++          ? yield* routeDelegateTaskTarget(taskPrompt(input), routeContext)
 +          : [];
 +        const target = routed ? mergeAutoRoutedTarget(input.target, routed) : input.target;
          // The task's child runs as an ordinary thread there; this thread keeps the task.
@@ -30,7 +36,7 @@ index 927c98f..b7671ee 100644
          });
          return yield* input.mode === "wait"
            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-@@ -2901,12 +2910,36 @@ const make = Effect.gen(function* () {
+@@ -2901,12 +2916,42 @@ const make = Effect.gen(function* () {
          operation: "delegate-task",
        });
        const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
@@ -41,9 +47,15 @@ index 927c98f..b7671ee 100644
 -        cwd: yield* parentWorkspaceCwd(parent),
 -        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
 +      const cwd = yield* parentWorkspaceCwd(parent);
++      const routeContext = {
++        source: "t3code",
++        parentThreadId: scope.thread.threadId,
++        title: input.title,
++        role: input.role,
++      };
 +      const target = yield* Effect.gen(function* () {
 +        if (!isRetryOfAcceptedDelegation && shouldAutoRouteTarget(input.target)) {
-+          const candidates = yield* routeDelegateTaskTarget(taskPrompt(input));
++          const candidates = yield* routeDelegateTaskTarget(taskPrompt(input), routeContext);
 +          for (const candidate of candidates) {
 +            const resolved = yield* resolveTargetRechecking({
 +              parent,
@@ -75,10 +87,10 @@ index 927c98f..b7671ee 100644
          parent.thread.runtimeMode,
 diff --git a/apps/server/src/mcp/delegateTaskAutoRoute.test.ts b/apps/server/src/mcp/delegateTaskAutoRoute.test.ts
 new file mode 100644
-index 0000000..482ebcc
+index 0000000000..f5386a0487
 --- /dev/null
 +++ b/apps/server/src/mcp/delegateTaskAutoRoute.test.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,135 @@
 +// @effect-diagnostics nodeBuiltinImport:off - the fixture is an executable on the host filesystem.
 +import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
@@ -92,6 +104,7 @@ index 0000000..482ebcc
 +} from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import {
++  type DelegateRouteContext,
 +  mergeAutoRoutedTarget,
 +  routeDelegateTaskTarget,
 +  shouldAutoRouteTarget,
@@ -127,13 +140,13 @@ index 0000000..482ebcc
 +});
 +
 +const task = "Review this change\n日本語";
-+async function runScript(source: string) {
++async function runScript(source: string, context?: DelegateRouteContext) {
 +  const dir = mkdtempSync(join(tmpdir(), "delegate-route-"));
 +  try {
 +    const path = join(dir, "route");
 +    writeFileSync(path, `#!/usr/bin/env node\n${source}`, { mode: 0o700 });
 +    vi.stubEnv("T3_DELEGATE_ROUTE_COMMAND", path);
-+    return await Effect.runPromise(routeDelegateTaskTarget(task));
++    return await Effect.runPromise(routeDelegateTaskTarget(task, context));
 +  } finally {
 +    rmSync(dir, { recursive: true, force: true });
 +  }
@@ -142,7 +155,7 @@ index 0000000..482ebcc
 +it("sends the complete prompt on stdin and decodes ordered targets and options", async () => {
 +  const targets = await runScript(`
 +    const input = require("node:fs").readFileSync(0, "utf8");
-+    if (process.argv[2] !== "-" || input !== ${JSON.stringify(task)}) process.exit(1);
++    if (JSON.stringify(process.argv.slice(2)) !== '["-"]' || input !== ${JSON.stringify(task)}) process.exit(1);
 +    console.log(JSON.stringify({
 +      target: { providerInstanceId: "primary", model: "model-a", options: { effort: "medium", ignored: 2 } },
 +      fallbacks: [{ route: "second", target: { providerInstanceId: "secondary", model: "model-b", options: { fast: false } } }],
@@ -156,6 +169,47 @@ index 0000000..482ebcc
 +      options: [{ id: "fast", value: false }],
 +    },
 +  ]);
++});
++
++it("passes caller context as argv flags before the stdin argument", async () => {
++  const context: DelegateRouteContext = {
++    source: "t3code",
++    parentThreadId: "thread-1",
++    title: "Review change",
++    role: "review",
++  };
++  const expectedArgs = [
++    "--source",
++    "t3code",
++    "--parent-thread-id",
++    "thread-1",
++    "--title",
++    "Review change",
++    "--role",
++    "review",
++    "-",
++  ];
++  const targets = await runScript(
++    `
++    const input = require("node:fs").readFileSync(0, "utf8");
++    if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(expectedArgs))} || input !== ${JSON.stringify(task)}) process.exit(1);
++    console.log(JSON.stringify({ target: { providerInstanceId: "primary", model: "model-a" }, fallbacks: [] }));
++  `,
++    context,
++  );
++  expect(targets).toEqual([{ providerInstanceId, model: "model-a" }]);
++});
++
++it("omits absent caller context flags", async () => {
++  const targets = await runScript(
++    `
++    const input = require("node:fs").readFileSync(0, "utf8");
++    if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(["--source", "t3code", "--title", "Review change", "-"]))} || input !== ${JSON.stringify(task)}) process.exit(1);
++    console.log(JSON.stringify({ target: { providerInstanceId: "primary", model: "model-a" }, fallbacks: [] }));
++  `,
++    { source: "t3code", title: "Review change" },
++  );
++  expect(targets).toEqual([{ providerInstanceId, model: "model-a" }]);
 +});
 +
 +it("disables routing with an empty command", async () => {
@@ -174,10 +228,10 @@ index 0000000..482ebcc
 +});
 diff --git a/apps/server/src/mcp/delegateTaskAutoRoute.ts b/apps/server/src/mcp/delegateTaskAutoRoute.ts
 new file mode 100644
-index 0000000..7a5e159
+index 0000000000..118400a747
 --- /dev/null
 +++ b/apps/server/src/mcp/delegateTaskAutoRoute.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,116 @@
 +// @effect-diagnostics nodeBuiltinImport:off - the router needs direct control of the child and its stdio.
 +import { spawn } from "node:child_process";
 +import { OrchestratorMcpTarget } from "@t3tools/contracts";
@@ -190,6 +244,13 @@ index 0000000..7a5e159
 +  process.env.T3_DELEGATE_ROUTE_COMMAND !== undefined
 +    ? process.env.T3_DELEGATE_ROUTE_COMMAND.trim()
 +    : DEFAULT_DELEGATE_ROUTE_COMMAND.trim();
++
++export interface DelegateRouteContext {
++  readonly source?: string | undefined;
++  readonly parentThreadId?: string | undefined;
++  readonly title?: string | undefined;
++  readonly role?: string | undefined;
++}
 +
 +export function shouldAutoRouteTarget(target: OrchestratorMcpTarget | undefined): boolean {
 +  return (
@@ -241,14 +302,21 @@ index 0000000..7a5e159
 +}
 +
 +export const routeDelegateTaskTarget = Effect.fn("OrchestratorMcpService.routeDelegateTaskTarget")(
-+  function* (task: string) {
++  function* (task: string, context?: DelegateRouteContext) {
 +    const command = routeCommand();
 +    if (!command) return [];
++
++    const args: string[] = [];
++    if (context?.source) args.push("--source", context.source);
++    if (context?.parentThreadId) args.push("--parent-thread-id", context.parentThreadId);
++    if (context?.title) args.push("--title", context.title);
++    if (context?.role) args.push("--role", context.role);
++    args.push("-");
 +
 +    return yield* Effect.tryPromise({
 +      try: (signal) =>
 +        new Promise<string>((resolve, reject) => {
-+          const child = spawn(command, ["-"], { stdio: ["pipe", "pipe", "pipe"] });
++          const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
 +          const kill = () => child.kill("SIGKILL");
 +          signal.addEventListener("abort", kill, { once: true });
 +          let stdout = "";
@@ -280,3 +348,18 @@ index 0000000..7a5e159
 +    );
 +  },
 +);
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index 90c38279b9..cffdcb206d 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -26,8 +26,8 @@ const secretAndScheduleGuidance = [
+ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+   `## T3 Code orchestration
+ 
+-- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model, user-asked settings, a separate checkout (\`isolation:"worktree"\`), or \`delegate_task\` by name. A native type on another provider's model counts too.
+-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs. Never make a child's checkout in the shell or in \`task\`.
++- Subagents: Use \`delegate_task\` without \`target\` so T3 Code routes the task automatically via the decision model. Use a native subagent tool only when explicitly requested or when T3 tools are unavailable.
++- Skip \`orchestrator_capabilities\` and omit \`target\` on \`delegate_task\` unless the user explicitly names a model, provider, or setting. When explicit settings are needed, check \`orchestrator_capabilities\` once and put them in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs. Never make a child's checkout in the shell or in \`task\`.
+ - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
+ - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
+ - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
