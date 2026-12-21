@@ -10,7 +10,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from unittest import mock
 
@@ -38,6 +38,37 @@ class GeometryAndParsingTests(unittest.TestCase):
             "eDP-1 connected primary 3840x2160+0+0\n"
         )
         self.assertEqual(rs.parse_xrandr_dimensions(sample), (3840, 2160, 0, 0))
+
+    def test_parse_geometry_negative_when_allowed(self) -> None:
+        self.assertEqual(
+            rs.parse_geometry("1928x1088+-4+-4", allow_negative=True),
+            (1928, 1088, -4, -4),
+        )
+
+    def test_clamp_geometry(self) -> None:
+        screen = (1920, 1080, 0, 0)
+        self.assertEqual(rs.clamp_geometry((800, 600, 100, 50), screen), (800, 600, 100, 50))
+        self.assertEqual(rs.clamp_geometry((1928, 1088, -4, -4), screen), (1920, 1080, 0, 0))
+        self.assertEqual(rs.clamp_geometry((1000, 800, 1200, 500), screen), (720, 580, 1200, 500))
+        with self.assertRaises(ValueError):
+            rs.clamp_geometry((100, 100, 2000, 2000), screen)
+
+    def test_select_window_slop_uses_window_mode_and_clamps(self) -> None:
+        fake_res = mock.Mock(returncode=0, stdout="1928x1088+-4+-4\n")
+        with (
+            mock.patch("subprocess.run", return_value=fake_res) as run_mock,
+            mock.patch.object(rs, "detect_full_screen", return_value=(1920, 1080, 0, 0)),
+        ):
+            geom = rs.select_region_slop(":0", window_only=True)
+        self.assertEqual(geom, (1920, 1080, 0, 0))
+        cmd = run_mock.call_args.args[0]
+        self.assertIn("-t", cmd)
+        self.assertIn("999999", cmd)
+
+    def test_window_and_full_are_mutually_exclusive(self) -> None:
+        parser = rs.build_parser()
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["start", "--window", "--full"])
 
     def test_normalize_argv(self) -> None:
         self.assertEqual(rs.normalize_argv([]), ["start"])
