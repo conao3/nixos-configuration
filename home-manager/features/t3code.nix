@@ -364,6 +364,7 @@ in
       "nexus-agent001-api-key" = { };
       "boundless-agent001-api-key" = { };
       "gcp-pick-model-decision-sa" = { };
+      "kaggle-api-token" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b" = { };
       "cgpu-modal-endpoint-qwen3-8-27b" = { };
       "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" = { };
@@ -396,8 +397,8 @@ in
     # home.file sources. Link them into place after activation instead.
     linkAgentSecrets = lib.mkIf isNixos (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp
-        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp
+        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.kaggle
+        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.kaggle
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."cgpu-modal-api-key".path
         } /home/conao/.config/cgpu/modal/api-key
@@ -411,6 +412,7 @@ in
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."gcp-pick-model-decision-sa".path
         } /home/conao/.config/gcp/pick-model-decision-sa.json
+        $DRY_RUN_CMD ln -sf ${config.sops.secrets."kaggle-api-token".path} /home/conao/.kaggle/access_token
       ''
     );
 

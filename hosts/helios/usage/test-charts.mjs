@@ -150,12 +150,13 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(groups, {
     Anthropic: ["duetDay", "duetWeek", "claude"],
-    Google: ["geminiFiveHour", "geminiWeek", "antigravity"],
+    Google: ["geminiFiveHour", "geminiWeek", "antigravity", "colab", "kaggleGpu"],
     OpenAI: ["codex", "dots"],
     Cognition: ["devin"],
     Meta: ["muse"],
     Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexus"],
+    Modal: ["modal"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
@@ -496,4 +497,41 @@ test("Nexus shows monthly balance and only paces a short window with a reset", (
   const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
   assert.match(m.extra, /var\(--red\)/);
   assert.ok(m.extra.endsWith(page.fmt(shortReset) + " リセット"));
+});
+
+test("Colab shows carried units, current assignments and the low balance threshold", () => {
+  const meter = (balance, props = {}) =>
+    page.buildMeters({ colab: { time: iso(end), balance, ...props } }).colab;
+  const idle = meter(2502.65);
+  assert.equal(idle.value, "2,503 CU");
+  assert.equal(idle.next, "月 2,000 CU 付与 · 稼働 0 件");
+  assert.equal(idle.extra, "残高 2502.65 CU");
+  assert.equal(meter(200, { assignments: 2, rate: 3.5 }).next, "稼働 2 件 · 3.50 CU/時");
+  assert.equal(meter(200).tone, "var(--blue)");
+  assert.equal(meter(199.99).tone, "var(--red)");
+  assert(meter(-1).missing);
+  const balanceHistory = [[end - 30 * 24 * hour, 300, null]];
+  const plot = page.plot(meter(100, { balanceHistory }), true);
+  assert.equal(guide(plot), "");
+  assert(plot.includes(crossing));
+  assert(plot.includes("の残高推移"));
+  assert(page.plot(idle).includes('317.00 9.09"'));
+  assert.equal(balanceHistory.length, 1);
+});
+
+test("Kaggle and Modal use their weekly and calendar month reset for pace", () => {
+  for (const [key, days, fields, extra] of [
+    ["kaggleGpu", 7, { left: 75, limitHours: 60, usedHours: 15 }, "残り 45.0h / 60h"],
+    ["modal", 31, { used: 7.5, limit: 30 }, "残り $22.50 / $30"],
+  ]) {
+    const period = days * 24 * hour;
+    const meter = (fraction) => page.buildMeters({
+      [key]: { time: iso(end), period, reset: iso(end + period * fraction), ...fields },
+    })[key];
+    assert.equal(meter(0.75).extra, extra);
+    assert.equal(meter(0.75).value, "75%");
+    assert.equal(meter(0.75).tone, "var(--blue)");
+    assert.equal(meter(0.76).tone, "var(--red)");
+    assert(guide(page.plot(meter(0.75))));
+  }
 });

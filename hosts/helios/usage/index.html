@@ -23,7 +23,7 @@
       --red: #ff7979;
     }
     body {
-      max-width: 1400px;
+      max-width: 1440px;
       margin: auto;
       padding: env(safe-area-inset-top) 14px calc(16px + env(safe-area-inset-bottom));
     }
@@ -341,6 +341,9 @@
       }
     }
     @media (min-width: 1024px) {
+      body {
+        padding-inline: 18px;
+      }
       header {
         padding: 20px 0;
       }
@@ -348,14 +351,15 @@
         font-size: 28px;
       }
       #columns {
-        grid-auto-columns: minmax(162px, 1fr);
+        grid-auto-columns: minmax(146px, 1fr);
+        gap: 8px;
       }
       .cell {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: 5px;
-        padding: 10px;
+        padding: 9px 10px;
       }
       .cell .label {
         display: flex;
@@ -374,7 +378,7 @@
       .cell strong {
         grid-area: 2/2;
         text-align: right;
-        font-size: 24px;
+        font-size: 21px;
       }
       .cell svg {
         height: 30px;
@@ -384,6 +388,11 @@
       }
       #focus svg {
         height: 260px;
+      }
+    }
+    @media (min-width: 1360px) {
+      .cell strong {
+        font-size: 24px;
       }
     }
   </style>
@@ -428,15 +437,18 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless と Fireworks Nexus は約3分ごとに API から取得します。
+      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless・Fireworks Nexus・Modal・Kaggle GPU は約3分ごとに取得します。
       Boundless Unlimited はリクエスト履歴と公開料金表から消費速度とバケツ残量を算出し、直近5時間の推移を表示します。
       消費速度（直近15分平均）は破線の回復速度を超えると赤、バケツ残量は20%未満で赤になります。
-      Muse は毎時、その他の枠は約15分ごとに更新されます。
+      Muse は毎時、Colab などその他の枠は約15分ごとに更新されます。
     </p>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Claude・Duet ↗</a>
     <a href="https://inference.boundless.network/settings/usage" target="_blank" rel="noopener">Boundless ↗</a>
     <a href="https://nexus.fireworks.ai" target="_blank" rel="noopener">Fireworks Nexus ↗</a>
+    <a href="https://colab.research.google.com/" target="_blank" rel="noopener">Colab ↗</a>
+    <a href="https://www.kaggle.com/settings" target="_blank" rel="noopener">Kaggle ↗</a>
+    <a href="https://modal.com/settings/conao3/usage" target="_blank" rel="noopener">Modal ↗</a>
   </details>
   <script>
     const el = (id) => document.getElementById(id);
@@ -455,6 +467,8 @@
           ["geminiFiveHour", "Gemini アプリ", "5時間"],
           ["geminiWeek", "Gemini アプリ", "週間"],
           ["antigravity", "Antigravity", "週間"],
+          ["colab", "Colab", "CCU"],
+          ["kaggleGpu", "Kaggle GPU", "週間"],
         ],
       },
       {
@@ -474,6 +488,7 @@
         ],
       },
       { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
+      { name: "Modal", rows: [["modal", "Modal", "月間"]] },
     ];
     let selected = "claude";
     let meters = {};
@@ -524,10 +539,15 @@
       return rows;
     }
     function rateReadings(d) {
-      const rows = d.rateHistory || [];
-      const at = Date.parse(d.time);
-      if (Number.isFinite(at) && Number.isFinite(d.rate) && (!rows.length || rows.at(-1)[0] < at))
-        return [...rows, [at, d.rate, null]];
+      return latestReadings(d.rateHistory || [], d.time, d.rate);
+    }
+    function balanceReadings(d) {
+      return latestReadings(d.balanceHistory || [], d.time, d.balance);
+    }
+    function latestReadings(rows, time, value) {
+      const at = Date.parse(time);
+      if (Number.isFinite(at) && Number.isFinite(value) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, value, null]];
       return rows;
     }
     function evenPace(remaining, period) {
@@ -615,6 +635,23 @@
         color: tone(d.refill, samples[0][1]),
       });
     }
+    function colabGrant(d) {
+      return Number.isFinite(d.grant) && d.grant > 0 ? d.grant : 2000;
+    }
+    function balanceChart(name, d, expanded = false, key = "balance") {
+      const rows = balanceReadings(d);
+      if (!rows.length) return "<p>期間内の記録なし</p>";
+      const range = chartWindow(rows, d.period || 30 * 86400000);
+      const { samples } = range;
+      const grant = colabGrant(d);
+      const ceil = Math.max(grant, ...samples.map(([, v]) => v * 1.1));
+      return historyPlot(name + "の残高推移", key, expanded, range, {
+        y: (v) => (60 - (56 * v) / ceil).toFixed(2),
+        guide: "",
+        changes: fixedColors(samples, (v) => v - grant * 0.1),
+        color: tone(samples[0][1], grant * 0.1),
+      });
+    }
     function chartWindow(rows, period) {
       const end = rows.at(-1)[0];
       const start = end - period;
@@ -678,10 +715,25 @@
           ? !Number.isFinite(d.jobs)
           : key === "boundlessRate"
             ? !Number.isFinite(d.rate) || !Number.isFinite(d.refill) || d.refill <= 0
-            : !Number.isFinite(d.left))
+            : key === "colab"
+              ? !Number.isFinite(d.balance) || d.balance < 0
+              : !Number.isFinite(d.left))
       )
         return { ...base, missing: true, value: "—", next: "取得できません", tone: "#a8b5bb" };
       const old = d.error;
+      if (key === "colab") {
+        const grant = colabGrant(d);
+        return {
+          ...base,
+          old,
+          value: `${Math.round(d.balance).toLocaleString("en-US")} CU`,
+          tone: tone(d.balance, grant * 0.1),
+          next: Number.isFinite(d.assignments) && d.assignments > 0
+            ? `稼働 ${d.assignments} 件 · ${Number(d.rate || 0).toFixed(2)} CU/時`
+            : `月 ${grant.toLocaleString("en-US")} CU 付与 · 稼働 0 件`,
+          extra: `残高 ${d.balance.toFixed(2)} CU`,
+        };
+      }
       if (key === "dots")
         return {
           ...base,
@@ -715,6 +767,8 @@
       }
       const extra = [];
       if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
+      if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours))
+        extra.push(`残り ${Math.max(0, d.limitHours - d.usedHours).toFixed(1)}h / ${d.limitHours}h`);
       if (note) extra.push(note);
       if (d.tokens != null)
         extra.push("追加トークン 残り " + Number((d.tokens / 1e8).toFixed(2)) + " 億");
@@ -741,6 +795,7 @@
     function buildMeters(items) {
       const data = {
         ...items,
+        modal: promo(items.modal),
         duetDay: promo(items.duetDay),
         duetWeek: promo(items.duetWeek),
         boundlessBucket: promo(items.boundlessBucket),
@@ -766,6 +821,8 @@
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
+      if (m.key === "colab" && Number.isFinite(m.d?.balance))
+        return balanceChart(m.title, m.d, expanded, m.key);
       if (m.key === "boundlessRate" && Number.isFinite(m.d?.rate))
         return rateChart(m.title, m.d, expanded, m.key);
       if (m.key !== "dots") return chart(m.title, m.d, expanded, m.key);
@@ -805,6 +862,9 @@
         antigravity: "Gemini モデル（Gemini アプリとは別枠）",
         boundlessRate: `${m.d?.refill === 9 ? "Mega" : "Max"} Unlimited の消費速度（直近${m.d?.rateWindow || 15}分平均）。破線は回復速度（$${m.d?.refill || 3}/時）`,
         boundlessBucket: `${m.d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${m.d?.limit || 3}）。20% 未満で赤表示`,
+        colab: "Google AI Ultra 付帯の Colab コンピュートユニット残高（毎月 2,000 CU 付与・繰越あり・200 CU 未満で赤表示）",
+        kaggleGpu: "Kaggle 週間 GPU クォータ（Colab Pro+ 連携特典込み 60 時間/週）",
+        modal: "Modal Starter 月間無料クレジット（$30/月・支払上限 $0・毎月 UTC 1 日リセット）",
         nexus: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
       }[m.key] || "";
       dialog.innerHTML = `<div class="row"><span class="company">${m.company.name}</span><button aria-label="閉じる">×</button></div>

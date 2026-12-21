@@ -68,7 +68,9 @@ def record(items, key, sample):
     cutoff = at - 2 * sample["period"]
     # Keep the measured plan percentage or USD amount, including cents.
     # A rounded percentage of credit left cannot recover the original charge.
-    if "rate" in sample:
+    if "balance" in sample:
+        field, value = "balanceHistory", "balance"
+    elif "rate" in sample:
         field, value = "rateHistory", "rate"
     elif "used" in sample:
         field, value = "usageHistory", "used"
@@ -203,6 +205,52 @@ def fetch_boundless(output):
     }
 
 
+def fetch_modal():
+    data = get("modal", "billing", "summary", "--json")
+    adjustments = data["adjustments"]
+    credits_used = abs(float(adjustments.get("credits") or 0))
+    billed = float(data.get("billed_cost") or 0)
+    used = credits_used + max(0.0, billed)
+    if not math.isfinite(billed) or not math.isfinite(used):
+        raise ValueError("Invalid Modal billing summary")
+    stamp = now()
+    current = datetime.datetime.fromisoformat(stamp)
+    month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_month = (month_start + datetime.timedelta(days=32)).replace(day=1)
+    period = int((next_month - month_start).total_seconds() * 1000)
+    reset = next_month.isoformat(timespec="seconds")
+    return {"modal": dict(time=stamp, reset=reset, period=period, used=round(used, 4), limit=30)}
+
+
+def duration_seconds(obj):
+    if not obj:
+        return 0.0
+    return float(obj.get("seconds") or 0) + float(obj.get("nanos") or 0) / 1e9
+
+
+def fetch_kaggle():
+    token = (Path.home() / ".kaggle/access_token").read_text().strip()
+    if not token:
+        raise ValueError("Missing Kaggle token")
+    data = api_json("https://www.kaggle.com/api/v1/kernels/quota", token)
+    gpu = data["gpuQuota"]
+    total = duration_seconds(gpu.get("totalTimeAllowed"))
+    used = duration_seconds(gpu.get("timeUsed")) + duration_seconds(gpu.get("timeReserved"))
+    if not math.isfinite(total) or total <= 0 or not math.isfinite(used) or used < 0:
+        raise ValueError("Invalid Kaggle GPU quota")
+    left = round(max(0.0, min(100.0, 100.0 * (total - used) / total)), 2)
+    return {
+        "kaggleGpu": dict(
+            time=now(),
+            left=left,
+            reset=data.get("quotaRefreshTime"),
+            period=7 * 86400000,
+            usedHours=round(used / 3600, 2),
+            limitHours=round(total / 3600, 2),
+        )
+    }
+
+
 def fetch_nexus():
     key = api_key("nexus")
 
@@ -299,13 +347,15 @@ def update(widget, output, script):
     def fetch_source(name, gist):
         return {name: read(name, gist)}
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         futures = {
             (name,): pool.submit(fetch_source, name, gist)
             for name, gist in sources.items()
         }
         futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
         futures[("nexus",)] = pool.submit(fetch_nexus)
+        futures[("modal",)] = pool.submit(fetch_modal)
+        futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
         for keys, future in futures.items():
             try:
                 result = future.result()
@@ -336,6 +386,12 @@ def update(widget, output, script):
         "geminiAttempt",
         ("geminiFiveHour", "geminiWeek"),
         lambda: get(sys.executable, script, "gemini"),
+    )
+    update_browser(
+        state,
+        "colabAttempt",
+        ("colab",),
+        lambda: get(sys.executable, script, "colab"),
     )
     update_browser(
         state,
