@@ -14,6 +14,7 @@ let
     ];
   };
   dashboard = "%h/.local/share/llm-usage";
+  collect = "${pkgs.python3}/bin/python3 ${usage}/collect.py";
 in
 {
   systemd.user.services.llm-usage-serve = {
@@ -29,19 +30,29 @@ in
     };
   };
 
+  systemd.user.services.llm-usage-local = {
+    description = "Collect Board tasks (10s) and Dots queue status (60s)";
+    wantedBy = [ "default.target" ];
+    unitConfig.ConditionUser = "conao";
+    path = [ cwire ];
+    serviceConfig = {
+      Type = "simple";
+      Restart = "always";
+      RestartSec = "5s";
+      ExecStart = "${collect} local-loop ${dashboard} --interval 10 --dots-interval 60";
+    };
+  };
+
   systemd.user.services.llm-usage-refresh = {
-    description = "Collect AI quotas and Dots queue status";
+    description = "Collect AI quotas from Gists and provider APIs";
     unitConfig.ConditionUser = "conao";
     path = [
       pkgs.gh
       pkgs.modal
-      inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default
-      cwire
     ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${dashboard}";
-      ExecStart = "${pkgs.python3}/bin/python3 ${usage}/collect.py ${widget} ${dashboard}/data.json ${usage}/meters.py";
+      ExecStart = "${collect} api ${widget} ${dashboard}";
     };
   };
 
@@ -50,6 +61,43 @@ in
     timerConfig = {
       OnStartupSec = "10s";
       OnUnitActiveSec = "3min";
+      AccuracySec = "5s";
+    };
+  };
+
+  systemd.user.services.llm-usage-browser = {
+    description = "Collect AI quotas from signed-in browser pages";
+    unitConfig.ConditionUser = "conao";
+    path = [ inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${collect} browser ${dashboard} ${usage}/meters.py";
+    };
+  };
+
+  systemd.user.timers.llm-usage-browser = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnStartupSec = "20s";
+      OnUnitActiveSec = "15min";
+      AccuracySec = "5s";
+    };
+  };
+
+  systemd.user.services.llm-usage-gcp = {
+    description = "Collect GCP billing";
+    unitConfig.ConditionUser = "conao";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${collect} gcp ${dashboard}";
+    };
+  };
+
+  systemd.user.timers.llm-usage-gcp = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnStartupSec = "30s";
+      OnUnitActiveSec = "1h";
       AccuracySec = "5s";
     };
   };

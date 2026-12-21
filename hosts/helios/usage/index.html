@@ -493,15 +493,19 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP は約1時間ごとにクレジット適用前の課金額を集計します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用前の課金額です。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
-      Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、1 分間隔で表示します。使用率 80% 超で赤くなります。
+      Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
       Board は直近 24 時間のタスク数を、Running は緑、Open は青の 2 本の折れ線で表示します。
-      時刻は端末の現地時間です。helios は約3分ごとに集計します。Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud は約3分ごとに取得します。
+      時刻は端末の現地時間です。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
-      Muse は毎時、Notebook、AI クレジット、Colab、Exa などその他の枠は約15分ごとに更新されます。
+    </p>
+    <p>
+      更新間隔は取得元ごとに独立しています。Host と Board は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
+      Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
+      画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
     <a href="https://console.cloud.google.com/billing/01C3E2-9B6FFC-D8750B/credits/all?authuser=1&amp;organizationId=415851115857" target="_blank" rel="noopener">GCP クレジット ↗</a>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
@@ -681,14 +685,14 @@
         lowBalance: true,
         usage: true,
         unknownReset: "直近1時間",
-        about: "Eos の Memory 使用率 (直近 1 時間、1 分間隔)。使用率 80% 超で赤表示",
+        about: "Eos の Memory 使用率 (直近 1 時間、10 秒間隔)。使用率 80% 超で赤表示",
       },
       eosCpu: {
         kind: "quota",
         lowBalance: true,
         usage: true,
         unknownReset: "直近1時間",
-        about: "Eos の CPU 使用率 (直近 1 時間、1 分間隔)。使用率 80% 超で赤表示",
+        about: "Eos の CPU 使用率 (直近 1 時間、10 秒間隔)。使用率 80% 超で赤表示",
       },
       board: {
         kind: "board",
@@ -699,14 +703,14 @@
         lowBalance: true,
         usage: true,
         unknownReset: "直近1時間",
-        about: "Helios の Memory 使用率 (直近 1 時間、1 分間隔)。使用率 80% 超で赤表示",
+        about: "Helios の Memory 使用率 (直近 1 時間、10 秒間隔)。使用率 80% 超で赤表示",
       },
       heliosCpu: {
         kind: "quota",
         lowBalance: true,
         usage: true,
         unknownReset: "直近1時間",
-        about: "Helios の CPU 使用率 (直近 1 時間、1 分間隔)。使用率 80% 超で赤表示",
+        about: "Helios の CPU 使用率 (直近 1 時間、10 秒間隔)。使用率 80% 超で赤表示",
       },
       xcodeCloud: {
         kind: "quota",
@@ -990,9 +994,11 @@
         color,
       });
     }
+    // Host readings advance the collection time every 10 seconds. Move the shared
+    // right edge by whole minutes so that they do not redraw every other chart.
     function chartNow() {
       const at = Date.parse(renderedAt);
-      return Number.isFinite(at) ? at : null;
+      return Number.isFinite(at) ? Math.floor(at / 60000) * 60000 : null;
     }
     function chartWindow(rows, period, now = chartNow()) {
       const last = rows.at(-1);
@@ -1278,7 +1284,10 @@
       const box = el("focus");
       box.classList.toggle("multi", list.length > 1);
       const html = list.map((m) => focusItem(m, list.length > 1)).join("");
-      if (box.innerHTML !== html) box.innerHTML = html;
+      // Browsers serialize SVG differently, so compare with the source markup.
+      if (box.renderedHtml === html) return;
+      box.innerHTML = html;
+      box.renderedHtml = html;
     }
     function showDetails(m) {
       const dialog = el("detail");
@@ -1370,6 +1379,11 @@
     const cellHtml = new Map();
     const cacheKey = "llm-usage-cache-v1";
     let renderedAt;
+    // Nanoseconds exceed Number.MAX_SAFE_INTEGER, so keep versions as strings.
+    let lastVer;
+    function validVersion(ver) {
+      return typeof ver === "string" && /^[1-9]\d*$/.test(ver) ? ver : undefined;
+    }
     function validCache(at, items) {
       return typeof at === "string" && Number.isFinite(Date.parse(at)) &&
         items && typeof items === "object" && !Array.isArray(items) &&
@@ -1389,7 +1403,7 @@
     function writeCache(at, items) {
       try {
         if (typeof localStorage !== "undefined" && validCache(at, items))
-          localStorage.setItem(cacheKey, JSON.stringify({ at, items }));
+          localStorage.setItem(cacheKey, JSON.stringify({ at, ver: lastVer, items }));
       } catch {
         // Private browsing or quota limits must not interrupt a refresh.
       }
@@ -1509,37 +1523,85 @@
       }
       await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
     }
+    function clearNotice() {
+      if (el("notice").textContent) el("notice").textContent = "";
+    }
+    function showCollected(at) {
+      renderedAt = at;
+      const text = fmt(at, false) + " 集計";
+      if (el("collected").textContent !== text) el("collected").textContent = text;
+    }
+    // Merge only the meters written since lastVer. Return the meters whose history
+    // is still missing, or null when the server has no usable changes endpoint.
+    async function fetchChanges(gen, force) {
+      const res = await fetch(`changes?since=${force ? 0 : lastVer}`, { cache: "no-cache" });
+      if (gen !== loadGen) return [];
+      if (res.status === 304) {
+        clearNotice();
+        return fetchOrder(rawItems);
+      }
+      if (res.status === 404) return null;
+      if (!res.ok) throw Error();
+      const { ver, at, items: changed } = await res.json();
+      if (gen !== loadGen) return [];
+      if (!validVersion(ver) || !validCache(at, changed)) return null;
+      clearNotice();
+      for (const [key, item] of Object.entries(changed)) {
+        if (historyFields(item).length) rememberHistory(key, item);
+        else historyCache.delete(key);
+      }
+      showCollected(at);
+      renderCharts({ ...rawItems, ...changed }, false);
+      lastVer = ver;
+      writeCache(at, rawItems);
+      return fetchOrder(rawItems);
+    }
+    async function fetchSummary(gen, force) {
+      let res = await fetch("summary.json", { cache: "no-cache" });
+      const split = res.ok;
+      if (!split) res = await fetch("data.json", { cache: "no-cache" });
+      if (!res.ok) throw Error();
+      const { items, at, ver } = await res.json();
+      if (gen !== loadGen) return [];
+      lastVer = split ? validVersion(ver) : undefined;
+      const merged = split ? mergeSummary(items, force) : items;
+      clearNotice();
+      if (!force && split && at === renderedAt && deck.children.length &&
+          !fetchOrder(merged).length) return [];
+      showCollected(at);
+      const queue = renderCharts(merged, split);
+      if (!queue.length) writeCache(at, rawItems);
+      return queue;
+    }
+    let refreshing = 0;
     async function refresh(force = false) {
       const gen = ++loadGen;
+      refreshing = Date.now();
       if (force || !deck.children.length) el("reload").disabled = true;
-      let queue;
       try {
-        let res = await fetch("summary.json", { cache: "no-cache" });
-        const split = res.ok;
-        if (!split) res = await fetch("data.json", { cache: "no-cache" });
-        if (!res.ok) throw Error();
-        const { items, at } = await res.json();
-        if (gen !== loadGen) return;
-        const merged = split ? mergeSummary(items, force) : items;
-        if (el("notice").textContent) el("notice").textContent = "";
-        if (!force && split && at === renderedAt && deck.children.length &&
-            !fetchOrder(merged).length) return;
-        el("collected").textContent = fmt(at, false) + " 集計";
-        renderedAt = at;
-        queue = renderCharts(merged, split);
-        if (!queue.length) writeCache(at, rawItems);
-      } catch {
-        if (gen !== loadGen) return;
-        el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
-        if (!deck.children.length) deck.textContent = "";
-        return;
+        let queue;
+        try {
+          queue = lastVer && deck.children.length ? await fetchChanges(gen, force) : null;
+          if (gen === loadGen) queue ??= await fetchSummary(gen, force);
+        } catch {
+          if (gen !== loadGen) return;
+          el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
+          if (!deck.children.length) deck.textContent = "";
+          return;
+        } finally {
+          if (gen === loadGen && el("reload").disabled) el("reload").disabled = false;
+        }
+        if (queue?.length) {
+          await loadMeters(queue, gen);
+          if (gen === loadGen) writeCache(renderedAt, rawItems);
+        }
       } finally {
-        if (gen === loadGen && el("reload").disabled) el("reload").disabled = false;
+        if (gen === loadGen) refreshing = 0;
       }
-      if (queue.length) {
-        await loadMeters(queue, gen);
-        if (gen === loadGen) writeCache(renderedAt, rawItems);
-      }
+    }
+    function poll() {
+      // Let a slow load finish instead of restarting it on every tick.
+      if (!document.hidden && Date.now() - refreshing >= 60000) refresh();
     }
     function hydrate() {
       const cached = readCache();
@@ -1547,9 +1609,9 @@
       try {
         for (const [key, item] of Object.entries(cached.items))
           if (historyFields(item).length) rememberHistory(key, item);
-        renderedAt = cached.at;
+        showCollected(cached.at);
         renderCharts(cached.items, false);
-        el("collected").textContent = fmt(renderedAt, false) + " 集計";
+        lastVer = validVersion(cached.ver);
       } catch {
         historyCache.clear();
       }
@@ -1560,8 +1622,6 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refresh();
     });
-    setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 60000);
+    setInterval(poll, 10000);
   </script>
 </html>

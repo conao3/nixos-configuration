@@ -977,6 +977,215 @@ test("reloading or polling mounted charts keeps previous curves visible without 
   assert.match(button.outerHTML, /<polyline/);
 });
 
+// A mounted page with its own state, a request log and a patch count per cell.
+function deltaPage(storage = {}) {
+  const nodes = {};
+  const node = (id) => (nodes[id] ??= { classList: { toggle() {} }, setAttribute() {}, children: [] });
+  const patches = [];
+  const urls = [];
+  const deck = node("columns");
+  const buttons = {};
+  Object.defineProperty(deck, "innerHTML", {
+    get: () => deck.markup,
+    set(value) {
+      deck.markup = value;
+      deck.children = [{ getBoundingClientRect: () => ({}) }];
+    },
+  });
+  Object.assign(deck, {
+    nodeType: 1,
+    getBoundingClientRect: () => ({}),
+    querySelector(selector) {
+      const key = selector.match(/"(\w+)"/)[1];
+      return (buttons[key] ??= Object.defineProperty({ focus() {} }, "outerHTML", {
+        get: () => buttons[key].markup,
+        set(value) {
+          patches.push(key);
+          buttons[key].markup = value;
+        },
+      }));
+    },
+  });
+  let focusWrites = 0;
+  Object.defineProperty(node("focus"), "innerHTML", {
+    get: () => nodes.focus.markup,
+    set(value) {
+      focusWrites++;
+      nodes.focus.markup = value;
+    },
+  });
+  const context = {
+    document: { getElementById: node, addEventListener() {}, querySelectorAll: () => [], hidden: false },
+    window: { addEventListener() {} },
+    localStorage: { getItem: (key) => storage[key] ?? null, setItem(key, value) { storage[key] = value; } },
+    setInterval(tick, ms) { context.interval = { tick, ms }; },
+    fetch: async (url, options) => {
+      assert.equal(options.cache, "no-cache");
+      urls.push(url);
+      return context.respond(url);
+    },
+  };
+  runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  return {
+    context, nodes, patches, urls, buttons,
+    refresh: (force) => context.refresh(force),
+    focusWrites: () => focusWrites,
+    stored: () => JSON.parse(storage["llm-usage-cache-v1"] ?? "null"),
+    raw: () => JSON.parse(runInNewContext("JSON.stringify(rawItems)", context)),
+    reset() { patches.length = urls.length = focusWrites = 0; },
+  };
+}
+
+const ok = (data) => ({ ok: true, status: 200, json: async () => structuredClone(data) });
+const status = (code) => ({ ok: false, status: code });
+const version = "1797890000123456789";
+const reading = (left, time = end) => ({
+  ...sample, time: iso(time), left, history: [[end - hour, 90, end + hour], [time, left, end + hour]],
+});
+const deltaItems = { claude: reading(70), codex: reading(60), geminiWeek: reading(50) };
+const storedPage = () => ({
+  "llm-usage-cache-v1": JSON.stringify({ at: sample.time, ver: version, items: deltaItems }),
+});
+
+test("a cold start loads the summary and meters, then polls for changes only", async () => {
+  const p = deltaPage();
+  assert.equal(p.context.interval.ms, 10000);
+  p.context.respond = (url) => {
+    if (url !== "summary.json") return ok(deltaItems[url.match(/meters\/(\w+)\.json/)[1]]);
+    const items = Object.fromEntries(Object.entries(deltaItems).map(([key, { history, ...d }]) => [key, d]));
+    return ok({ ver: version, at: sample.time, items });
+  };
+  await p.refresh();
+  assert.deepEqual(p.urls.toSorted(),
+    ["meters/claude.json", "meters/codex.json", "meters/geminiWeek.json", "summary.json"]);
+  assert.deepEqual(p.stored(), { at: sample.time, ver: version, items: deltaItems });
+
+  p.reset();
+  p.context.respond = () => status(304);
+  await p.context.interval.tick();
+  assert.deepEqual(p.urls, [`changes?since=${version}`]);
+  p.context.document.hidden = true;
+  await p.context.interval.tick();
+  assert.equal(p.urls.length, 1);
+});
+
+test("a stored version resumes with a delta, and 304 changes nothing on the page", async () => {
+  const p = deltaPage(storedPage());
+  assert.match(p.nodes.columns.markup, /70%/);
+  p.reset();
+  p.context.respond = () => status(304);
+  await p.refresh();
+  assert.deepEqual(p.urls, [`changes?since=${version}`]);
+  assert.deepEqual(p.patches, []);
+  assert.equal(p.focusWrites(), 0);
+  assert.deepEqual(p.raw(), deltaItems);
+
+  // Older caches have no version and use the summary.
+  const old = storedPage();
+  old["llm-usage-cache-v1"] = JSON.stringify({ at: sample.time, items: deltaItems });
+  const legacy = deltaPage(old);
+  legacy.context.respond = () => ok({ ver: version, at: sample.time, items: {} });
+  await legacy.refresh();
+  assert.deepEqual(legacy.urls, ["summary.json"]);
+});
+
+test("a delta patches only its own cell and keeps the other histories", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const next = "1797890000123456999";
+  const codex = reading(40, end + 10000);
+  p.context.respond = () => ok({ ver: next, at: codex.time, items: { codex } });
+  await p.refresh();
+  assert.deepEqual(p.patches, ["codex"]);
+  assert.equal(p.focusWrites(), 0, "claude is selected and unchanged");
+  assert.match(p.buttons.codex.markup, /40%/);
+  assert.deepEqual(p.raw(), { ...deltaItems, codex });
+  assert.deepEqual(p.stored(), { at: codex.time, ver: next, items: { ...deltaItems, codex } });
+  assert.equal(p.context.mergeSummary({ codex: { ...codex, history: undefined } }).codex.time, codex.time);
+
+  p.reset();
+  const claude = reading(30, end + 20000);
+  p.context.respond = () => ok({ ver: next + "0", at: claude.time, items: { claude } });
+  await p.refresh();
+  assert.deepEqual(p.urls, [`changes?since=${next}`]);
+  assert.deepEqual(p.patches, ["claude"]);
+  assert.equal(p.focusWrites(), 1);
+  assert.match(p.nodes.focus.markup, /30%/);
+});
+
+test("manual reload revalidates everything without a placeholder", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const pending = Promise.withResolvers();
+  p.context.respond = () => pending.promise;
+  const run = p.refresh(true);
+  await new Promise(setImmediate);
+  assert.equal(p.nodes.reload.disabled, true);
+  assert.deepEqual(p.patches, []);
+  assert.doesNotMatch(p.nodes.columns.markup + p.nodes.focus.markup, /を読み込み中/);
+  pending.resolve(ok({ ver: version, at: sample.time, items: deltaItems }));
+  await run;
+  assert.deepEqual(p.urls, ["changes?since=0"]);
+  assert.deepEqual(p.patches, []);
+  assert.equal(p.focusWrites(), 0);
+  assert.equal(p.nodes.reload.disabled, false);
+});
+
+test("a server without changes falls back to the summary", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  p.context.respond = (url) => url.startsWith("changes") ? status(404)
+    : ok({ at: sample.time, items: { claude: { ...sample, left: 70 } } });
+  await p.refresh();
+  assert.deepEqual(p.urls, [`changes?since=${version}`, "summary.json"]);
+  assert(!p.nodes.notice.textContent);
+  await p.refresh();
+  assert.equal(p.urls.at(-1), "summary.json");
+  assert.equal(p.urls.length, 3);
+});
+
+test("errors keep the page and version, and a failed meter is retried after 304", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  p.context.respond = () => status(502);
+  await p.refresh();
+  assert.match(p.nodes.notice.textContent, /読み込めませんでした/);
+  assert.deepEqual(p.urls, [`changes?since=${version}`]);
+  assert.deepEqual(p.patches, []);
+  p.context.respond = () => status(304);
+  await p.refresh();
+  assert.equal(p.nodes.notice.textContent, "");
+
+  const cold = deltaPage();
+  let fail = true;
+  cold.context.respond = (url) => {
+    if (url === "summary.json") return ok({ ver: version, at: sample.time, items: { claude: { ...sample, left: 70 } } });
+    if (url.startsWith("changes")) return status(304);
+    return fail ? status(500) : ok(deltaItems.claude);
+  };
+  await cold.refresh();
+  assert.equal(cold.stored().items.claude.history, undefined);
+  fail = false;
+  await cold.refresh();
+  assert.deepEqual(cold.urls.slice(-2), [`changes?since=${version}`, "meters/claude.json"]);
+  assert.deepEqual(cold.stored().items.claude, deltaItems.claude);
+});
+
+test("a slow load is not restarted by the next poll", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const pending = Promise.withResolvers();
+  p.context.respond = () => pending.promise;
+  const run = p.refresh();
+  p.context.interval.tick();
+  p.context.interval.tick();
+  assert.equal(p.urls.length, 1);
+  pending.resolve(status(304));
+  await run;
+  await p.context.interval.tick();
+  assert.equal(p.urls.length, 2);
+});
+
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board"]);

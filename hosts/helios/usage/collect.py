@@ -1,3 +1,4 @@
+import argparse
 import base64
 import datetime
 import hashlib
@@ -9,6 +10,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -76,10 +78,30 @@ BOARD_VB_PATH = Path("/etc/profiles/per-user/conao/bin/vb")
 BOARD_URL = "http://127.0.0.1:4100/api/board"
 
 
-def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH):
+def _recorded_board(path):
+    try:
+        item = json.loads(Path(path).read_text())
+        last = ms(item["time"])
+        samples = {}
+        for at, open_count, running_count in item["boardHistory"]:
+            stamp = datetime.datetime.fromtimestamp(at / 1000, datetime.UTC).isoformat()
+            samples[at] = (at, open_count, running_count, 0, stamp)
+        samples[last] = (last, item["open"], item["running"], item["blocked"], item["time"])
+        return samples
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return {}
+
+
+def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH, meter_path=None):
+    recorded = _recorded_board(meter_path) if meter_path else {}
     try:
         data = json.loads(Path(history_path).read_text())
         field = "points"
+    except json.JSONDecodeError:
+        # board-history rewrites its file in place, so a frequent reader can see half of it.
+        if not recorded:
+            raise
+        data, field = {"points": []}, "points"
     except FileNotFoundError:
         try:
             data = get("gh", "gist", "view", BOARD_GIST_ID, "--raw", "--filename", "board-history.json")
@@ -100,6 +122,7 @@ def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH):
             raise ValueError("Invalid board counts")
         at = ms(stamp)
         samples[at] = (at, *counts, stamp)
+    samples = {**recorded, **samples}
 
     def count(state):
         raw = subprocess.check_output(
@@ -807,15 +830,19 @@ def fetch_nexus():
     return {"nexus": item}
 
 
+def fetch_duet():
+    path = Path.home() / ".local/share/claude-usage/duet.json"
+    plan = json.loads(path.read_text())
+    if not isinstance(plan["used"], (int, float)):
+        raise TypeError("Missing Duet share")
+    plan["period"] = 604800000
+    return {"duet": plan}
+
+
 def update_duet(state):
     items = state["items"]
     try:
-        path = Path.home() / ".local/share/claude-usage/duet.json"
-        plan = json.loads(path.read_text())
-        if not isinstance(plan["used"], (int, float)):
-            raise TypeError("Missing Duet share")
-        plan["period"] = 604800000
-        record(items, "duet", plan)
+        record(items, "duet", fetch_duet()["duet"])
     except (OSError, ValueError, TypeError, KeyError):
         if "duet" in items:
             items["duet"]["error"] = True
@@ -836,6 +863,20 @@ ACTIVE_KEYS = {
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
 }
+
+
+DIRECT_KEYS = {*SYSMON_KEYS, "dots", "board"}
+FETCH_ERRORS = (
+    OSError,
+    HTTPException,
+    IndexError,
+    AttributeError,
+    OverflowError,
+    subprocess.SubprocessError,
+    KeyError,
+    TypeError,
+    ValueError,
+)
 
 
 def update_browser(state, attempt, keys, fetch):
@@ -909,11 +950,95 @@ def compact_history(rows, start, paired=False):
     return result + inside[-1:]
 
 
+def dump(data):
+    return json.dumps(data, allow_nan=False, separators=(",", ":"))
+
+
+def write_atomic(path, text):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(text)
+    os.replace(temp, path)
+
+
+def compact_item(item):
+    published = item.copy()
+    period = item.get("period")
+    if isinstance(period, (int, float)) and math.isfinite(period) and period > 0:
+        try:
+            start = ms(item.get("time")) - period
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass  # Publish legacy readings unchanged if their window is unknown.
+        else:
+            for field in HISTORY_KEYS:
+                if field in item:
+                    published[field] = compact_history(item[field], start, paired=field == "boardHistory")
+    return published
+
+
+# Each meters/<key>.json has exactly one collector, so separate processes never
+# rewrite each other's readings.
+def load_meter(meters_dir, key, legacy_data_path=None):
+    try:
+        item = json.loads((Path(meters_dir) / f"{key}.json").read_text())
+        if isinstance(item, dict):
+            return item
+    except (OSError, ValueError):
+        pass
+    if legacy_data_path:
+        try:
+            return json.loads(Path(legacy_data_path).read_text())["items"].get(key)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return None
+
+
+def save_meter(meters_dir, key, item):
+    """Return whether the file changed. An identical reading keeps its mtime,
+    so the server does not send it to every page again."""
+    path = Path(meters_dir) / f"{key}.json"
+    text = dump(compact_item(item))
+    try:
+        if path.read_text() == text:
+            return False
+    except (OSError, ValueError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, text)
+    return True
+
+
+def update_meters(meters_dir, samples, legacy_data_path=None):
+    # Validate related windows together before writing any of them.
+    items = {}
+    for key, sample in samples.items():
+        if key in DIRECT_KEYS:
+            items[key] = sample
+        else:
+            previous = load_meter(meters_dir, key, legacy_data_path)
+            if previous:
+                items[key] = previous
+            record(items, key, sample)
+    for key, item in items.items():
+        save_meter(meters_dir, key, item)
+
+
+def update_meter(meters_dir, key, sample, legacy_data_path=None):
+    update_meters(meters_dir, {key: sample}, legacy_data_path)
+
+
+def mark_meter_error(meters_dir, key, offline=False, legacy_data_path=None):
+    item = load_meter(meters_dir, key, legacy_data_path)
+    if not item:
+        return False
+    item["error"] = True
+    if offline:
+        item["offline"] = True
+    return save_meter(meters_dir, key, item)
+
+
 def write_split(output, state):
     def write(path, data):
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(data, allow_nan=False, separators=(",", ":")))
-        temp.replace(path)
+        write_atomic(path, dump(data))
 
     meters_dir = output.parent / "meters"
     meters_dir.mkdir(exist_ok=True)
@@ -923,19 +1048,8 @@ def write_split(output, state):
         summary[key] = {k: v for k, v in item.items() if k not in HISTORY_KEYS}
         if len(summary[key]) == len(item):
             continue
-        published = item.copy()
-        period = item.get("period")
-        if isinstance(period, (int, float)) and math.isfinite(period) and period > 0:
-            try:
-                start = ms(item.get("time")) - period
-            except (ValueError, TypeError, OverflowError, OSError):
-                pass  # Publish legacy readings unchanged if their window is unknown.
-            else:
-                for field in HISTORY_KEYS:
-                    if field in item:
-                        published[field] = compact_history(item[field], start, paired=field == "boardHistory")
         path = meters_dir / f"{key}.json"
-        write(path, published)
+        write(path, compact_item(item))
         paths.add(path)
     write(output.parent / "summary.json", {"at": state["at"], "items": summary})
     for path in meters_dir.glob("*.json"):
@@ -943,7 +1057,7 @@ def write_split(output, state):
             path.unlink(missing_ok=True)
 
 
-def update(widget, output, script):
+def api_jobs(widget, output):
     sources = {
         name: gist
         for gist, name in re.findall(
@@ -951,32 +1065,33 @@ def update(widget, output, script):
             widget.read_text(),
         )
     }
-    if not {"claude", "codex", "devin", "muse", "antigravity"} <= sources.keys():
+    names = ("claude", "codex", "devin", "muse", "antigravity")
+    if not set(names) <= sources.keys():
         raise ValueError("Missing usage widget sources")
-    sources["dots"] = None
+    jobs = {(name,): lambda name=name: {name: read(name, sources[name])} for name in names}
+    jobs[("boundlessRate", "boundlessBucket")] = lambda: fetch_boundless(output)
+    jobs[("nexus",)] = fetch_nexus
+    jobs[("vercelGateway",)] = fetch_vercel_gateway
+    jobs[("awsPersonal",)] = lambda: fetch_aws_budget(AWS_CONAO3_CREDS_PATH, "awsPersonal")
+    jobs[("awsCompany",)] = lambda: fetch_aws_budget(AWS_SANCODE_CREDS_PATH, "awsCompany")
+    jobs[("modal",)] = fetch_modal
+    jobs[("elevenLabs",)] = fetch_elevenlabs
+    jobs[("fishAudio",)] = fetch_fish_audio
+    jobs[("xcodeCloud",)] = lambda: fetch_xcode_cloud(output)
+    jobs[("kaggleGpu",)] = fetch_kaggle
+    return jobs
+
+
+def update(widget, output, script):
+    jobs = api_jobs(widget, output)
+    jobs[("dots",)] = lambda: {"dots": read("dots", None)}
+    jobs[("board",)] = fetch_board
+    jobs[SYSMON_KEYS] = fetch_sysmon
     state = json.loads(output.read_text()) if output.exists() else {"items": {}}
     items = state["items"]
 
-    def fetch_source(name, gist):
-        return {name: read(name, gist)}
-
     with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = {
-            (name,): pool.submit(fetch_source, name, gist)
-            for name, gist in sources.items()
-        }
-        futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
-        futures[("board",)] = pool.submit(fetch_board)
-        futures[SYSMON_KEYS] = pool.submit(fetch_sysmon)
-        futures[("nexus",)] = pool.submit(fetch_nexus)
-        futures[("vercelGateway",)] = pool.submit(fetch_vercel_gateway)
-        for key, path in (("awsPersonal", AWS_CONAO3_CREDS_PATH), ("awsCompany", AWS_SANCODE_CREDS_PATH)):
-            futures[(key,)] = pool.submit(fetch_aws_budget, path, key)
-        futures[("modal",)] = pool.submit(fetch_modal)
-        futures[("elevenLabs",)] = pool.submit(fetch_elevenlabs)
-        futures[("fishAudio",)] = pool.submit(fetch_fish_audio)
-        futures[("xcodeCloud",)] = pool.submit(fetch_xcode_cloud, output)
-        futures[("kaggleGpu",)] = pool.submit(fetch_kaggle)
+        futures = {keys: pool.submit(fetch) for keys, fetch in jobs.items()}
         now_ts = int(time.time())
         if (
             "gcp" not in items
@@ -992,21 +1107,11 @@ def update(widget, output, script):
                     if name in SYSMON_KEYS and result[name].get("offline"):
                         if name in items:
                             items[name].update(error=True, offline=True)
-                    elif name in ("dots", "board") or name in SYSMON_KEYS:
+                    elif name in DIRECT_KEYS:
                         items[name] = result[name]
                     else:
                         record(items, name, result[name])
-            except (
-                OSError,
-                HTTPException,
-                IndexError,
-                AttributeError,
-                OverflowError,
-                subprocess.SubprocessError,
-                KeyError,
-                TypeError,
-                ValueError,
-            ) as exc:
+            except FETCH_ERRORS as exc:
                 print(f"{keys[0]}: {type(exc).__name__}", file=sys.stderr)
                 for name in keys:
                     if name in items:
@@ -1017,11 +1122,320 @@ def update(widget, output, script):
     for key in items.keys() - ACTIVE_KEYS:
         del items[key]
     state["at"] = now()
-    temp = output.with_suffix(".tmp")
-    temp.write_text(json.dumps(state, allow_nan=False, separators=(",", ":")))
-    temp.replace(output)
+    write_atomic(output, dump(state))
     write_split(output, state)
 
 
+def refresh_meters(dashboard, keys, fetch):
+    meters_dir, legacy = dashboard / "meters", dashboard / "data.json"
+    try:
+        result = fetch()
+        update_meters(meters_dir, {key: result[key] for key in keys}, legacy)
+    except FETCH_ERRORS as exc:
+        print(f"{keys[0]}: {type(exc).__name__}", file=sys.stderr)
+        for key in keys:
+            mark_meter_error(meters_dir, key, legacy_data_path=legacy)
+
+
+def export_data(dashboard):
+    """Rebuild data.json for readers of the old layout, such as cwire-acp's
+    Duet balance check. Only update_api calls this, so it has one writer."""
+    output = dashboard / "data.json"
+    items = {key: load_meter(dashboard / "meters", key, output) for key in sorted(ACTIVE_KEYS)}
+    write_atomic(output, dump({"at": now(), "items": {k: v for k, v in items.items() if v}}))
+
+
+def update_api(widget, dashboard):
+    jobs = api_jobs(widget, dashboard / "data.json")
+    jobs[("duet",)] = fetch_duet
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        for future in [pool.submit(refresh_meters, dashboard, *job) for job in jobs.items()]:
+            future.result()
+    for path in (dashboard / "meters").glob("*.json"):
+        if path.stem not in ACTIVE_KEYS and path.is_file():
+            path.unlink(missing_ok=True)
+    export_data(dashboard)
+
+
+def update_browser_meters(dashboard, script):
+    meters_dir, legacy = dashboard / "meters", dashboard / "data.json"
+    keys = [key for _, _, group in BROWSER_GROUPS for key in group]
+    items = {key: load_meter(meters_dir, key, legacy) for key in keys}
+    state = {"items": {key: item for key, item in items.items() if item}}
+    update_browsers(state, script)  # No recorded attempts, so every target is due.
+    for key, item in state["items"].items():
+        save_meter(meters_dir, key, item)
+
+
+LOCAL_FIELDS = {"board": ("open", "running", "blocked"), "dots": ("jobs", "capacity", "running")}
+LOCAL_HEARTBEAT_SECONDS = 60
+
+
+def refresh_local(dashboard, key, fetch):
+    meters_dir, legacy = dashboard / "meters", dashboard / "data.json"
+    try:
+        sample = fetch()
+        try:
+            age = time.time() - (meters_dir / f"{key}.json").stat().st_mtime
+        except FileNotFoundError:
+            age = math.inf
+        previous = load_meter(meters_dir, key) or {}
+        if (0 <= age < LOCAL_HEARTBEAT_SECONDS and not previous.get("error")
+                and all(previous.get(field) == sample[field] for field in LOCAL_FIELDS[key])):
+            return
+        update_meter(meters_dir, key, sample, legacy)
+    except FETCH_ERRORS as exc:
+        # A lasting outage logs and rewrites once, not on every tick.
+        if mark_meter_error(meters_dir, key, legacy_data_path=legacy):
+            print(f"{key}: {type(exc).__name__}", file=sys.stderr)
+
+
+def local_actions(dashboard):
+    def board():
+        return fetch_board(meter_path=dashboard / "meters/board.json")["board"]
+
+    return [lambda: refresh_local(dashboard, "board", board),
+            lambda: refresh_local(dashboard, "dots", lambda: read("dots", None))]
+
+
+def every(interval, action):
+    due = time.monotonic()
+    while True:
+        action()
+        due = max(due + interval, time.monotonic())
+        time.sleep(max(0, due - time.monotonic()))
+
+
+def run_every(interval, actions, watch=lambda: None):
+    # One thread per source, so a slow one never delays the others.
+    threads = [
+        threading.Thread(
+            target=every,
+            args=item if isinstance(item, tuple) else (interval, item),
+            daemon=True,
+        )
+        for item in actions
+    ]
+    for thread in threads:
+        thread.start()
+    while all(thread.is_alive() for thread in threads):
+        watch()
+        time.sleep(1)
+    raise SystemExit("A collector thread stopped")  # Let systemd restart the service.
+
+
+SYSMON_EOS = "conao@100.110.183.107"
+SYSMON_POINTS = 360  # One hour of 10-second samples.
+SYSMON_WIDGET_POINTS = 60  # One hour of 1-minute samples in the Scriptable widget.
+SYSMON_PROBE = "head -n 1 /proc/stat; cat /proc/meminfo"
+
+
+def read_helios():
+    return Path("/proc/stat").read_text().partition("\n")[0] + "\n" + Path("/proc/meminfo").read_text()
+
+
+def read_eos():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    options = (
+        "ControlMaster=auto", f"ControlPath={runtime}/sysmon-eos-%r@%h:%p", "ControlPersist=120",
+        "ConnectTimeout=5", "BatchMode=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3",
+    )
+    command = ["ssh", *(arg for option in options for arg in ("-o", option)), SYSMON_EOS, SYSMON_PROBE]
+    # The persistent master would hold an inherited stderr pipe open.
+    return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, timeout=8, check=True, text=True).stdout
+
+
+def parse_probe(text):
+    lines = text.splitlines()
+    name, *fields = lines[0].split()
+    if name != "cpu" or len(fields) < 8:
+        raise ValueError("Invalid CPU counters")
+    counters = list(map(int, fields[:8]))  # Guest time is already part of user time.
+    memory = {}
+    for line in lines[1:]:
+        field, _, value = line.partition(":")
+        if field in ("MemTotal", "MemAvailable"):
+            memory[field] = int(value.split()[0])
+    used = 100 * (memory["MemTotal"] - memory["MemAvailable"]) / memory["MemTotal"]
+    return sum(counters), counters[3] + counters[4], used
+
+
+class HostMonitor:
+    """Sample one host. latest is None until the first tick, then a
+    (cpu, mem) pair, or False while the host cannot be read."""
+
+    def __init__(self, host, probe, dashboard, interval=10):
+        self.host = host
+        self.probe = probe
+        self.meters_dir = dashboard / "meters"
+        self.legacy = dashboard / "data.json"
+        self.interval = interval
+        self.previous = None
+        self.latest = None
+
+    def sample(self):
+        def read_counters():
+            total, idle, mem = parse_probe(self.probe())
+            return time.monotonic(), total, idle, mem
+
+        current = read_counters()
+        previous, self.previous = self.previous, None
+        # The first tick, a reboot or a long outage has no usable earlier counters.
+        if not previous or current[1] <= previous[1] or current[0] - previous[0] > 3 * self.interval:
+            previous = current
+            time.sleep(1)
+            current = read_counters()
+        total, idle = current[1] - previous[1], current[2] - previous[2]
+        if total <= 0:
+            raise ValueError("CPU counters did not advance")
+        self.previous = current
+        return min(100.0, max(0.0, 100 * (total - idle) / total)), min(100.0, max(0.0, current[3]))
+
+    def tick(self):
+        try:
+            values = self.sample()
+            stamp = now()
+            at = ms(stamp)
+            for suffix, used in zip(("Cpu", "Mem"), values):
+                key = self.host + suffix
+                left = round(100 - used, 2)
+                points = (load_meter(self.meters_dir, key, self.legacy) or {}).get("history", [])
+                history = [row for row in points if at - 2 * 3600000 <= row[0] < at] + [[at, left, None]]
+                update_meter(self.meters_dir, key, dict(
+                    time=stamp, reset=None, period=3600000, left=left,
+                    usedPercent=round(used, 1), history=history[-SYSMON_POINTS:],
+                ))
+            self.latest = values
+        except FETCH_ERRORS as exc:
+            if self.latest is not False:
+                print(f"{self.host}: {type(exc).__name__}", file=sys.stderr)
+            self.latest = False
+            for suffix in ("Cpu", "Mem"):
+                mark_meter_error(self.meters_dir, self.host + suffix, True, self.legacy)
+
+
+def seed_sysmon(dashboard, state_dir):
+    """Start a dashboard without host meters from the widget's 1-minute history."""
+    meters_dir, legacy = dashboard / "meters", dashboard / "data.json"
+    latest = state_dir / "latest.json"
+    missing = [key for key in SYSMON_KEYS if not load_meter(meters_dir, key, legacy)]
+    if not missing or not latest.exists():
+        return
+    try:
+        for key, sample in fetch_sysmon(latest).items():
+            if key in missing and not sample.get("offline"):
+                save_meter(meters_dir, key, sample)
+    except FETCH_ERRORS as exc:
+        print(f"sysmon seed: {type(exc).__name__}", file=sys.stderr)
+
+
+def write_sysmon(state_dir, latest):
+    """Append one integer sample per host and return the widget document."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / "history.json"
+    state = json.loads(path.read_text()) if path.exists() and path.stat().st_size else {}
+    history, hosts = {}, {}
+    for host in ("helios", "eos"):
+        saved = state.get(host, {})
+        cpu, mem = saved.get("cpu", []), saved.get("mem", [])
+        values = latest[host]
+        if values:
+            values = [int(value + 0.5) for value in values]
+            cpu = (cpu + values[:1])[-SYSMON_WIDGET_POINTS:]
+            mem = (mem + values[1:])[-SYSMON_WIDGET_POINTS:]
+        history[host] = {"cpu": cpu, "mem": mem}
+        hosts[host] = {"online": bool(values), "cpu": values[0] if values else None,
+                       "mem": values[1] if values else None, "cpu_hist": cpu, "mem_hist": mem}
+    write_atomic(path, dump(history) + "\n")
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    content = dump({"updated_at": stamp, "hosts": hosts})
+    write_atomic(state_dir / "latest.json", content + "\n")
+    return content
+
+
+def publish_sysmon(content):
+    try:
+        subprocess.run(
+            ["gh", "api", "-X", "PATCH", f"/gists/{SYSMON_GIST_ID}", "--input", "-"],
+            input=json.dumps({"files": {"sysmon.json": {"content": content}}}), text=True,
+            stdout=subprocess.DEVNULL, timeout=45, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"sysmon gist: {type(exc).__name__}", file=sys.stderr)
+
+
+class SysmonWidget:
+    """Update the Scriptable widget's files and Gist once per clock minute."""
+
+    def __init__(self, state_dir):
+        self.state_dir = state_dir
+        # Wait for the next minute, so a restart never adds an extra point.
+        self.minute = int(time.time() // 60)
+        self.publisher = None
+
+    def tick(self, latest):
+        minute = int(time.time() // 60)
+        if minute == self.minute or None in latest.values():
+            return
+        self.minute = minute
+        try:
+            content = write_sysmon(self.state_dir, latest)
+        except FETCH_ERRORS as exc:
+            print(f"sysmon widget: {type(exc).__name__}", file=sys.stderr)
+            return
+        # A slow PATCH skips a minute. The next one carries the whole hour anyway.
+        if not self.publisher or not self.publisher.is_alive():
+            self.publisher = threading.Thread(target=publish_sysmon, args=(content,), daemon=True)
+            self.publisher.start()
+
+
+def sysmon_loop(dashboard, state_dir, interval=10):
+    seed_sysmon(dashboard, state_dir)
+    monitors = [HostMonitor("helios", read_helios, dashboard, interval),
+                HostMonitor("eos", read_eos, dashboard, interval)]
+    widget = SysmonWidget(state_dir)
+    run_every(interval, [monitor.tick for monitor in monitors],
+              lambda: widget.tick({monitor.host: monitor.latest for monitor in monitors}))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    api = commands.add_parser("api")
+    api.add_argument("widget", type=Path)
+    api.add_argument("dashboard", type=Path)
+    browser = commands.add_parser("browser")
+    browser.add_argument("dashboard", type=Path)
+    browser.add_argument("script", type=Path)
+    gcp = commands.add_parser("gcp")
+    gcp.add_argument("dashboard", type=Path)
+    local = commands.add_parser("local-loop")
+    local.add_argument("dashboard", type=Path)
+    local.add_argument("--interval", type=float, default=10)
+    local.add_argument("--dots-interval", type=float, default=60)
+    local.add_argument("--once", action="store_true")
+    sysmon = commands.add_parser("sysmon-loop")
+    sysmon.add_argument("dashboard", type=Path)
+    sysmon.add_argument("state_dir", type=Path)
+    sysmon.add_argument("--interval", type=float, default=10)
+    args = parser.parse_args(argv)
+    (args.dashboard / "meters").mkdir(parents=True, exist_ok=True)
+    if args.command == "api":
+        update_api(args.widget, args.dashboard)
+    elif args.command == "browser":
+        update_browser_meters(args.dashboard, args.script)
+    elif args.command == "gcp":
+        refresh_meters(args.dashboard, ("gcp",), fetch_gcp)
+    elif args.command == "sysmon-loop":
+        sysmon_loop(args.dashboard, args.state_dir, args.interval)
+    elif args.once:
+        for action in local_actions(args.dashboard):
+            action()
+    else:
+        board_action, dots_action = local_actions(args.dashboard)
+        run_every(args.interval, [(args.interval, board_action), (args.dots_interval, dots_action)])
+
+
 if __name__ == "__main__":
-    update(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    main()

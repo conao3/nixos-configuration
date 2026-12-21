@@ -5,6 +5,8 @@ import gzip
 import http.client
 import threading
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from urllib.error import HTTPError
@@ -1035,6 +1037,389 @@ class SplitTests(unittest.TestCase):
                 self.assertEqual(published[field], [rows[3], rows[5]])
 
 
+class MeterFileTests(unittest.TestCase):
+    stamp = "2026-12-20T00:00:00+00:00"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.meters = self.root / "meters"
+        self.meters.mkdir()
+        self.legacy = self.root / "data.json"
+        self.at = collect.ms(self.stamp)
+        stderr = patch("collect.sys.stderr")
+        stderr.start()
+        self.addCleanup(stderr.stop)
+
+    def read(self, key):
+        return json.loads((self.meters / f"{key}.json").read_text())
+
+    def write(self, key, item, age=0):
+        path = self.meters / f"{key}.json"
+        path.write_text(json.dumps(item))
+        written = collect.time.time() - age
+        os.utime(path, (written, written))
+
+    def files(self):
+        return {path.name: path.stat().st_mtime_ns for path in self.meters.iterdir()}
+
+    def sample(self, **changes):
+        return dict(dict(time=self.stamp, reset=None, period=1000, left=50), **changes)
+
+    def test_save_compacts_and_keeps_identical_files(self):
+        rows = [[self.at - i, 5, None] for i in range(1400, -1, -200)]
+        item = dict(time=self.stamp, period=1000, history=rows)
+        self.assertTrue(collect.save_meter(self.meters, "claude", item))
+        self.assertEqual(self.read("claude")["history"], [rows[2], rows[-1]])
+        self.assertEqual(len(item["history"]), 8)
+        before = self.files()
+        self.assertEqual(set(before), {"claude.json"})
+        self.assertFalse(collect.save_meter(self.meters, "claude", item))
+        self.assertEqual(self.files(), before)
+        board = [[self.at - 3, 4, 1], [self.at - 2, 4, 1], [self.at - 1, 4, 1], [self.at, 4, 2]]
+        collect.save_meter(self.meters, "board", dict(time=self.stamp, period=10, boardHistory=board))
+        self.assertEqual(self.read("board")["boardHistory"], [board[0], *board[2:]])
+        for changes in ({"period": None}, {"time": "unknown"}):
+            collect.save_meter(self.meters, "claude", {**item, **changes})
+            self.assertEqual(self.read("claude")["history"], rows)
+
+    def test_load_prefers_meter_then_legacy(self):
+        old = self.sample(history=[[self.at - 500, 60, None]])
+        self.legacy.write_text(json.dumps({"items": {"claude": old}}))
+        self.assertIsNone(collect.load_meter(self.meters, "claude"))
+        self.assertIsNone(collect.load_meter(self.meters, "codex", self.legacy))
+        self.assertIsNone(collect.load_meter(self.meters, "claude", self.root / "missing"))
+        self.assertEqual(collect.load_meter(self.meters, "claude", self.legacy), old)
+        collect.update_meter(self.meters, "claude", self.sample(), self.legacy)
+        self.assertEqual(self.read("claude")["history"], [[self.at - 500, 60, None], [self.at, 50, None]])
+        self.legacy.write_text("{}")
+        self.assertEqual(collect.load_meter(self.meters, "claude", self.legacy), self.read("claude"))
+
+    def test_older_sample_never_replaces_a_newer_one(self):
+        collect.update_meter(self.meters, "claude", self.sample())
+        before = self.files()
+        collect.update_meter(self.meters, "claude", self.sample(time="2026-12-19T00:00:00+00:00"))
+        self.assertEqual(self.files(), before)
+
+    def test_mark_error_and_recovery(self):
+        self.assertFalse(collect.mark_meter_error(self.meters, "eosCpu"))
+        self.assertEqual(self.files(), {})
+        self.legacy.write_text(json.dumps({"items": {"eosCpu": self.sample()}}))
+        self.assertTrue(collect.mark_meter_error(self.meters, "eosCpu", True, self.legacy))
+        self.assertEqual(self.read("eosCpu"), self.sample(error=True, offline=True))
+        self.assertFalse(collect.mark_meter_error(self.meters, "eosCpu", True, self.legacy))
+        collect.update_meter(self.meters, "eosCpu", self.sample())
+        self.assertEqual(self.read("eosCpu"), self.sample())
+
+    def run_api(self, fetched, script=None):
+        widget = self.root / "widget"
+        widget.write_text(" ".join(
+            f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
+            for name in ("claude", "codex", "devin", "muse", "antigravity")
+        ))
+
+        def one(key):
+            if isinstance(fetched.get(key), dict):
+                return {key: fetched[key]}
+            raise OSError(key)
+
+        fetchers = dict(fetch_nexus="nexus", fetch_vercel_gateway="vercelGateway", fetch_modal="modal",
+                        fetch_elevenlabs="elevenLabs", fetch_fish_audio="fishAudio", fetch_xcode_cloud="xcodeCloud",
+                        fetch_kaggle="kaggleGpu", fetch_duet="duet")
+        patches = [patch(f"collect.{name}", side_effect=lambda *_, key=key: one(key)) for name, key in fetchers.items()]
+        patches += [
+            patch("collect.read", side_effect=lambda name, gist: one(name)[name]),
+            patch("collect.fetch_aws_budget", side_effect=lambda path, key: one(key)),
+            patch("collect.fetch_boundless", side_effect=lambda output: fetched["boundless"]),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            collect.main(["api", str(widget), str(self.root)])
+        finally:
+            for item in patches:
+                item.stop()
+
+    def test_api_updates_only_its_own_meters(self):
+        others = {key: self.sample(marker=key) for key in ("gcp", "duetDay", "heliosCpu", "board", "dots")}
+        for key, item in others.items():
+            self.write(key, item, age=100)
+        self.write("codex", self.sample())
+        self.write("retired", {})
+        (self.meters / "gcp.tmp").touch()
+        self.legacy.write_text(json.dumps({"items": {"muse": self.sample(), "retired": {}}}))
+        before = self.files()
+        rate = dict(time=self.stamp, reset=None, period=1000)
+        self.run_api({
+            "claude": self.sample(), "duet": dict(rate, used=1),
+            # The bucket is malformed, so its related rate must not be published either.
+            "boundless": {"boundlessRate": dict(rate, rate=1), "boundlessBucket": dict(rate)},
+        })
+        after = self.files()
+        for key in others:
+            self.assertEqual(after[f"{key}.json"], before[f"{key}.json"], key)
+        self.assertEqual(set(after) - set(before), {"claude.json", "duet.json", "muse.json"})
+        self.assertEqual(set(before) - set(after), {"retired.json"})
+        self.assertEqual(self.read("claude")["history"], [[self.at, 50, None]])
+        self.assertEqual(self.read("codex"), self.sample(error=True))
+        self.assertEqual(self.read("muse"), self.sample(error=True))
+        # cwire-acp still reads the Duet balance from data.json.
+        exported = json.loads(self.legacy.read_text())
+        self.assertEqual(set(exported), {"at", "items"})
+        self.assertEqual(exported["items"], {p.stem: self.read(p.stem) for p in self.meters.glob("*.json")})
+        self.assertEqual(exported["items"]["duetDay"], others["duetDay"])
+
+    @patch("collect.get")
+    def test_browser_updates_only_its_own_meters(self, get):
+        keys = [key for _, _, group in collect.BROWSER_GROUPS for key in group]
+        self.assertEqual(len(keys), 9)
+        for key in (*keys, "claude"):
+            self.write(key, self.sample(), age=100)
+        before = self.files()
+        good = {key: self.sample(marker=1) for key in keys if key not in ("exa", "duetDay")}
+        get.return_value = {"items": good, "errors": {"exa": "TimeoutError"}}
+        collect.main(["browser", str(self.root), "meters.py"])
+        self.assertEqual(get.call_args.args[1:], (
+            Path("meters.py"), "batch", "gemini", "notebook", "ai-credits", "exa", "colab", "duet"))
+        for key in keys:
+            if key in ("exa", "duetWeek", "duetDay"):
+                self.assertEqual(self.read(key), self.sample(error=True), key)
+            else:
+                self.assertEqual(self.read(key)["marker"], 1)
+                self.assertNotIn("error", self.read(key))
+        self.assertEqual(self.files()["claude.json"], before["claude.json"])
+        self.assertEqual(set(self.files()), set(before))
+        get.side_effect = subprocess.TimeoutExpired("meters", 1)
+        collect.main(["browser", str(self.root), "meters.py"])
+        self.assertTrue(all(self.read(key)["error"] for key in keys))
+        self.assertEqual(self.files()["claude.json"], before["claude.json"])
+
+    def test_gcp_updates_only_its_own_meter(self):
+        self.write("claude", self.sample(), age=100)
+        before = self.files()
+        sample = dict(time=self.stamp, reset=None, period=1000, spent=2)
+        with patch("collect.fetch_gcp", side_effect=[{"gcp": sample}, OSError()]):
+            collect.main(["gcp", str(self.root)])
+            self.assertEqual(self.read("gcp")["spentHistory"], [[self.at, 2, None]])
+            collect.main(["gcp", str(self.root)])
+        self.assertTrue(self.read("gcp")["error"])
+        self.assertEqual(self.files()["claude.json"], before["claude.json"])
+
+    def test_local_loop_writes_on_change_or_heartbeat(self):
+        board = dict(time=self.stamp, period=1000, open=1, running=0, blocked=0, boardHistory=[[self.at, 1, 0]])
+        dots = dict(time=self.stamp, jobs=0, capacity=6, running=True)
+
+        def run(board, dots):
+            before = self.files()
+            with (patch("collect.fetch_board", side_effect=[board]) as fetch,
+                  patch("collect.read", side_effect=[dots])):
+                collect.main(["local-loop", str(self.root), "--once"])
+            fetch.assert_called_once_with(meter_path=self.meters / "board.json")
+            return {name for name, mtime in self.files().items() if before.get(name) != mtime}
+
+        later = "2026-12-20T00:00:10+00:00"
+        everything = {"board.json", "dots.json"}
+        self.assertEqual(run({"board": board}, dots), everything)
+        next_board, next_dots = {**board, "time": later}, {**dots, "time": later}
+        self.assertEqual(run({"board": next_board}, next_dots), set())
+        for field in ("open", "running", "blocked"):
+            changed = {**next_board, field: 5}
+            self.assertEqual(run({"board": changed}, next_dots), {"board.json"}, field)
+            self.assertEqual(run({"board": next_board}, next_dots), {"board.json"}, field)
+        for field, value in (("jobs", 2), ("capacity", 5), ("running", False)):
+            self.assertEqual(run({"board": next_board}, {**next_dots, field: value}), {"dots.json"}, field)
+            self.assertEqual(run({"board": next_board}, next_dots), {"dots.json"}, field)
+        self.write("board", next_board, age=59)
+        self.write("dots", next_dots, age=61)
+        final = "2026-12-20T00:01:10+00:00"
+        self.assertEqual(run({"board": {**board, "time": final}}, {**dots, "time": final}), {"dots.json"})
+        self.assertEqual(self.read("dots")["time"], final)
+        self.assertEqual(run(OSError(), OSError()), everything)
+        self.assertTrue(self.read("board")["error"] and self.read("dots")["error"])
+        self.assertEqual(run(OSError(), OSError()), set())
+        self.assertEqual(run({"board": next_board}, next_dots), everything)
+        self.assertNotIn("error", self.read("board"))
+
+    def test_board_keeps_recorded_live_points(self):
+        history, meter = self.root / "history.json", self.meters / "board.json"
+        minute = 60000
+        points = [dict(at="2026-12-20T00:00:00Z", o=1, r=0, b=0)]
+        history.write_text(json.dumps(dict(points=points)))
+        live = [[self.at + 10000, 2, 1], [self.at + 20000, 3, 1]]
+        prior = dict(time="2026-12-20T00:00:20+00:00", period=86400000, open=3, running=1, blocked=7,
+                     boardHistory=live)
+        meter.write_text(json.dumps(prior))
+        board = collect.fetch_board(history, None, meter)["board"]
+        self.assertEqual(board["boardHistory"], [[self.at, 1, 0], *live])
+        self.assertEqual((board["time"], board["open"], board["blocked"]), (prior["time"], 3, 7))
+        points.append(dict(at="2026-12-20T00:15:00Z", o=0, r=0, b=0))
+        history.write_text(json.dumps(dict(points=points)))
+        board = collect.fetch_board(history, None, meter)["board"]
+        self.assertEqual(board["boardHistory"], [[self.at, 1, 0], *live, [self.at + 15 * minute, 0, 0]])
+        # board-history rewrites its file in place.
+        history.write_text('{"points":[{"at"')
+        self.assertEqual(collect.fetch_board(history, None, meter)["board"]["boardHistory"], live)
+        with self.assertRaises(ValueError):
+            collect.fetch_board(history, None)
+        history.write_text(json.dumps(dict(points=points)))
+        meter.write_text("{}")
+        self.assertEqual(len(collect.fetch_board(history, None, meter)["board"]["boardHistory"]), 2)
+
+
+class SysmonTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "sysmon"
+        (self.root / "meters").mkdir()
+        for name in ("sys.stderr", "time.sleep"):
+            item = patch(f"collect.{name}")
+            item.start()
+            self.addCleanup(item.stop)
+
+    @staticmethod
+    def probe(busy, idle, available=600):
+        return (f"cpu  {busy} 0 0 {idle} 0 0 0 0 9 9\nMemTotal: 1000 kB\nMemFree: 1 kB\n"
+                f"MemAvailable: {available} kB\n")
+
+    def read(self, key):
+        return json.loads((self.root / f"meters/{key}.json").read_text())
+
+    def test_cpu_uses_the_interval_between_ticks(self):
+        with (patch("collect.time.monotonic") as clock, patch("collect.now") as now):
+            responses = [self.probe(100, 100), self.probe(125, 175, 577), self.probe(175, 225),
+                         self.probe(10, 10), self.probe(20, 10)]
+            monitor = collect.HostMonitor("helios", lambda: responses.pop(0), self.root)
+            clock.return_value, now.return_value = 0, "2026-12-20T00:00:00+00:00"
+            monitor.tick()
+            self.assertEqual(monitor.latest, (25.0, 42.3))
+            self.assertEqual((self.read("heliosMem")["left"], self.read("heliosMem")["usedPercent"]), (57.7, 42.3))
+            clock.return_value, now.return_value = 10, "2026-12-20T00:00:10+00:00"
+            monitor.tick()
+            self.assertEqual(monitor.latest[0], 50.0)
+            clock.return_value, now.return_value = 20, "2026-12-20T00:00:20+00:00"
+            monitor.tick()  # A reboot resets the counters.
+            self.assertEqual(monitor.latest[0], 100.0)
+        cpu = self.read("heliosCpu")
+        at = collect.ms("2026-12-20T00:00:00+00:00")
+        self.assertEqual(cpu["history"], [[at, 75.0, None], [at + 10000, 50.0, None], [at + 20000, 0.0, None]])
+        self.assertEqual((cpu["period"], cpu["left"], cpu["usedPercent"]), (3600000, 0.0, 100.0))
+
+    def test_offline_keeps_history_and_recovers(self):
+        monitor = collect.HostMonitor("eos", None, self.root)
+        with (patch.object(monitor, "sample", side_effect=[(20, 40), subprocess.TimeoutExpired("ssh", 8),
+                                                            OSError(), (30, 40)]),
+              patch("collect.now", side_effect=["2026-12-20T00:00:00+00:00", "2026-12-20T01:30:00+00:00"])):
+            monitor.tick()
+            online = self.read("eosCpu")
+            monitor.tick()
+            self.assertIs(monitor.latest, False)
+            self.assertEqual(self.read("eosCpu"), {**online, "error": True, "offline": True})
+            mtime = (self.root / "meters/eosCpu.json").stat().st_mtime_ns
+            monitor.tick()
+            self.assertEqual((self.root / "meters/eosCpu.json").stat().st_mtime_ns, mtime)
+            monitor.tick()
+        cpu = self.read("eosCpu")
+        self.assertNotIn("error", cpu)
+        self.assertNotIn("offline", cpu)
+        self.assertEqual([row[1] for row in cpu["history"]], [80, 70])
+
+    def test_history_is_limited_to_an_hour_of_points(self):
+        monitor = collect.HostMonitor("helios", None, self.root)
+        base = dt.datetime(2026, 12, 20, tzinfo=dt.UTC)
+        stamps = [(base + dt.timedelta(seconds=10 * i)).isoformat() for i in range(400)]
+        with (patch.object(monitor, "sample", side_effect=[(i % 90, 40) for i in range(400)]),
+              patch("collect.now", side_effect=stamps)):
+            for _ in stamps:
+                monitor.tick()
+        history = self.read("heliosCpu")["history"]
+        self.assertEqual(len(history), 360)
+        self.assertEqual(history[-1][0], collect.ms(stamps[-1]))
+        self.assertEqual(len(self.read("heliosMem")["history"]), 3)  # Anchor, first and last.
+
+    def test_eos_probe_reuses_one_connection(self):
+        with (patch.dict(os.environ, XDG_RUNTIME_DIR="/run/user/7"),
+              patch("collect.subprocess.run") as run):
+            collect.read_eos()
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], "ssh")
+        self.assertEqual(command[-2:], [collect.SYSMON_EOS, collect.SYSMON_PROBE])
+        self.assertLessEqual({
+            "ControlMaster=auto", "ControlPath=/run/user/7/sysmon-eos-%r@%h:%p", "ControlPersist=120",
+            "ConnectTimeout=5", "BatchMode=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3",
+        }, set(command))
+        self.assertIs(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_widget_files_keep_their_schema(self):
+        self.state.mkdir()
+        old = {"cpu": list(range(60)), "mem": [40] * 60}
+        (self.state / "history.json").write_text(json.dumps(dict(helios=old, eos=old)))
+        content = json.loads(collect.write_sysmon(self.state, {"helios": (12.5, 41.4), "eos": False}))
+        self.assertEqual(list(content), ["updated_at", "hosts"])
+        self.assertRegex(content["updated_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        cpu, mem = [*range(1, 60), 13], [40] * 59 + [41]
+        self.assertEqual(content["hosts"], {
+            "helios": dict(online=True, cpu=13, mem=41, cpu_hist=cpu, mem_hist=mem),
+            "eos": dict(online=False, cpu=None, mem=None, cpu_hist=old["cpu"], mem_hist=old["mem"]),
+        })
+        self.assertEqual(json.loads((self.state / "latest.json").read_text()), content)
+        self.assertEqual(json.loads((self.state / "history.json").read_text()),
+                         dict(helios=dict(cpu=cpu, mem=mem), eos=old))
+
+    def test_widget_updates_once_a_minute_without_blocking(self):
+        release, started = threading.Event(), threading.Event()
+        published = []
+
+        def publish(content):
+            published.append(content)
+            started.set()
+            release.wait(5)
+
+        latest = {"helios": (1, 2), "eos": (3, 4)}
+        with patch("collect.publish_sysmon", publish), patch("collect.time.time") as clock:
+            clock.return_value = 30
+            widget = collect.SysmonWidget(self.state)
+            widget.tick(latest)
+            self.assertFalse(self.state.exists())  # A restart adds no point within the same minute.
+            clock.return_value = 60
+            widget.tick({**latest, "eos": None})
+            self.assertFalse(self.state.exists())
+            for second in range(60, 120, 10):
+                clock.return_value = second
+                widget.tick(latest)
+            self.assertTrue(started.wait(5))
+            clock.return_value = 120
+            widget.tick(latest)  # The first PATCH is still running.
+            release.set()
+            widget.publisher.join(5)
+            clock.return_value = 180
+            widget.tick(latest)
+            widget.publisher.join(5)
+        self.assertEqual(len(published), 2)
+        self.assertEqual(json.loads(published[-1])["hosts"]["helios"]["cpu_hist"], [1, 1, 1])
+
+    @patch("collect.subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 45))
+    def test_publish_payload(self, run):
+        collect.publish_sysmon("content")
+        self.assertEqual(run.call_args.args[0][:5],
+                         ["gh", "api", "-X", "PATCH", "/gists/f6cf98f8e322b653534ac9af2e1eb38b"])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]),
+                         {"files": {"sysmon.json": {"content": "content"}}})
+        self.assertTrue(run.call_args.kwargs["timeout"] < 60)
+
+    def test_seed_fills_only_missing_meters(self):
+        self.state.mkdir()
+        host = dict(online=True, cpu=20, mem=40, cpu_hist=[10, 20], mem_hist=[40, 40])
+        (self.state / "latest.json").write_text(json.dumps(dict(
+            updated_at="2026-12-20T00:00:00Z", hosts=dict(helios=host, eos=host))))
+        (self.root / "meters/eosCpu.json").write_text('{"left":1}')
+        collect.seed_sysmon(self.root, self.state)
+        self.assertEqual(self.read("eosCpu"), {"left": 1})
+        self.assertEqual([row[1] for row in self.read("heliosCpu")["history"]], [90, 80])
+
+
 class DashboardTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1128,3 +1513,89 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(body), self.body)
         self.assertEqual(len(self.server.cache), 64)
         self.assertNotIn("0.json", [key[0] for key in self.server.cache])
+
+    def write_meters(self, **items):
+        directory = self.root / "meters"
+        directory.mkdir(exist_ok=True)
+        for key, (mtime, item) in items.items():
+            temp = directory / f"{key}.tmp"
+            temp.write_text(item if isinstance(item, str) else json.dumps(item))
+            os.utime(temp, ns=(mtime, mtime))
+            temp.replace(directory / f"{key}.json")
+
+    def changes(self, since=None, **headers):
+        response, body = self.request("/changes" + ("" if since is None else f"?since={since}"), **headers)
+        if response.headers["Content-Encoding"] == "gzip":
+            body = gzip.decompress(body)
+        return response, json.loads(body) if body else None
+
+    def test_changes_returns_only_newer_meters(self):
+        base = 1797890000123456789
+        rows = [[i, i, None] for i in range(100)]
+        # The offsets sort differently as text than as instants.
+        items = dict(claude=dict(time="2026-12-20T00:30:00+00:00", history=rows),
+                     exa=dict(time="2026-12-20T09:00:00+09:00", balance=1), dots=dict(time="bad", jobs=0))
+        self.write_meters(claude=(base, items["claude"]), exa=(base + 5, items["exa"]), dots=(base + 2, items["dots"]),
+                          broken=(base + 99, "{"), scalar=(base + 99, "1"))
+        version = str(base + 5)
+        for since in (None, 0, "", "x", -1, "1.5", "%F0%9F"):
+            response, data = self.changes(since)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["ETag"], f'"{version}"')
+            self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
+            self.assertEqual(data, {"ver": version, "at": items["claude"]["time"], "items": items})
+        for since, headers in ((version, {}), (base + 6, {}), (None, {"If-None-Match": f'W/"{version}"'}),
+                               (0, {"If-None-Match": f'"{version}"'})):
+            response, data = self.changes(since, **headers)
+            self.assertEqual((response.status, response.headers["Content-Length"], data), (304, "0", None))
+            self.assertEqual(response.headers["ETag"], f'"{version}"')
+
+        items["claude"] = dict(time="2026-12-20T00:40:00+00:00", history=rows + [[100, 0, None]])
+        self.write_meters(claude=(base + 10, items["claude"]))
+        response, data = self.changes(version, **{"Accept-Encoding": "gzip"})
+        self.assertEqual(response.headers["Content-Encoding"], "gzip")
+        self.assertEqual(data, {"ver": str(base + 10), "at": items["claude"]["time"],
+                                "items": {"claude": items["claude"]}})
+        self.assertEqual(self.changes(base + 10)[0].status, 304)
+        head, empty = self.request("/changes", method="HEAD")
+        self.assertEqual((head.status, empty), (200, b""))
+        self.assertGreater(int(head.headers["Content-Length"]), 256)
+
+    def test_unchanged_meters_are_not_read_again(self):
+        self.write_meters(claude=(10, {}), exa=(20, {}))
+        with patch.object(self.server, "open_file", wraps=self.server.open_file) as open_file:
+            self.changes()
+            self.assertEqual(open_file.call_count, 2)
+            self.changes()
+            self.assertEqual(open_file.call_count, 2)
+            self.write_meters(exa=(30, {"left": 1}))
+            self.assertEqual(self.changes(20)[1]["items"], {"exa": {"left": 1}})
+            self.assertEqual(open_file.call_count, 3)
+            (self.root / "meters/exa.json").unlink()
+            self.assertEqual(self.changes()[1]["items"], {"claude": {}})
+
+    def test_late_rename_with_an_older_mtime_is_still_delivered(self):
+        self.write_meters(claude=(10, {"left": 1}), exa=(20, {}))
+        self.assertEqual(self.changes()[1]["ver"], "20")
+        self.write_meters(claude=(15, {"left": 2}))
+        data = self.changes(20)[1]
+        self.assertEqual(data["items"], {"claude": {"left": 2}})
+        self.assertEqual(self.changes(data["ver"])[0].status, 304)
+
+    def test_changes_without_meters(self):
+        self.assertEqual(self.changes()[1], {"ver": "0", "at": "", "items": {}})
+
+    def test_summary_is_built_from_meters(self):
+        static = {"at": "static", "items": {}}
+        (self.root / "summary.json").write_text(json.dumps(static))
+        self.assertEqual(json.loads(self.request("/summary.json")[1]), static)
+        stamp = "2026-12-20T00:00:00Z"
+        self.write_meters(**{field: (10 + i, {"time": stamp, field: [[1, 2]]})
+                             for i, field in enumerate(collect.HISTORY_KEYS)})
+        response, body = self.request("/summary.json")
+        self.assertEqual(json.loads(body), {"ver": "16", "at": stamp,
+                                            "items": {field: {"time": stamp} for field in collect.HISTORY_KEYS}})
+        self.assertEqual(response.headers["ETag"], '"16"')
+        response, body = self.request("/summary.json", **{"If-None-Match": '"16"'})
+        self.assertEqual((response.status, body), (304, b""))
+        self.assertEqual(json.loads(self.request("/meters/history.json")[1])["history"], [[1, 2]])
