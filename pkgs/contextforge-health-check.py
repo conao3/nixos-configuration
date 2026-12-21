@@ -198,7 +198,7 @@ PROBES: list[dict[str, Any]] = [
     {"name": "google-calendar-personal", "tool": "google-calendar-personal-list-calendars", "allow_dlp": True},
     {"name": "google-calendar-work", "tool": "google-calendar-work-list-calendars", "allow_dlp": True},
     {"name": "freee", "tool": "freee-freee-auth-status"},
-    {"name": "clickup", "tool": "clickup-clickup-get-profile"},
+    {"name": "clickup", "tool": "clickup-clickup-get-user"},
     {"name": "t3code-helios", "tool": "t3code-helios-t3-environment-links"},
     {"name": "sanchoris", "tool": "sanchoris-sanchoris-list-projects"},
     {"name": "devin", "tool": "devin-devin-list-integrations", "args": {"filter": "installed"}},
