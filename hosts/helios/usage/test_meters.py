@@ -555,6 +555,44 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.fetch_fish_audio(key)
 
+    def test_sysmon_local_history(self):
+        path = self.root / "latest.json"
+        host = dict(online=True, mem=42.38, cpu=80, mem_hist=list(range(62)), cpu_hist=[0, 80])
+        path.write_text(json.dumps(dict(updated_at=self.stamp, hosts=dict(eos=host, helios=host))))
+        with patch("collect.get") as get:
+            samples = collect.fetch_sysmon(path)
+            get.assert_not_called()
+        at = collect.ms(self.stamp)
+        for prefix in ("eos", "helios"):
+            mem = samples[prefix + "Mem"]
+            self.assertEqual(mem["left"], 57.62)
+            self.assertEqual(mem["usedPercent"], 42.4)
+            self.assertEqual(mem["period"], 3600000)
+            self.assertIsNone(mem["reset"])
+            self.assertEqual(mem["history"], [
+                [at - (59 - i) * 60000, 98 - i if i < 59 else 57.62, None] for i in range(60)
+            ])
+            self.assertEqual(samples[prefix + "Cpu"]["history"], [[at - 60000, 100, None], [at, 20, None]])
+
+    @patch("collect.get")
+    def test_sysmon_missing_file_uses_gist(self, get):
+        get.return_value = dict(updated_at=self.stamp, hosts=dict(helios=dict(online=True, mem=10, cpu=20)))
+        samples = collect.fetch_sysmon(self.root / "latest.json")
+        get.assert_called_once_with("gh", "gist", "view", collect.SYSMON_GIST_ID, "--raw", "--filename", "sysmon.json")
+        self.assertEqual(samples["heliosCpu"]["history"], [[collect.ms(self.stamp), 80, None]])
+        self.assertEqual(samples["eosMem"], {"offline": True})
+
+    def test_sysmon_invalid_percentages(self):
+        path = self.root / "latest.json"
+        for field in ("mem", "cpu", "mem_hist", "cpu_hist"):
+            for value in (-1, 101, float("nan")):
+                with self.subTest(field=field, value=value):
+                    host = dict(online=True, mem=10, cpu=20)
+                    host[field] = [value] if field.endswith("_hist") else value
+                    path.write_text(json.dumps(dict(updated_at=self.stamp, hosts=dict(eos=host))))
+                    with self.assertRaises(ValueError):
+                        collect.fetch_sysmon(path)
+
     def test_failed_fetch_preserves_previous_samples(self):
         widget = self.root / "widget"
         widget.write_text(" ".join(
@@ -571,8 +609,16 @@ class ApiTests(unittest.TestCase):
         for name in (*retired, "orphan"):
             (directory / f"{name}.json").touch()
         (directory / "inflight.tmp").touch()
+        latest = self.root / "latest.json"
+        host = dict(online=True, mem=40, cpu=20, cpu_hist=[5, 20])
+        latest.write_text(json.dumps(dict(updated_at=self.stamp, hosts=dict(eos=host, helios=host))))
+        online = collect.fetch_sysmon(latest)
+        latest.write_text(json.dumps(dict(updated_at=self.stamp, hosts=dict(
+            eos=dict(online=False), helios={**host, "cpu": 50}))))
+        offline = collect.fetch_sysmon(latest)
         self.api.side_effect = OSError()
-        with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
+        with (patch("collect.fetch_sysmon", side_effect=[online, offline, online, online]),
+              patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browsers"), patch("collect.update_duet"),
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
@@ -600,11 +646,18 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(first["gcpAttempt"], 10000)
             clock.return_value += 55 * 60 - 1
             collect.update(widget, self.output, None)
+            updated = json.loads(self.output.read_text())["items"]
+            for key in ("eosMem", "eosCpu"):
+                self.assertEqual(updated[key], {**online[key], "error": True, "offline": True})
+            for key in ("heliosMem", "heliosCpu"):
+                self.assertEqual(updated[key], offline[key])
             gcp.assert_called_once()
             gcp.side_effect = OSError()
             clock.return_value += 1
             collect.update(widget, self.output, None)
             failed = json.loads(self.output.read_text())
+            for key in ("eosMem", "eosCpu"):
+                self.assertEqual(failed["items"][key], online[key])
             self.assertEqual(failed["gcpAttempt"], clock.return_value)
             self.assertEqual(failed["items"]["gcp"], {**first["items"]["gcp"], "error": True})
             collect.update(widget, self.output, None)

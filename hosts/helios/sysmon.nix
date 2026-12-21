@@ -56,9 +56,10 @@ let
 
     hist=$(echo "$next" | jq -c '{helios: {cpu: .helios.cpu_hist, mem: .helios.mem_hist},
                                  eos: {cpu: .eos.cpu_hist, mem: .eos.mem_hist}}')
-    echo "$hist" > "$state"
+    printf '%s\n' "$hist" > "$state_dir/history.tmp" && mv "$state_dir/history.tmp" "$state"
 
     pub=$(echo "$next" | jq -c --arg now "$now" '{updated_at: $now, hosts: .}')
+    printf '%s\n' "$pub" > "$state_dir/latest.tmp" && mv "$state_dir/latest.tmp" "$state_dir/latest.json"
     payload=$(jq -cn --arg content "$pub" '{files: {"sysmon.json": {content: $content}}}')
     echo "$payload" | gh api -X PATCH "/gists/${gistId}" --input - >/dev/null
   '';

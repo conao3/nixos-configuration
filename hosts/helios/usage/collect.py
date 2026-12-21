@@ -68,6 +68,52 @@ def ms(text):
     return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
 
 
+SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
+SYSMON_GIST_ID = "f6cf98f8e322b653534ac9af2e1eb38b"
+SYSMON_KEYS = ("eosMem", "eosCpu", "heliosMem", "heliosCpu")
+
+
+def fetch_sysmon(latest_path=SYSMON_LATEST_PATH):
+    try:
+        data = json.loads(latest_path.read_text())
+    except FileNotFoundError:
+        data = get("gh", "gist", "view", SYSMON_GIST_ID, "--raw", "--filename", "sysmon.json")
+    if not isinstance(data, dict) or not isinstance(data.get("updated_at"), str):
+        raise ValueError("Invalid sysmon timestamp")
+    at = ms(data["updated_at"])
+    hosts = data.get("hosts")
+    if not isinstance(hosts, dict):
+        raise ValueError("Invalid sysmon hosts")
+
+    def headroom(value):
+        used = float(value)
+        if not math.isfinite(used) or not 0 <= used <= 100:
+            raise ValueError("Invalid sysmon percentage")
+        return round(100 - used, 2)
+
+    samples = {}
+    for host in ("eos", "helios"):
+        entry = hosts.get(host)
+        for field, suffix in (("mem", "Mem"), ("cpu", "Cpu")):
+            key = host + suffix
+            if not isinstance(entry, dict) or not entry.get("online"):
+                samples[key] = {"offline": True}
+                continue
+            used = float(entry[field])
+            left = headroom(used)
+            values = entry.get(f"{field}_hist") or [used]
+            if not isinstance(values, list):
+                raise ValueError("Invalid sysmon history")
+            history = [
+                [at - (len(values) - 1 - i) * 60000, headroom(value), None]
+                for i, value in enumerate(values)
+            ][-60:]
+            history[-1][1] = left
+            samples[key] = dict(time=data["updated_at"], reset=None, period=3600000,
+                                left=left, usedPercent=round(used, 1), history=history)
+    return samples
+
+
 def record(items, key, sample):
     # Each row keeps the reset collected with it, so past rows keep their cycle.
     at = ms(sample["time"])
@@ -540,6 +586,7 @@ BROWSER_GROUPS = (
     ("promoAttempt", "duet", ("duetWeek", "duetDay")),
 )
 ACTIVE_KEYS = {
+    *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "kaggleGpu", "gcp", "duet",
@@ -675,6 +722,7 @@ def update(widget, output, script):
             for name, gist in sources.items()
         }
         futures[("boundlessRate", "boundlessBucket")] = pool.submit(fetch_boundless, output)
+        futures[SYSMON_KEYS] = pool.submit(fetch_sysmon)
         futures[("nexus",)] = pool.submit(fetch_nexus)
         futures[("vercelGateway",)] = pool.submit(fetch_vercel_gateway)
         for key, path in (("awsPersonal", AWS_CONAO3_CREDS_PATH), ("awsCompany", AWS_SANCODE_CREDS_PATH)):
@@ -695,7 +743,10 @@ def update(widget, output, script):
             try:
                 result = future.result()
                 for name in keys:
-                    if name == "dots":
+                    if name in SYSMON_KEYS and result[name].get("offline"):
+                        if name in items:
+                            items[name].update(error=True, offline=True)
+                    elif name == "dots" or name in SYSMON_KEYS:
                         items[name] = result[name]
                     else:
                         record(items, name, result[name])
