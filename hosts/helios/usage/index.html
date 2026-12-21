@@ -574,8 +574,8 @@
       { name: "Meta", rows: [["muse", "Muse", "週間"]] },
       { name: "Cognition", rows: [["devin", "Devin", "週間"]] },
       { name: "AWS", rows: [
-        ["awsPersonal", "個人", "予算"],
-        ["awsCompany", "会社", "予算"],
+        ["awsPersonal", "Main", "予算"],
+        ["awsCompany", "Sub", "予算"],
       ] },
       { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
@@ -661,11 +661,11 @@
       },
       awsPersonal: {
         kind: "aws",
-        about: "個人用 AWS の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+        about: "AWS (Main) の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
       },
       awsCompany: {
         kind: "aws",
-        about: "会社用 AWS の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+        about: "AWS (Sub) の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
       },
       modal: {
         kind: "promo",
