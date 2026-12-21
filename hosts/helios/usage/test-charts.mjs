@@ -184,7 +184,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     "Fireworks", "Vercel", "Exa", "AWS", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
-    Host: ["eosMem", "eosCpu", "heliosMem", "heliosCpu"],
+    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem"],
     Anthropic: ["duetDay", "duetWeek", "claude"],
     Google: [
       "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek", "googleAiCredits",
