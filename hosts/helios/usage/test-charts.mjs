@@ -573,9 +573,9 @@ test("Colab shows carried units, current assignments and the low balance thresho
 test("Board shows Open and Running on a shared scale in one chart", () => {
   const d = { time: iso(end), open: 4, running: 1, blocked: 2, boardHistory: [[end - hour, 2, 3]] };
   const m = page.buildMeters({ board: d }).board;
-  assert(page.cell(m).includes("Open / Run"));
-  assert.equal(m.value.replace(/<[^>]+>/g, ""), "4 / 1");
-  assert.match(m.extra, /Open 4.*Running 1.*Blocked 2/);
+  assert(page.cell(m).includes("Run / Open"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "1 / 4");
+  assert.match(m.extra, /Running 1.*Open 4.*Blocked 2/);
   assert.doesNotMatch(page.buildMeters({ board: { ...d, blocked: 0 } }).board.extra, /Blocked/);
   for (const markup of [page.cell(m), page.focusItem(m, false)]) {
     assert.equal(markup.match(/<svg/g).length, 1);
