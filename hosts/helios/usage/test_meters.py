@@ -181,7 +181,7 @@ class ApiTests(unittest.TestCase):
         return {"created_at": at.isoformat(), "status": "succeeded", "cost": "0",
                 "model": "glm-5.3-flash", "input_tokens": 1000000, **changes}
 
-    def test_refill_and_paginated_rolling_total(self):
+    def test_refill_and_paginated_spend_rate(self):
         self.api.side_effect = [
             {"plan": {"name": "Max Unlimited", "status": "active"}},
             self.catalog,
@@ -193,20 +193,17 @@ class ApiTests(unittest.TestCase):
             ]},
             {"has_more": False, "data": [
                 self.row(900, input_tokens=4000000),  # empty the jar
-                self.row(86400), self.row(86401),
+                self.row(1800),
             ]},
         ]
         data = collect.fetch_boundless(self.output)
         # $0.50 refills between requests, then $0.25 after the second burst.
-        hour = data["boundlessHour"]
-        self.assertEqual(hour["used"], 2.75)
-        self.assertEqual(hour["fullAt"], "2026-12-21T12:55:00+00:00")
-        self.assertEqual(hour["limit"], hour["refill"])
-        day = data["boundlessDay"]
-        self.assertEqual((day["used"], day["limit"], day["rolling"]), (5.75, 72, True))
-        for item in (day, hour):
-            self.assertIsNone(item["reset"])
-        start = collect.ms(self.stamp) // 1000 - 86400
+        common = dict(time=self.stamp, reset=None, period=5 * 3600000, refill=3)
+        self.assertEqual(data["boundlessBucket"], dict(
+            **common, used=2.75, limit=3, fullAt="2026-12-21T12:55:00+00:00"))
+        # Include the $4 burst exactly 15 minutes ago, excluding the earlier $1.
+        self.assertEqual(data["boundlessRate"], dict(**common, rate=19, rateWindow=15))
+        start = collect.ms(self.stamp) // 1000 - 6 * 3600
         for n in (1, 2):
             url, key = self.api.call_args_list[n + 1].args
             self.assertTrue(url.endswith(f"requests?start={start}&limit=100&page={n}"))
@@ -221,15 +218,34 @@ class ApiTests(unittest.TestCase):
             {"data": [self.row(7200, model="a/shared", cached_tokens=2000000)]},
         ]
         data = collect.fetch_boundless(self.output)
-        hour = data["boundlessHour"]
-        self.assertEqual((hour["used"], hour["limit"]), (0, 9))
-        self.assertNotIn("fullAt", hour)
-        day = data["boundlessDay"]
-        self.assertEqual((day["used"], day["limit"]), (4, 216))
+        bucket = data["boundlessBucket"]
+        self.assertEqual((bucket["used"], bucket["limit"], bucket["refill"]), (0, 9, 9))
+        self.assertNotIn("fullAt", bucket)
+        rate = data["boundlessRate"]
+        self.assertEqual((rate["rate"], rate["refill"]), (0, 9))
         self.api.side_effect = OSError()
         with patch("collect.time.time", return_value=cache.stat().st_mtime + 21601):
             self.assertIn("glm-5.3-flash", collect.boundless_rates(cache))
         self.assertEqual(self.api.call_count, 3)
+
+    def test_older_request_only_affects_bucket(self):
+        self.api.side_effect = [
+            {"plan": {"tier": 200, "status": "active"}},
+            self.catalog,
+            {"data": [self.row(1200, input_tokens=2000000), self.row(0)]},
+        ]
+        data = collect.fetch_boundless(self.output)
+        self.assertEqual(data["boundlessRate"]["rate"], 4)
+        self.assertEqual(data["boundlessBucket"]["used"], 2)
+
+    def test_record_spend_rate(self):
+        at = collect.ms(self.stamp)
+        period = 5 * 3600000
+        first = [at - 2 * period, 3, None]
+        items = {"rate": {"rateHistory": [[first[0] - 1, 5, None], first]}}
+        for rate in (7, 2.3456):
+            record(items, "rate", dict(time=self.stamp, period=period, rate=rate, reset=None))
+        self.assertEqual(items["rate"]["rateHistory"], [first, [at, 2.3456, None]])
 
     def test_reject_inactive_or_unsupported_plan(self):
         for plan in [{"status": "ended", "tier": 200}, {"status": "active", "tier": 1}]:
@@ -270,7 +286,7 @@ class ApiTests(unittest.TestCase):
             f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
-        keys = ("boundlessHour", "boundlessDay", "nexus")
+        keys = ("boundlessRate", "boundlessBucket", "nexus")
         self.output.write_text(json.dumps({"items": {k: {"time": self.stamp} for k in keys}}))
         self.api.side_effect = OSError()
         with (patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
