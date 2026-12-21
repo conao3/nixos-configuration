@@ -55,6 +55,23 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 [m["modelId"] for m in new["models"]["availableModels"]], list(catalog)
             )
 
+    def test_session_new_persists_cwd(self):
+        messages = [
+            {"id": 1, "method": "initialize"},
+            {"id": 2, "method": "session/new", "params": {"cwd": "/home/conao/agent-hub"}},
+        ]
+        result = subprocess.run(
+            [sys.executable, "-I", str(SOURCE / "agent.py"), "gemini"],
+            input="".join(json.dumps(m) + "\n" for m in messages),
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        sid = json.loads(result.stdout.splitlines()[1])["result"]["sessionId"]
+        resumed = agent.Session("gemini", sid)
+        self.assertEqual(resumed.state.get("cwd"), "/home/conao/agent-hub")
+
     def test_plan_and_non_text(self):
         state = {}
         text = "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n<user_request>\nhello\n</user_request>"
@@ -219,9 +236,61 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 target, {"providerInstanceId": "cwire_duet", "model": "duet"}
             )
-            with self.assertRaises(ValueError):
-                await s.delegate('{"delegate_task":[{"provider":"shell","task":"ls"}]}')
+            for invalid in (
+                '{"delegate_task":[{"provider":"shell","task":"ls"}]}',
+                '{"delegate_task":[{"task":"x","role":"unknown"}]}',
+                '{"delegate_task":[{"task":"x","isolation":"branch"}]}',
+                '{"delegate_task":[{"task":"x","extra":1}]}',
+            ):
+                with self.assertRaises(ValueError):
+                    await s.delegate(invalid)
             self.assertEqual(call.await_count, 2)
+
+    async def test_auto_routed_delegation_omits_target_and_capabilities(self):
+        s = agent.Session("gemini")
+        with patch.object(
+            agent,
+            "run",
+            AsyncMock(
+                side_effect=[
+                    {"structuredContent": {"taskId": "auto-1", "link": "[Fix](t3://1)"}},
+                    {"structuredContent": {"taskId": "auto-2"}},
+                ]
+            ),
+        ) as call:
+            reply = await s.delegate(
+                json.dumps(
+                    {
+                        "delegate_task": [
+                            {
+                                "task": "Implement feature X",
+                                "title": "Feature X",
+                                "role": "implementation",
+                                "isolation": "worktree",
+                            },
+                            {
+                                "provider": "auto",
+                                "task": "Review changes",
+                                "role": "review",
+                            },
+                        ]
+                    }
+                )
+            )
+            self.assertIn("Feature X: [Fix](t3://1)", reply)
+            self.assertIn("auto: auto-2", reply)
+            self.assertEqual(
+                [c.args[2] for c in call.call_args_list],
+                ["delegate_task", "delegate_task"],
+            )
+            first_payload = json.loads(call.call_args_list[0].kwargs["data"])
+            second_payload = json.loads(call.call_args_list[1].kwargs["data"])
+            self.assertNotIn("target", first_payload)
+            self.assertEqual(first_payload["title"], "Feature X")
+            self.assertEqual(first_payload["role"], "implementation")
+            self.assertEqual(first_payload["isolation"], "worktree")
+            self.assertNotIn("target", second_payload)
+            self.assertEqual(second_payload["role"], "review")
 
     async def test_gemini_receives_large_result_and_can_recover_last_notice(self):
         s = agent.Session("gemini")
@@ -292,17 +361,26 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             call.assert_not_awaited()
             call.side_effect = [
                 {
-                    "taskId": t,
+                    "taskId": a,
+                    "providerInstanceId": "claude_conao3",
+                    "model": "claude-opus-5-6",
+                    "status": "completed",
+                    "summary": "answer " + a,
+                },
+                {
+                    "taskId": b,
                     "providerInstanceId": "cwire_dots",
                     "status": "completed",
-                    "summary": "answer " + t,
-                }
-                for t in (a, b)
+                    "summary": "answer " + b,
+                },
             ]
             await send(batch)
             self.assertEqual(call.await_count, 2)
+            sent_batch = s.gemini.call_args.args[0]
+            self.assertIn("claude_conao3", sent_batch)
+            self.assertIn("claude-opus-5-6", sent_batch)
             for t in (a, b):
-                self.assertIn("answer " + t, s.gemini.call_args.args[0])
+                self.assertIn("answer " + t, sent_batch)
             s.gemini.reset_mock()
             call.side_effect = RuntimeError("failed")
             await send(notice)
@@ -463,12 +541,18 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompt.count("@Sanmemory"), 1)
             self.assertNotIn(agent.CONTEXTFORGE, prompt)
             self.assertTrue(prompt.endswith(text))
-        prompt = await agent.provider_request("gemini", "こんにちは", True)
+        prompt = await agent.provider_request(
+            "gemini", "こんにちは", True, cwd="/home/conao/agent-hub"
+        )
         self.assertIn(agent.CONTEXTFORGE, prompt)
+        self.assertIn(f"host {agent.HOST}, cwd /home/conao/agent-hub", prompt)
         self.assertIn("shell-helios", prompt)
+        self.assertIn("sellaite-helios", prompt)
+        self.assertIn("t3code-helios", prompt)
         self.assertIn(agent.CONTEXTFORGE, agent.ORCHESTRATE)
-        self.assertIn("explicitly asks", agent.ORCHESTRATE)
-        self.assertIn('{"delegate_task":[{"provider":"dots"', agent.ORCHESTRATE)
+        self.assertIn("Proactively delegate", agent.ORCHESTRATE)
+        self.assertIn("Omit provider by default", agent.ORCHESTRATE)
+        self.assertIn('{"delegate_task":[', agent.ORCHESTRATE)
 
     async def test_delegation_scope(self):
         with patch.object(agent, "run", AsyncMock(return_value=RULES)):
