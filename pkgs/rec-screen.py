@@ -23,7 +23,7 @@ DEFAULT_AUDIO_SOURCE = "@DEFAULT_SOURCE@"
 GEMINI_VIDEO_LIMIT_BYTES = 20 * 1024 * 1024
 T3_FILE_LIMIT_BYTES = 50 * 1024 * 1024
 
-SUBCOMMANDS = frozenset({"start", "stop", "toggle", "copy-latest", "latest", "list"})
+SUBCOMMANDS = frozenset({"start", "stop", "toggle", "copy-latest", "latest", "list", "sources"})
 GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
 XRANDR_CURRENT_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)")
 
@@ -143,7 +143,7 @@ def build_ffmpeg_command(
     output: pathlib.Path,
     fps: int = DEFAULT_FPS,
     crf: int = DEFAULT_CRF,
-    audio_source: str | None = None,
+    audio_sources: Sequence[str] = (),
 ) -> list[str]:
     width, height, x, y = geometry
     gop = max(1, min(fps * 2, 30))
@@ -163,8 +163,9 @@ def build_ffmpeg_command(
         "-i",
         f"{display}+{x},{y}",
     ]
-    if audio_source:
-        cmd.extend(["-thread_queue_size", "1024", "-f", "pulse", "-i", audio_source])
+    sources = [src for src in audio_sources if src]
+    for src in sources:
+        cmd.extend(["-thread_queue_size", "1024", "-f", "pulse", "-i", src])
     cmd.extend(
         [
             "-vf",
@@ -183,10 +184,47 @@ def build_ffmpeg_command(
             "+faststart",
         ]
     )
-    if audio_source:
-        cmd.extend(["-c:a", "aac", "-ac", "1", "-b:a", "64k"])
-    else:
+    if not sources:
         cmd.append("-an")
+    elif len(sources) == 1:
+        cmd.extend(
+            [
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-af",
+                "aresample=48000:async=1:first_pts=0",
+                "-c:a",
+                "aac",
+                "-ac",
+                "1",
+                "-b:a",
+                "64k",
+            ]
+        )
+    else:
+        inputs_spec = "".join(f"[{idx}:a]" for idx in range(1, len(sources) + 1))
+        filter_expr = (
+            f"{inputs_spec}amix=inputs={len(sources)}:duration=longest:normalize=0,"
+            "aresample=48000:async=1:first_pts=0[aout]"
+        )
+        cmd.extend(
+            [
+                "-filter_complex",
+                filter_expr,
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-ac",
+                "1",
+                "-b:a",
+                "64k",
+            ]
+        )
     cmd.append(str(output))
     return cmd
 
@@ -308,6 +346,37 @@ def select_region_slop(
     return clamp_geometry(selected, detect_full_screen(display))
 
 
+def detect_default_monitor() -> str:
+    res = subprocess.run(
+        ["pactl", "get-default-sink"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sink = res.stdout.strip()
+    if not sink:
+        raise RuntimeError("could not determine default audio sink from pactl")
+    return sink if sink.endswith(".monitor") else f"{sink}.monitor"
+
+
+def resolve_audio_sources(args: argparse.Namespace) -> list[str]:
+    sources: list[str] = []
+    if args.system_audio_source:
+        sources.append(args.system_audio_source)
+    elif args.system_audio:
+        sources.append(detect_default_monitor())
+    if args.audio_source:
+        sources.append(args.audio_source)
+    elif args.audio:
+        sources.append(DEFAULT_AUDIO_SOURCE)
+    return sources
+
+
+def run_sources() -> int:
+    res = subprocess.run(["pactl", "list", "short", "sources"], check=False)
+    return res.returncode
+
+
 def detect_full_screen(display: str) -> tuple[int, int, int, int]:
     res = subprocess.run(
         ["xrandr", "--current"],
@@ -372,11 +441,7 @@ def run_start(args: argparse.Namespace, *, state_path: pathlib.Path | None = Non
     out_dir.mkdir(parents=True, exist_ok=True)
     output = next_output_path(out_dir)
 
-    audio_source: str | None = None
-    if args.audio_source:
-        audio_source = args.audio_source
-    elif args.audio:
-        audio_source = DEFAULT_AUDIO_SOURCE
+    audio_sources = resolve_audio_sources(args)
 
     cmd = build_ffmpeg_command(
         display=display,
@@ -384,7 +449,7 @@ def run_start(args: argparse.Namespace, *, state_path: pathlib.Path | None = Non
         output=output,
         fps=args.fps,
         crf=args.crf,
-        audio_source=audio_source,
+        audio_sources=audio_sources,
     )
 
     print(f"output: {output} (Ctrl-C or `rec-screen stop` to stop)")
@@ -514,12 +579,23 @@ def add_record_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--audio",
+        "--mic",
+        dest="audio",
         action="store_true",
         help="include default microphone audio (mono AAC 64k)",
     )
     parser.add_argument(
         "--audio-source",
-        help="PulseAudio/PipeWire audio source name (implies --audio)",
+        help="PulseAudio/PipeWire microphone/audio source name (implies --audio)",
+    )
+    parser.add_argument(
+        "--system-audio",
+        action="store_true",
+        help="include default output sink monitor audio (mono AAC 64k)",
+    )
+    parser.add_argument(
+        "--system-audio-source",
+        help="PulseAudio/PipeWire monitor source name (implies --system-audio)",
     )
     parser.add_argument(
         "--display",
@@ -593,6 +669,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_list.add_argument("-n", "--limit", type=int, default=10, help="max entries (default: 10)")
 
+    sub.add_parser("sources", help="list PulseAudio/PipeWire audio sources (pactl)")
+
     return parser
 
 
@@ -624,6 +702,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_copy_latest(args)
     if args.command == "list":
         return run_list(args)
+    if args.command == "sources":
+        return run_sources()
     parser.error(f"unknown command: {args.command}")
     return 2
 

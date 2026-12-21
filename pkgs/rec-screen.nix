@@ -2,6 +2,7 @@
   writeShellApplication,
   ffmpeg-full,
   libnotify,
+  pulseaudio,
   python3,
   slop,
   xclip,
@@ -12,6 +13,7 @@ writeShellApplication {
   runtimeInputs = [
     ffmpeg-full
     libnotify
+    pulseaudio
     python3
     slop
     xclip
