@@ -67,6 +67,7 @@
               "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI3__sink"
             ];
       };
+      rec-screen = pkgs.callPackage ../pkgs/rec-screen.nix { };
       [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.cli;
       [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
@@ -213,6 +214,7 @@
         qdirstat
         qpdfview
         rec-audio
+        rec-screen
         seahorse
         slack
         speak

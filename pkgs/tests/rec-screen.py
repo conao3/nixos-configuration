@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Unit tests for rec-screen.py."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime
+from unittest import mock
+
+TOOL_PATH = pathlib.Path(__file__).resolve().parents[1] / "rec-screen.py"
+SPEC = importlib.util.spec_from_file_location("rec_screen", TOOL_PATH)
+assert SPEC is not None and SPEC.loader is not None
+rs = importlib.util.module_from_spec(SPEC)
+sys.modules["rec_screen"] = rs
+SPEC.loader.exec_module(rs)
+
+
+class GeometryAndParsingTests(unittest.TestCase):
+    def test_parse_geometry_valid(self) -> None:
+        self.assertEqual(rs.parse_geometry("1280x720+100+50"), (1280, 720, 100, 50))
+        self.assertEqual(rs.parse_geometry("  801x603+0+0\n"), (801, 603, 0, 0))
+
+    def test_parse_geometry_invalid(self) -> None:
+        for bad in ("", "1280x720", "0x720+0+0", "1280x0+0+0", "1280x720+-1+0"):
+            with self.assertRaises(ValueError):
+                rs.parse_geometry(bad)
+
+    def test_parse_xrandr_dimensions(self) -> None:
+        sample = (
+            "Screen 0: minimum 320 x 200, current 3840 x 2160, maximum 16384 x 16384\n"
+            "eDP-1 connected primary 3840x2160+0+0\n"
+        )
+        self.assertEqual(rs.parse_xrandr_dimensions(sample), (3840, 2160, 0, 0))
+
+    def test_normalize_argv(self) -> None:
+        self.assertEqual(rs.normalize_argv([]), ["start"])
+        self.assertEqual(rs.normalize_argv(["--fps", "30"]), ["start", "--fps", "30"])
+        self.assertEqual(rs.normalize_argv(["--help"]), ["--help"])
+        self.assertEqual(rs.normalize_argv(["copy-latest"]), ["copy-latest"])
+        self.assertEqual(rs.normalize_argv(["latest", "--path"]), ["latest", "--path"])
+        self.assertEqual(rs.normalize_argv(["toggle", "--full"]), ["toggle", "--full"])
+
+
+class FfmpegCommandTests(unittest.TestCase):
+    def test_default_command_silent_ai_friendly(self) -> None:
+        out = pathlib.Path("/tmp/20261221-124500.mp4")
+        cmd = rs.build_ffmpeg_command(
+            display=":0",
+            geometry=(1281, 721, 10, 20),
+            output=out,
+        )
+        self.assertIn("x11grab", cmd)
+        self.assertIn(":0+10,20", cmd)
+        self.assertIn("1281x721", cmd)
+        self.assertIn("scale=trunc(iw/2)*2:trunc(ih/2)*2", cmd)
+        self.assertIn("yuv420p", cmd)
+        self.assertIn("+faststart", cmd)
+        self.assertIn("-an", cmd)
+        self.assertNotIn("pulse", cmd)
+        self.assertEqual(cmd[cmd.index("-g") + 1], "30")
+        self.assertEqual(cmd[-1], str(out))
+
+    def test_command_with_audio_and_30fps(self) -> None:
+        out = pathlib.Path("/tmp/rec.mp4")
+        cmd = rs.build_ffmpeg_command(
+            display=":0.0",
+            geometry=(1920, 1080, 0, 0),
+            output=out,
+            fps=30,
+            crf=24,
+            audio_source="@DEFAULT_SOURCE@",
+        )
+        self.assertIn("pulse", cmd)
+        self.assertIn("@DEFAULT_SOURCE@", cmd)
+        self.assertIn("aac", cmd)
+        self.assertNotIn("-an", cmd)
+        self.assertEqual(cmd[cmd.index("-framerate") + 1], "30")
+        self.assertEqual(cmd[cmd.index("-g") + 1], "30")
+        self.assertEqual(cmd[cmd.index("-crf") + 1], "24")
+
+
+class RecordingFolderTests(unittest.TestCase):
+    def test_next_output_path_handles_collisions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp)
+            ts = datetime(2026, 12, 21, 12, 45, 0)
+            p1 = rs.next_output_path(out_dir, now=ts)
+            self.assertEqual(p1.name, "20261221-124500.mp4")
+            p1.write_bytes(b"a")
+            p2 = rs.next_output_path(out_dir, now=ts)
+            self.assertEqual(p2.name, "20261221-124500-1.mp4")
+
+    def test_find_latest_recording_ignores_empty_and_non_mp4(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp)
+            old = out_dir / "20261221-120000.mp4"
+            newest = out_dir / "20261221-120100.mp4"
+            empty = out_dir / "20261221-120200.mp4"
+            other = out_dir / "20261221-120300.txt"
+            old.write_bytes(b"111")
+            newest.write_bytes(b"222")
+            empty.write_bytes(b"")
+            other.write_bytes(b"333")
+            os.utime(old, (1_000, 1_000))
+            os.utime(newest, (2_000, 2_000))
+            os.utime(empty, (3_000, 3_000))
+            os.utime(other, (4_000, 4_000))
+
+            self.assertEqual(rs.find_latest_recording(out_dir), newest)
+            self.assertEqual(rs.find_recordings(out_dir), [newest, old])
+
+    def test_size_warning_thresholds(self) -> None:
+        self.assertIsNone(rs.size_warning(5 * 1024 * 1024))
+        self.assertIsNone(rs.size_warning(20 * 1024 * 1024))
+        self.assertIn("20 MiB", rs.size_warning(21 * 1024 * 1024) or "")
+        self.assertIn("50 MiB", rs.size_warning(51 * 1024 * 1024) or "")
+
+
+class ClipboardAndWorkflowTests(unittest.TestCase):
+    def test_copy_to_clipboard_uri_list_and_path_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = pathlib.Path(tmp) / "clip 1.mp4"
+            clip.write_bytes(b"mp4data")
+
+            written: list[bytes] = []
+
+            class FakeProc:
+                def __init__(self) -> None:
+                    self.stdin = io.BytesIO()
+                    orig_close = self.stdin.close
+
+                    def _capture_close() -> None:
+                        written.append(self.stdin.getvalue())
+                        orig_close()
+
+                    self.stdin.close = _capture_close  # type: ignore[method-assign]
+
+                def wait(self, timeout: float | None = None) -> int:
+                    return 0
+
+            with mock.patch("subprocess.Popen", side_effect=lambda *a, **kw: FakeProc()) as popen:
+                rs.copy_to_clipboard(clip, as_path_text=False, display=":0")
+                args = popen.call_args.args[0]
+                self.assertEqual(args, ["xclip", "-selection", "clipboard", "-t", "text/uri-list"])
+                self.assertEqual(written[-1], f"{clip.resolve().as_uri()}\r\n".encode("utf-8"))
+
+                rs.copy_to_clipboard(clip, as_path_text=True, display=":0")
+                args = popen.call_args.args[0]
+                self.assertEqual(args, ["xclip", "-selection", "clipboard", "-t", "UTF8_STRING"])
+                self.assertEqual(written[-1], str(clip.resolve()).encode("utf-8"))
+
+    def test_copy_latest_cli_copies_newest_recording(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = pathlib.Path(tmp)
+            f1 = out_dir / "20261221-120000.mp4"
+            f2 = out_dir / "20261221-120500.mp4"
+            f1.write_bytes(b"a" * 2048)
+            f2.write_bytes(b"b" * 4096)
+            os.utime(f1, (1_000, 1_000))
+            os.utime(f2, (2_000, 2_000))
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(rs, "copy_to_clipboard") as copy_mock,
+                mock.patch.object(rs, "notify"),
+                redirect_stdout(buf),
+            ):
+                rc = rs.main(["copy-latest", "-o", str(out_dir), "--no-notify"])
+            self.assertEqual(rc, 0)
+            copy_mock.assert_called_once_with(f2, as_path_text=False, display=mock.ANY)
+            self.assertIn(str(f2), buf.getvalue())
+
+    def test_start_records_and_copies_to_clipboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            out_dir = tmp_path / "recs"
+            state_path = tmp_path / "rec-screen.json"
+
+            class FakeFfmpeg:
+                pid = 424242
+
+                def __init__(self, cmd: list[str], **_kw: object) -> None:
+                    self.cmd = cmd
+                    self.output = pathlib.Path(cmd[-1])
+
+                def poll(self) -> int | None:
+                    return 0
+
+                def wait(self) -> int:
+                    self.output.write_bytes(b"fake-mp4-bytes" * 100)
+                    return 255
+
+            buf = io.StringIO()
+            with (
+                mock.patch("subprocess.Popen", side_effect=FakeFfmpeg),
+                mock.patch.object(rs, "copy_to_clipboard") as copy_mock,
+                mock.patch.object(rs, "notify"),
+                mock.patch.object(rs, "state_file_path", return_value=state_path),
+                redirect_stdout(buf),
+            ):
+                rc = rs.main(
+                    [
+                        "start",
+                        "-o",
+                        str(out_dir),
+                        "-g",
+                        "800x600+0+0",
+                        "--no-notify",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertFalse(state_path.exists())
+            saved = rs.find_latest_recording(out_dir)
+            self.assertIsNotNone(saved)
+            copy_mock.assert_called_once_with(saved, as_path_text=False, display=mock.ANY)
+            self.assertIn("copied file to clipboard", buf.getvalue())
+
+    def test_stale_state_file_is_cleaned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = pathlib.Path(tmp) / "rec-screen.json"
+            state_path.write_text(
+                json.dumps({"pid": 1, "ffmpeg_pid": 99999999, "path": "/tmp/x.mp4"}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(rs, "pid_alive", return_value=False):
+                self.assertIsNone(rs.read_active_state(state_path))
+            self.assertFalse(state_path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
