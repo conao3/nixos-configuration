@@ -137,19 +137,14 @@
       grid-auto-flow: column;
       grid-auto-columns: max(114px, calc((100% - 14px) / 3));
       gap: 7px;
-      scroll-snap-type: x mandatory;
     }
     section {
-      scroll-snap-align: start;
       min-width: 0;
       align-self: start;
       background: var(--panel);
       border-top: 2px solid #53616a;
       border-radius: 3px 3px 9px 9px;
       overflow: hidden;
-    }
-    section:last-child {
-      scroll-snap-align: end;
     }
     section h2 {
       padding: 8px;
@@ -1017,17 +1012,14 @@
         extra: extra.join("　"),
       };
     }
-    function buildMeters(items) {
-      const data = {
-        ...items,
-        modal: promo(items.modal),
-        duetDay: promo(items.duetDay),
-        duetWeek: promo(items.duetWeek),
-        boundlessBucket: promo(items.boundlessBucket),
-      };
+    function buildMeter(items, company, [key, name, period]) {
+      const d = ["modal", "duetDay", "duetWeek", "boundlessBucket"].includes(key)
+        ? promo(items[key])
+        : items[key];
       const plan = items.duet;
       let share = "";
       if (
+        key === "claude" &&
         Number.isFinite(plan?.used) &&
         Date.parse(plan.reset) === Date.parse(items.claude?.reset) &&
         !items.claude?.error &&
@@ -1035,17 +1027,20 @@
         Number.isFinite(Date.parse(plan.time))
       )
         share = "Duet で週間上限の " + percent(plan.used) + " を使用";
+      return { ...meter(key, name, period, d, share), company };
+    }
+    function buildMeters(items) {
       const result = {};
       for (const company of companies)
-        for (const [key, name, period] of company.rows)
-          result[key] = {
-            ...meter(key, name, period, data[key], key === "claude" ? share : ""),
-            company,
-          };
+        for (const row of company.rows)
+          result[row[0]] = buildMeter(items, company, row);
       return result;
     }
     function plot(m, expanded = false) {
       if (m.missing) return "";
+      if (m.loading)
+        return `<div class="chart"><svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${m.title}を読み込み中"><path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/></svg></div>` +
+          (expanded ? '<div class="row" aria-hidden="true"><span>&nbsp;</span></div>' : "");
       if (m.key === "gcp") return costChart(m, expanded);
       if (isAws(m.key)) return awsChart(m, expanded);
       if (m.key === "colab" || isCredit(m.key))
@@ -1087,8 +1082,10 @@
         selected = ["claude"];
         list.push(meters.claude);
       }
-      for (const button of document.querySelectorAll(".cell"))
-        button.setAttribute("aria-pressed", selected.includes(button.dataset.service));
+      for (const button of document.querySelectorAll(".cell")) {
+        const pressed = String(selected.includes(button.dataset.service));
+        if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+      }
       const box = el("focus");
       box.classList.toggle("multi", list.length > 1);
       box.innerHTML = list.map((m) => focusItem(m, list.length > 1)).join("");
@@ -1151,8 +1148,18 @@
       });
       markVisible();
     };
-    deck.onscroll = markVisible;
-    window.addEventListener("resize", markVisible);
+    let framePending = false;
+    function scheduleVisible() {
+      if (framePending) return;
+      if (typeof requestAnimationFrame !== "function") return markVisible();
+      framePending = true;
+      requestAnimationFrame(() => {
+        framePending = false;
+        markVisible();
+      });
+    }
+    deck.addEventListener?.("scroll", scheduleVisible, { passive: true });
+    window.addEventListener("resize", scheduleVisible, { passive: true });
     deck.onclick = (e) => {
       const button = e.target.closest(".cell");
       if (!button) return;
@@ -1180,42 +1187,181 @@
       multi = !multi;
       el("multi").setAttribute("aria-pressed", String(multi));
     };
-    function renderCharts(items) {
-      const focusedKey = document.activeElement?.dataset.service;
-      const x = deck.scrollLeft;
-      meters = buildMeters(items);
-      deck.innerHTML = companies
-        .map(
-          (c) =>
-            `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cell(meters[key])).join("")}</section>`,
-        )
-        .join("");
-      deck.scrollLeft = x;
-      markVisible();
-      showFocus();
-      if (focusedKey)
-        deck.querySelector(`[data-service="${focusedKey}"]`)?.focus({ preventScroll: true });
+    const historyCache = new Map();
+    const cellHtml = new Map();
+    const cacheKey = "llm-usage-cache-v1";
+    let renderedAt;
+    function validCache(at, items) {
+      return typeof at === "string" && Number.isFinite(Date.parse(at)) &&
+        items && typeof items === "object" && !Array.isArray(items) &&
+        Object.values(items).every((d) => d && typeof d === "object" && !Array.isArray(d));
     }
-    let busy = false;
-    async function refresh() {
-      if (busy) return;
-      busy = el("reload").disabled = true;
+    function readCache() {
       try {
-        const res = await fetch("data.json", { cache: "no-store" });
-        if (!res.ok) throw Error();
-        const { items, at } = await res.json();
-        el("collected").textContent = fmt(at, false) + " 集計";
-        renderCharts(items);
-        el("notice").textContent = "";
+        if (typeof localStorage !== "undefined") {
+          const cached = JSON.parse(localStorage.getItem(cacheKey));
+          if (cached && validCache(cached.at, cached.items)) return cached;
+        }
       } catch {
-        el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
-        if (!deck.children.length) deck.textContent = "";
-      } finally {
-        busy = el("reload").disabled = false;
+        // Storage may be unavailable or contain a corrupt snapshot.
+      }
+      return null;
+    }
+    function writeCache(at, items) {
+      try {
+        if (typeof localStorage !== "undefined" && validCache(at, items))
+          localStorage.setItem(cacheKey, JSON.stringify({ at, items }));
+      } catch {
+        // Private browsing or quota limits must not interrupt a refresh.
       }
     }
-    el("reload").onclick = refresh;
-    window.addEventListener("pageshow", refresh);
+    let rawItems = {};
+    let loadGen = 0;
+    function historyFields(d) {
+      return Object.keys(d).filter(
+        (field) => (field === "history" || field.endsWith("History")) && Array.isArray(d[field]),
+      );
+    }
+    function hasHistory(key, d) {
+      return key === "dots" || !d || historyFields(d).length > 0;
+    }
+    function sameReading(a, b) {
+      return a && a.time === b.time && Boolean(a.error) === Boolean(b.error);
+    }
+    function mergeSummary(items, force = false) {
+      const merged = { ...items };
+      for (const [key, item] of Object.entries(items)) {
+        const cached = historyCache.get(key);
+        if (!force && item && sameReading(cached, item)) merged[key] = { ...cached, ...item };
+      }
+      return merged;
+    }
+    function fetchOrder(items, built = buildMeters(items)) {
+      return [...new Set([...selected, ...Object.keys(built)])].filter(
+        (key) => built[key] && !built[key].missing && !hasHistory(key, items[key]),
+      );
+    }
+    function rememberHistory(key, data) {
+      const history = { time: data.time, error: data.error };
+      for (const field of historyFields(data)) history[field] = data[field];
+      historyCache.set(key, history);
+      return history;
+    }
+    function patchCell(key) {
+      const html = cell(meters[key]);
+      if (cellHtml.get(key) === html) return;
+      const selector = `[data-service="${key}"]`;
+      const button = deck.querySelector(selector);
+      const focused = document.activeElement === button;
+      button.outerHTML = html;
+      cellHtml.set(key, html);
+      if (focused) deck.querySelector(selector).focus({ preventScroll: true });
+    }
+    function renderCharts(items, progressive = false) {
+      rawItems = items;
+      meters = buildMeters(items);
+      const queue = progressive ? fetchOrder(items, meters) : [];
+      for (const key of queue) meters[key].loading = true;
+      if (deck.children.length) {
+        const x = deck.scrollLeft;
+        for (const key of Object.keys(meters)) patchCell(key);
+        if (deck.scrollLeft !== x) deck.scrollLeft = x;
+      } else {
+        for (const [key, m] of Object.entries(meters)) cellHtml.set(key, cell(m));
+        deck.innerHTML = companies
+          .map(
+            (c) =>
+              `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cellHtml.get(key)).join("")}</section>`,
+          )
+          .join("");
+      }
+      scheduleVisible();
+      showFocus();
+      return queue;
+    }
+    function updateCell(key, data) {
+      // A collection can finish between the summary and the meter request.
+      const current = rawItems[key];
+      let items = rawItems;
+      if (data && hasHistory(key, data) &&
+          (sameReading(data, current) || Date.parse(data.time) >= Date.parse(current?.time))) {
+        const history = rememberHistory(key, data);
+        rawItems[key] = sameReading(data, current) ? { ...current, ...history } : data;
+      } else {
+        // Keep the placeholder out of persistent storage so a retry is queued.
+        historyCache.delete(key);
+        items = { ...rawItems, [key]: { ...current, history: [] } };
+      }
+      const company = meters[key].company;
+      const row = company.rows.find(([id]) => id === key);
+      meters[key] = buildMeter(items, company, row);
+      patchCell(key);
+      if (selected.includes(key)) showFocus();
+    }
+    async function loadMeters(queue, gen) {
+      async function worker() {
+        while (gen === loadGen && queue.length) {
+          const key = queue.shift();
+          let data;
+          try {
+            const res = await fetch(`meters/${key}.json`, { cache: "no-cache" });
+            if (res.ok) data = await res.json();
+          } catch {
+            // Keep the summary reading and retry on the next refresh.
+          }
+          if (gen === loadGen) updateCell(key, data);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+    }
+    async function refresh(force = false) {
+      const gen = ++loadGen;
+      if (force || !deck.children.length) el("reload").disabled = true;
+      let queue;
+      try {
+        let res = await fetch("summary.json", { cache: "no-cache" });
+        const split = res.ok;
+        if (!split) res = await fetch("data.json", { cache: "no-cache" });
+        if (!res.ok) throw Error();
+        const { items, at } = await res.json();
+        if (gen !== loadGen) return;
+        const merged = split ? mergeSummary(items, force) : items;
+        if (el("notice").textContent) el("notice").textContent = "";
+        if (!force && split && at === renderedAt && deck.children.length &&
+            !fetchOrder(merged).length) return;
+        el("collected").textContent = fmt(at, false) + " 集計";
+        queue = renderCharts(merged, split);
+        renderedAt = at;
+        writeCache(at, rawItems);
+      } catch {
+        if (gen !== loadGen) return;
+        el("notice").textContent = "読み込めませんでした。Tailscale の接続をご確認ください。";
+        if (!deck.children.length) deck.textContent = "";
+        return;
+      } finally {
+        if (gen === loadGen && el("reload").disabled) el("reload").disabled = false;
+      }
+      if (queue.length) {
+        await loadMeters(queue, gen);
+        if (gen === loadGen) writeCache(renderedAt, rawItems);
+      }
+    }
+    function hydrate() {
+      const cached = readCache();
+      if (!cached) return;
+      try {
+        for (const [key, item] of Object.entries(cached.items))
+          if (historyFields(item).length) rememberHistory(key, item);
+        renderCharts(cached.items, false);
+        renderedAt = cached.at;
+        el("collected").textContent = fmt(renderedAt, false) + " 集計";
+      } catch {
+        historyCache.clear();
+      }
+    }
+    if (deck.nodeType === 1) hydrate();
+    el("reload").onclick = () => refresh(true);
+    window.addEventListener("pageshow", () => refresh());
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refresh();
     });

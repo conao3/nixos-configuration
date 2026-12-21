@@ -15,7 +15,7 @@ in
       Restart = "on-failure";
       RestartSec = "30s";
       ExecStartPre = "${pkgs.coreutils}/bin/install -Dm644 ${./index.html} ${dashboard}/index.html";
-      ExecStart = "${pkgs.python3}/bin/python3 -m http.server 18765 --bind 127.0.0.1 --directory ${dashboard}";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./serve.py} --bind 127.0.0.1 --port 18765 --directory ${dashboard}";
       ExecStartPost = "${pkgs.tailscale}/bin/tailscale serve --bg --https=8765 --set-path=/usage/ http://127.0.0.1:18765";
     };
   };
