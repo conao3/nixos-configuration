@@ -80,6 +80,12 @@ class CloudWaitTest(unittest.TestCase):
         with self.assertRaises(StillWaiting):
             self.wait(shown("claimed", (9, "DONE")))
 
+    def test_cloud_prompt_guards_against_symlink_rm_and_chained_reply(self):
+        prompt = self.server.first_prompt(TASK, "claudecodeweb", "claudecodeweb")
+        self.assertIn("--no-link", prompt)
+        self.assertIn("never run rm on a symlink", prompt)
+        self.assertIn("standalone command", prompt)
+
     def test_a_canceled_task_frees_its_slot_and_is_not_written_to(self):
         self.server.running[TASK] = ("claudecodeweb", "work/dev")
         self.server.save_task(TASK, "session_1", 10)
