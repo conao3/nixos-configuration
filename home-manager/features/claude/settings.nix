@@ -77,6 +77,12 @@ in
       };
       language = agentsLib.delete;
       advisorModel = "fable";
+      modelSettings = {
+        "claude-fable-5-2".autoCompactWindow = 1000000;
+        "claude-opus-5-6".autoCompactWindow = 1000000;
+        "claude-sonnet-5-6".autoCompactWindow = 1000000;
+        "claude-haiku-5-5".autoCompactWindow = 1000000;
+      };
       autoMemoryEnabled = false;
       autoMemoryDirectory = agentsLib.delete;
       statusLine = agentsLib.force {
