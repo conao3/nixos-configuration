@@ -181,8 +181,8 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
-    "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub", "Apple", "Vercel",
-    "Exa", "Modal", "ElevenLabs", "Fish Audio",
+    "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub", "Pick Model",
+    "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
     Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board", "t3Threads"],
@@ -199,6 +199,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     AWS: ["awsPersonal", "awsCompany"],
     "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
     "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
+    "Pick Model": ["pickModelProvider", "pickModelClass"],
     Apple: ["xcodeCloud"],
     Vercel: ["vercelGateway"],
     Exa: ["exa"],
@@ -210,11 +211,16 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 38);
+  assert.equal(Object.values(groups).flat().length, 40);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 17);
+  assert.equal(columns.flat().length, 18);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
+  assert.deepEqual(Array.from(columns[4]), ["Pick Model", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(
+    Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
+    [8, 7, 9, 8, 8],
+  );
 });
 
 test("expanded history keeps its time labels", () => {
@@ -575,19 +581,21 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert.equal(balanceHistory.length, 1);
 });
 
-test("Board shows Open and Running on a shared scale in one chart", () => {
+test("Board shows stacked Running and Open task counts as Run / Task", () => {
   const d = { time: iso(end), open: 4, running: 1, blocked: 2, boardHistory: [[end - hour, 2, 3]] };
   const m = page.buildMeters({ board: d }).board;
-  assert(page.cell(m).includes("Run / Open"));
-  assert.equal(m.value.replace(/<[^>]+>/g, ""), "1 / 4");
-  assert.match(m.extra, /Running 1.*Open 4.*Blocked 2/);
+  assert(page.cell(m).includes("Run / Task"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "1 / 5");
+  assert.match(m.extra, /Running 1.*Open 4.*計 5.*Blocked 2/);
   assert.doesNotMatch(page.buildMeters({ board: { ...d, blocked: 0 } }).board.extra, /Blocked/);
   for (const markup of [page.cell(m), page.focusItem(m, false)]) {
     assert.equal(markup.match(/<svg/g).length, 1);
+    assert.equal(markup.match(/<polygon/g).length, 2);
     assert.equal(markup.match(/<polyline/g).length, 2);
-    assert.match(markup, /<polyline [^>]*stroke="var\(--blue\)"/);
-    assert.match(markup, /<polyline [^>]*stroke="#7ee787"/);
-    assert.match(markup, /<polygon points="[^"]* 60 [^"]* 60"/);
+    assert(markup.includes('points="303.92 60 303.92 26.40 317.00 48.80 317.00 60" fill="#7ee787"'));
+    assert(markup.includes('points="303.92 4.00 317.00 4.00 317.00 48.80 303.92 26.40" fill="var(--blue)"'));
+    assert(markup.includes('<polyline points="303.92 26.40 317.00 48.80" fill="none" stroke="#7ee787"'));
+    assert(markup.includes('<polyline points="303.92 4.00 317.00 4.00" fill="none" stroke="var(--blue)"'));
     assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
     assert.doesNotMatch(markup, /<circle/);
   }
@@ -596,19 +604,19 @@ test("Board shows Open and Running on a shared scale in one chart", () => {
   assert.equal(page.validReading("board", { ...d, running: -1 }), false);
 });
 
-test("T3 Code shows stacked Running and Done thread counts", () => {
+test("T3 Code shows stacked Running and Done thread counts as Run / Thread", () => {
   const d = {
     time: iso(end), period: 86400000, running: 2, done: 1,
     helios: [2, 1], eos: [0, 0],
     t3History: [[end - 2 * hour, 1, 0], [end - hour, 3, 2]],
   };
   const m = page.buildMeters({ t3Threads: d }).t3Threads;
-  assert(page.cell(m).includes("Run / Done"));
-  assert.equal(m.value.replace(/<[^>]+>/g, ""), "2 / 1");
+  assert(page.cell(m).includes("Run / Thread"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "2 / 3");
   assert.equal(m.tone, "var(--blue)");
   assert.equal(m.next, "直近24時間");
   assert.match(m.extra, /Running 2.*Done 1.*計 3/);
-  assert.match(m.extra, /Helios 2\/1、Eos 0\/0/);
+  assert.match(m.extra, /Helios 2\/3、Eos 0\/0/);
   assert.equal(page.validReading("t3Threads", { ...d, running: -1 }), false);
   assert.equal(page.validReading("t3Threads", { ...d, done: -1 }), false);
   for (const markup of [page.cell(m), page.focusItem(m, false)]) {
@@ -635,22 +643,104 @@ test("T3 Code shows stacked Running and Done thread counts", () => {
     t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
                  helios: [7, 14], eos: [0, 2], t3History: [[end, 7, 16]] },
   }).t3Threads;
-  assert.equal(split.value.replace(/<[^>]+>/g, ""), "7 / 16");
+  assert.equal(split.value.replace(/<[^>]+>/g, ""), "7 / 23");
   assert.equal(split.next, "直近24時間");
   assert.match(split.extra, /計 23/);
-  assert.match(split.extra, /Helios 7\/14、Eos 0\/2/);
+  assert.match(split.extra, /Helios 7\/21、Eos 0\/2/);
   assert.doesNotMatch(split.extra, /オフライン/);
   const offline = page.buildMeters({
     t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
                  helios: [7, 14], eos: [0, 2], eosOffline: true, t3History: [[end, 7, 16]] },
   }).t3Threads;
   assert.equal(offline.next, "直近24時間 (Eos オフライン)");
-  assert.match(offline.extra, /Helios 7\/14、Eos オフライン/);
+  assert.match(offline.extra, /Helios 7\/21、Eos オフライン/);
   assert.doesNotMatch(offline.extra, /Eos 0\/2/);
   // Readings without a per-host breakdown keep the plain total display.
   const legacy = page.buildMeters({ t3Threads: { time: iso(end), running: 1, done: 2, t3History: [] } }).t3Threads;
   assert.match(legacy.extra, /計 3/);
   assert.doesNotMatch(legacy.extra, /Helios/);
+});
+
+test("Pick Model shows stacked hourly provider and class bars", () => {
+  const startHour = end - 23 * hour;
+  const emptyBins = () => Array.from({ length: 24 }, (_, i) => [startHour + i * hour, 0, 0, 0, 0, 0, 0]);
+  const providerHistory = emptyBins();
+  providerHistory[22][3] = 1; // codex in the 23rd hour
+  providerHistory[23][1] = 2; // nexus in the last hour
+  providerHistory[23][2] = 1; // claude in the last hour
+  const classHistory = emptyBins();
+  classHistory[23][1] = 1; // fable
+  classHistory[23][5] = 1; // write
+  classHistory[23][6] = 1; // other
+  const shared = {
+    time: iso(end), period: 86400000, total: 3, recentTotal: 3, fallback: 1,
+    topRoutes: [["sonnet-nexus", 2], ["opus-codex", 1]],
+    recentRoutes: [["sonnet-nexus", 2], ["opus-codex", 1]],
+  };
+  const provider = {
+    ...shared,
+    keys: ["nexus", "claude", "codex", "boundless", "gemini", "other"],
+    totals: [2, 1, 1, 0, 0, 0], recentTotals: [2, 1, 1, 0, 0, 0],
+    pickHistory: providerHistory,
+  };
+  const klass = {
+    ...shared,
+    keys: ["fable", "opus", "sonnet", "haiku", "write", "other"],
+    totals: [1, 0, 0, 0, 1, 1], recentTotals: [1, 0, 0, 0, 1, 1],
+    pickHistory: classHistory,
+  };
+  const meters = page.buildMeters({ pickModelProvider: provider, pickModelClass: klass });
+  const m = meters.pickModelProvider;
+  assert(page.cell(m).includes("Provider"));
+  assert.equal(m.value, "3 件");
+  assert.equal(m.tone, "#dce5ea");
+  assert.equal(m.next, "直近1時間 3 件、FB 33%");
+  assert.equal(m.extra,
+    '<span style="color:#7ee787">Nexus 2 (67%)</span>　<span style="color:#f0a35e">Claude 1 (33%)</span>' +
+    '　<span style="color:#72bbff">Codex 1 (33%)</span>　直近1h: sonnet-nexus 2、opus-codex 1');
+  assert.equal(meters.pickModelClass.extra,
+    '<span style="color:#f07a7a">Fable 1 (33%)</span>　<span style="color:#c59dff">Write 1 (33%)</span>' +
+    '　<span style="color:#8f9fa7">Other 1 (33%)</span>　直近1h: sonnet-nexus 2、opus-codex 1');
+  assert.equal(page.validReading("pickModelProvider", { ...provider, total: -1 }), false);
+  assert.equal(page.validReading("pickModelProvider", { ...provider, keys: null }), false);
+  assert.equal(page.validReading("pickModelProvider", { ...provider, totals: null }), false);
+  assert.equal(page.validReading("pickModelClass", klass), true);
+  // Zero-event breakdown omits the fallback percentage and keeps a plain count.
+  const idle = page.buildMeters({
+    pickModelProvider: { ...provider, total: 0, recentTotal: 0, fallback: 0,
+                         totals: [0, 0, 0, 0, 0, 0], recentRoutes: [] },
+  }).pickModelProvider;
+  assert.equal(idle.value, "0 件");
+  assert.equal(idle.next, "直近1時間 0 件");
+  assert.equal(idle.extra, "");
+
+  const rectsOf = (markup) => [...markup.matchAll(
+    /<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" fill="([^"]+)" opacity="\.9"\/>/g,
+  )].map(([, x, y, w, h, fill]) => ({ x: +x, y: +y, w: +w, h: +h, fill }));
+  const plot = page.plot(m);
+  assert.match(plot, /<path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width="\.65"\/>/);
+  assert.doesNotMatch(plot, /<circle|y="64/);
+  const rects = rectsOf(plot);
+  assert.equal(rects.length, 3);
+  // One codex bar in the 23rd hour anchored to the baseline.
+  assert.deepEqual(rects[0], { x: 291.82, y: 46, w: 9.36, h: 14, fill: "#72bbff" });
+  assert.equal(rects[0].y + rects[0].h, 60);
+  // Nexus below Claude in the last hour, stacked contiguously upward from 60.
+  assert.deepEqual(rects[1], { x: 304.82, y: 32, w: 9.36, h: 28, fill: "#7ee787" });
+  assert.equal(rects[1].y + rects[1].h, 60);
+  assert.deepEqual(rects[2], { x: 304.82, y: 18, w: 9.36, h: 14, fill: "#f0a35e" });
+  assert.equal(rects[2].y + rects[2].h, rects[1].y);
+  const expanded = page.plot(m, true);
+  assert(expanded.includes(`<span>${page.fmt(startHour)}</span><span>${page.fmt(startHour + 24 * hour)}</span>`));
+  const classRects = rectsOf(page.plot(meters.pickModelClass));
+  assert.deepEqual(classRects.map((r) => [r.y, r.h, r.fill]), [
+    [46, 14, "#f07a7a"], [32, 14, "#c59dff"], [18, 14, "#8f9fa7"],
+  ]);
+  for (const markup of [page.cell(m), page.focusItem(m, false)]) {
+    assert.equal(markup.match(/<svg/g).length, 1);
+    assert.doesNotMatch(markup, /<circle|y="64/);
+  }
+  assert.equal(page.plot(page.buildMeters({ pickModelProvider: { ...provider, pickHistory: [] } }).pickModelProvider), "");
 });
 
 test("host usage plots utilization upward, warns above 80% and retains offline readings", () => {
@@ -1294,16 +1384,21 @@ test("a slow load is not restarted by the next poll", async () => {
 
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
-  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3"]);
+  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 17);
-  assert.equal(rows.length, 38);
+  assert.equal(companies.length, 18);
+  assert.equal(rows.length, 40);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
     rate: 1, refill: 3, budget: 10, spent: 2, credit: 2, net: 0,
     jobs: 1, capacity: 2, open: 4, running: key === "board" || key === "t3Threads" ? 1 : true,
     done: 2,
+    ...(specs[key].kind === "pick" ? {
+      total: 6, recentTotal: 1, fallback: 1,
+      keys: ["nexus"], totals: [6], recentTotals: [1], topRoutes: [["sonnet-nexus", 6]],
+      recentRoutes: [["sonnet-nexus", 1]], pickHistory: [[end, 6]],
+    } : {}),
   }]));
   const built = page.buildMeters(items);
   let opened = 0;
@@ -1365,7 +1460,7 @@ test("all charts extend their newest reading horizontally to the latest collecti
   const board = page.plot(page.buildMeters(items).board, true);
   const lines = [...board.matchAll(/<polyline points="([^"]+)"/g)];
   assert.deepEqual(lines.map(([, points]) => points.split(" ").map(Number)), [
-    [290.83, 4, 317, 4], [290.83, 46, 317, 46],
+    [290.83, 48.8, 317, 48.8], [290.83, 4, 317, 4],
   ]);
   const t3 = page.plot(page.buildMeters(items).t3Threads, true);
   const t3Lines = [...t3.matchAll(/<polyline points="([^"]+)"/g)];

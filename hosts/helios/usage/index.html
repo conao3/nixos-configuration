@@ -497,14 +497,15 @@
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
-      Board は直近 24 時間のタスク数を、Running は緑、Open は青の 2 本の折れ線で表示します。
-      T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下の緑が Running、上の青が Done (入力待ち) の積み上げで表示します。
+      Board は直近 24 時間のタスク数を、下の緑が Running、上の青が Open の積み上げ (Task = Running + Open) で表示します。
+      T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下の緑が Running、上の青が Done (入力待ち) の積み上げ (Thread = Running + Done) で表示します。
+      Pick Model (Helios + Eos) は pick-model の直近 24 時間の配分を 1 時間刻みの積み上げ棒グラフで、Provider 別と Class 別の 2 枚に分けて表示します。
       時刻は端末の現地時間です。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Cloudflare など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Cloudflare など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -537,8 +538,8 @@
           ["eosMem", "Eos Memory", "使用率"],
           ["heliosCpu", "Helios CPU", "使用率"],
           ["heliosMem", "Helios Memory", "使用率"],
-          ["board", "Board", "Run / Open"],
-          ["t3Threads", "T3 Code", "Run / Done"],
+          ["board", "Board", "Run / Task"],
+          ["t3Threads", "T3 Code", "Run / Thread"],
         ],
       },
       {
@@ -593,6 +594,13 @@
         ["cfAiSub", "AI", "24時間"],
         ["cfR2Sub", "R2", "月間"],
       ] },
+      {
+        name: "Pick Model",
+        rows: [
+          ["pickModelProvider", "Provider", "24時間"],
+          ["pickModelClass", "Class", "24時間"],
+        ],
+      },
       { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
       { name: "Exa", rows: [["exa", "Exa", "残高"]] },
@@ -600,6 +608,24 @@
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
     ];
+    const PICK_PALETTE = {
+      pickModelProvider: {
+        nexus: ["#7ee787", "Nexus"],
+        claude: ["#f0a35e", "Claude"],
+        codex: ["#72bbff", "Codex"],
+        boundless: ["#c59dff", "Boundless"],
+        gemini: ["#56d4c8", "Gemini"],
+        other: ["#8f9fa7", "Other"],
+      },
+      pickModelClass: {
+        fable: ["#f07a7a", "Fable"],
+        opus: ["#f0a35e", "Opus"],
+        sonnet: ["#7ee787", "Sonnet"],
+        haiku: ["#72bbff", "Haiku"],
+        write: ["#c59dff", "Write"],
+        other: ["#8f9fa7", "Other"],
+      },
+    };
     const METER_META = {
       duetDay: { kind: "promo" },
       duetWeek: { kind: "promo" },
@@ -736,11 +762,19 @@
       },
       board: {
         kind: "board",
-        about: "Vercel Board の直近 24 時間のタスク推移。緑が Running (claimed)、青が Open (waiting + ready)",
+        about: "Vercel Board の直近 24 時間のタスク推移 (積み上げ表示)。下の緑が Running (claimed)、上の青が Open (Task = Running + Open)",
       },
       t3Threads: {
         kind: "t3",
-        about: "T3 Code (Helios + Eos) の直近 24 時間の未完了スレッド合計推移 (積み上げ表示)。下の緑が Running、上の青が Done (入力待ち)",
+        about: "T3 Code (Helios + Eos) の直近 24 時間の未完了スレッド合計推移 (積み上げ表示)。下の緑が Running、上の青が Done (Thread = Running + Done)",
+      },
+      pickModelProvider: {
+        kind: "pick",
+        about: "pick-model の直近 24 時間 (1 時間刻み) の配分先プロバイダ別件数 (Helios + Eos)。下から Nexus (緑)、Claude (橙)、Codex (青)、Boundless (紫)、Gemini (水色)、Other (灰)",
+      },
+      pickModelClass: {
+        kind: "pick",
+        about: "pick-model の直近 24 時間 (1 時間刻み) の判定クラス別件数 (Helios + Eos)。下から Fable (赤)、Opus (橙)、Sonnet (緑)、Haiku (青)、Write (紫)、Other (灰)",
       },
       heliosMem: {
         kind: "quota",
@@ -850,31 +884,33 @@
         return [...rows, [at, value, null]];
       return rows;
     }
-    function boardReadings(d) {
-      const rows = d.boardHistory || [];
-      const at = Date.parse(d.time);
-      if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
-        return [...rows, [at, d.open, d.running]];
-      return rows;
-    }
-    function boardChart(name, d, expanded = false, key = "board") {
-      const rows = boardReadings(d);
+    function stackedCountChart(name, rows, period, expanded = false) {
       if (!rows.length) return "";
-      const { start, end, samples, x } = chartWindow(rows, d.period || 86400000);
-      const ceil = Math.max(4, ...samples.flatMap(([, o, r]) => [o, r]));
+      const { start, end, samples, x } = chartWindow(rows, period || 86400000);
+      const ceil = Math.max(4, ...samples.map(([, base, extra]) => base + extra));
       const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
-      function series(column, color, opacity) {
-        const points = samples.map((row) => `${x(row[0])} ${y(row[column])}`).join(" ");
-        return `<polygon points="${x(samples[0][0])} 60 ${points} ${x(samples.at(-1)[0])} 60" fill="${color}" opacity="${opacity}"/>
-          <polyline points="${points}" fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="1.5"/>`;
-      }
+      const runPts = samples.map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
+      const totalPts = samples.map(([t, base, extra]) => `${x(t)} ${y(base + extra)}`).join(" ");
+      const runRevPts = [...samples].reverse().map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
       return `<div class="chart">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          ${series(1, "var(--blue)", ".12")}
-          ${series(2, "#7ee787", ".16")}
+          <polygon points="${x(samples[0][0])} 60 ${runPts} ${x(samples.at(-1)[0])} 60" fill="#7ee787" opacity=".24"/>
+          <polygon points="${totalPts} ${runRevPts}" fill="var(--blue)" opacity=".18"/>
+          <polyline points="${runPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
+          <polyline points="${totalPts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
       </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
+    }
+    function boardReadings(d) {
+      const rows = (d.boardHistory || []).map(([t, open, running]) => [t, running, open]);
+      const at = Date.parse(d.time);
+      if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, d.running, d.open]];
+      return rows;
+    }
+    function boardChart(name, d, expanded = false) {
+      return stackedCountChart(name, boardReadings(d), d.period, expanded);
     }
     function t3Readings(d) {
       const rows = d.t3History || [];
@@ -883,22 +919,45 @@
         return [...rows, [at, d.running, d.done]];
       return rows;
     }
-    function t3Chart(name, d, expanded = false, key = "t3Threads") {
-      const rows = t3Readings(d);
-      if (!rows.length) return "";
-      const { start, end, samples, x } = chartWindow(rows, d.period || 86400000);
-      const ceil = Math.max(4, ...samples.map(([, r, done]) => r + done));
-      const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
-      const runPts = samples.map(([t, r]) => `${x(t)} ${y(r)}`).join(" ");
-      const totalPts = samples.map(([t, r, done]) => `${x(t)} ${y(r + done)}`).join(" ");
-      const runRevPts = [...samples].reverse().map(([t, r]) => `${x(t)} ${y(r)}`).join(" ");
+    function t3Chart(name, d, expanded = false) {
+      return stackedCountChart(name, t3Readings(d), d.period, expanded);
+    }
+    function pickChart(name, d, expanded = false, key = "pickModelProvider") {
+      const rows = d.pickHistory || [];
+      const keys = d.keys || [];
+      if (!rows.length || !keys.length) return "";
+      const palette = PICK_PALETTE[key] || {};
+      const start = rows[0][0];
+      const end = rows.at(-1)[0] + 3600000;
+      const ceil = Math.max(
+        4,
+        ...rows.map((row) => row.slice(1).reduce((a, b) => a + Math.max(0, Number(b) || 0), 0)),
+      );
+      const slot = 312 / rows.length;
+      const barW = Math.min(10, slot * 0.72);
+      const bars = rows
+        .map((row, i) => {
+          const bx = (4 + i * slot + (slot - barW) / 2).toFixed(2);
+          let curY = 60;
+          const parts = [];
+          keys.forEach((k, c) => {
+            const count = Math.max(0, Number(row[c + 1]) || 0);
+            if (!count) return;
+            const [color] = palette[k] || ["#8f9fa7"];
+            const h = (56 * count) / ceil;
+            const top = curY - h;
+            parts.push(
+              `<rect x="${bx}" y="${top.toFixed(2)}" width="${barW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}" opacity=".9"/>`,
+            );
+            curY = top;
+          });
+          return parts.join("");
+        })
+        .join("");
       return `<div class="chart">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          <polygon points="${x(samples[0][0])} 60 ${runPts} ${x(samples.at(-1)[0])} 60" fill="#7ee787" opacity=".24"/>
-          <polygon points="${totalPts} ${runRevPts}" fill="var(--blue)" opacity=".18"/>
-          <polyline points="${runPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
-          <polyline points="${totalPts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
+          ${bars}
         </svg>
       </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
     }
@@ -1148,6 +1207,7 @@
       switch (kindOf(key)) {
         case "board": return Number.isFinite(d.open) && d.open >= 0 && Number.isFinite(d.running) && d.running >= 0;
         case "t3": return Number.isFinite(d.running) && d.running >= 0 && Number.isFinite(d.done) && d.done >= 0;
+        case "pick": return Number.isFinite(d.total) && d.total >= 0 && Array.isArray(d.keys) && Array.isArray(d.totals);
         case "queue": return Number.isFinite(d.jobs);
         case "rate": return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
         case "balance": return Number.isFinite(d.balance) && (METER_META[key].unit === "USD" || d.balance >= 0);
@@ -1168,23 +1228,57 @@
       return { ...base, old: d.error, ...describeReading(key, spec, d, note) };
     }
     function describeReading(key, spec, d, note) {
-      if (spec.kind === "board") return {
-        value: `<span style="color:#7ee787">${Math.round(d.running)}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${Math.round(d.open)}</span>`,
-        tone: "var(--blue)",
-        next: "直近24時間",
-        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Open ${Math.round(d.open)}</span>` +
-          (Number.isFinite(d.blocked) && d.blocked > 0 ? `　<span style="color:var(--red)">Blocked ${Math.round(d.blocked)}</span>` : ""),
-      };
-      if (spec.kind === "t3") return {
-        value: `<span style="color:#7ee787">${Math.round(d.running)}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${Math.round(d.done)}</span>`,
-        tone: "var(--blue)",
-        next: d.eosOffline ? "直近24時間 (Eos オフライン)" : "直近24時間",
-        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Done ${Math.round(d.done)}</span>　計 ${Math.round(d.running + d.done)}` +
-          (Array.isArray(d.helios) && d.helios.length >= 2 && Array.isArray(d.eos) && d.eos.length >= 2
-            ? `　Helios ${Math.round(d.helios[0])}/${Math.round(d.helios[1])}、Eos ` +
-              (d.eosOffline ? "オフライン" : `${Math.round(d.eos[0])}/${Math.round(d.eos[1])}`)
-            : ""),
-      };
+      if (spec.kind === "board") {
+        const running = Math.round(d.running);
+        const open = Math.round(d.open);
+        const total = running + open;
+        return {
+          value: `<span style="color:#7ee787">${running}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${total}</span>`,
+          tone: "var(--blue)",
+          next: "直近24時間",
+          extra: `<span style="color:#7ee787">Running ${running}</span>　<span style="color:var(--blue)">Open ${open}</span>　計 ${total}` +
+            (Number.isFinite(d.blocked) && d.blocked > 0 ? `　<span style="color:var(--red)">Blocked ${Math.round(d.blocked)}</span>` : ""),
+        };
+      }
+      if (spec.kind === "t3") {
+        const running = Math.round(d.running);
+        const done = Math.round(d.done);
+        const total = running + done;
+        return {
+          value: `<span style="color:#7ee787">${running}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${total}</span>`,
+          tone: "var(--blue)",
+          next: d.eosOffline ? "直近24時間 (Eos オフライン)" : "直近24時間",
+          extra: `<span style="color:#7ee787">Running ${running}</span>　<span style="color:var(--blue)">Done ${done}</span>　計 ${total}` +
+            (Array.isArray(d.helios) && d.helios.length >= 2 && Array.isArray(d.eos) && d.eos.length >= 2
+              ? `　Helios ${Math.round(d.helios[0])}/${Math.round(d.helios[0] + d.helios[1])}、Eos ` +
+                (d.eosOffline ? "オフライン" : `${Math.round(d.eos[0])}/${Math.round(d.eos[0] + d.eos[1])}`)
+              : ""),
+        };
+      }
+      if (spec.kind === "pick") {
+        const palette = PICK_PALETTE[key] || {};
+        const breakdown = (d.keys || [])
+          .map((k, i) => {
+            const count = Math.max(0, Number(d.totals?.[i]) || 0);
+            if (!count) return "";
+            const pct = Math.round((100 * count) / Math.max(1, d.total));
+            const [color, label] = palette[k] || ["#8f9fa7", k];
+            return `<span style="color:${color}">${label} ${count} (${pct}%)</span>`;
+          })
+          .filter(Boolean)
+          .join("　");
+        const routes = Array.isArray(d.recentRoutes) && d.recentRoutes.length
+          ? `　直近1h: ` + d.recentRoutes.slice(0, 3).map(([route, count]) => `${route} ${count}`).join("、")
+          : "";
+        return {
+          value: `${Math.round(d.total)} 件`,
+          tone: "#dce5ea",
+          next:
+            `直近1時間 ${Math.round(d.recentTotal || 0)} 件` +
+            (d.total > 0 ? `、FB ${Math.round((100 * (d.fallback || 0)) / d.total)}%` : ""),
+          extra: breakdown + routes,
+        };
+      }
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;
         const paceNow = awsCycle(d).pace(Date.parse(d.time));
@@ -1323,6 +1417,7 @@
         case "rate": return rateChart(m.title, m.d, expanded, m.key);
         case "board": return boardChart(m.title, m.d, expanded, m.key);
         case "t3": return t3Chart(m.title, m.d, expanded, m.key);
+        case "pick": return pickChart(m.title, m.d, expanded, m.key);
         case "queue": return queuePlot(m);
         default: return chart(m.title, m.d, expanded, m.key);
       }
@@ -1396,7 +1491,7 @@
       ["Anthropic", "OpenAI", "Boundless"],
       ["Google"],
       ["Fireworks", "Meta", "Cognition", "Cloudflare Main", "Cloudflare Sub"],
-      ["Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
+      ["Pick Model", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
     ];
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
     function markVisible() {
