@@ -498,7 +498,7 @@
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
       Board は直近 24 時間のタスク数を、Running は緑、Open は青の 2 本の折れ線で表示します。
-      T3 Code は直近 24 時間の未完了スレッド数を、下の緑が Running、上の青が Done (入力待ち) の積み上げで表示します。
+      T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下の緑が Running、上の青が Done (入力待ち) の積み上げで表示します。
       時刻は端末の現地時間です。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
@@ -740,7 +740,7 @@
       },
       t3Threads: {
         kind: "t3",
-        about: "T3 Code (Helios) の直近 24 時間の未完了スレッド推移 (積み上げ表示)。下の緑が Running、上の青が Done (入力待ち)",
+        about: "T3 Code (Helios + Eos) の直近 24 時間の未完了スレッド合計推移 (積み上げ表示)。下の緑が Running、上の青が Done (入力待ち)",
       },
       heliosMem: {
         kind: "quota",
@@ -1178,8 +1178,12 @@
       if (spec.kind === "t3") return {
         value: `<span style="color:#7ee787">${Math.round(d.running)}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${Math.round(d.done)}</span>`,
         tone: "var(--blue)",
-        next: "直近24時間",
-        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Done ${Math.round(d.done)}</span>　計 ${Math.round(d.running + d.done)}`,
+        next: d.eosOffline ? "直近24時間 (Eos オフライン)" : "直近24時間",
+        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Done ${Math.round(d.done)}</span>　計 ${Math.round(d.running + d.done)}` +
+          (Array.isArray(d.helios) && d.helios.length >= 2 && Array.isArray(d.eos) && d.eos.length >= 2
+            ? `　Helios ${Math.round(d.helios[0])}/${Math.round(d.helios[1])}、Eos ` +
+              (d.eosOffline ? "オフライン" : `${Math.round(d.eos[0])}/${Math.round(d.eos[1])}`)
+            : ""),
       };
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;

@@ -599,6 +599,7 @@ test("Board shows Open and Running on a shared scale in one chart", () => {
 test("T3 Code shows stacked Running and Done thread counts", () => {
   const d = {
     time: iso(end), period: 86400000, running: 2, done: 1,
+    helios: [2, 1], eos: [0, 0],
     t3History: [[end - 2 * hour, 1, 0], [end - hour, 3, 2]],
   };
   const m = page.buildMeters({ t3Threads: d }).t3Threads;
@@ -607,6 +608,7 @@ test("T3 Code shows stacked Running and Done thread counts", () => {
   assert.equal(m.tone, "var(--blue)");
   assert.equal(m.next, "直近24時間");
   assert.match(m.extra, /Running 2.*Done 1.*計 3/);
+  assert.match(m.extra, /Helios 2\/1、Eos 0\/0/);
   assert.equal(page.validReading("t3Threads", { ...d, running: -1 }), false);
   assert.equal(page.validReading("t3Threads", { ...d, done: -1 }), false);
   for (const markup of [page.cell(m), page.focusItem(m, false)]) {
@@ -629,6 +631,26 @@ test("T3 Code shows stacked Running and Done thread counts", () => {
   const flatPlot = page.plot(flat);
   assert(flatPlot.includes('<polyline points="317.00 46.00" fill="none" stroke="var(--blue)"'));
   assert.equal(d.t3History.length, 2);
+  const split = page.buildMeters({
+    t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
+                 helios: [7, 14], eos: [0, 2], t3History: [[end, 7, 16]] },
+  }).t3Threads;
+  assert.equal(split.value.replace(/<[^>]+>/g, ""), "7 / 16");
+  assert.equal(split.next, "直近24時間");
+  assert.match(split.extra, /計 23/);
+  assert.match(split.extra, /Helios 7\/14、Eos 0\/2/);
+  assert.doesNotMatch(split.extra, /オフライン/);
+  const offline = page.buildMeters({
+    t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
+                 helios: [7, 14], eos: [0, 2], eosOffline: true, t3History: [[end, 7, 16]] },
+  }).t3Threads;
+  assert.equal(offline.next, "直近24時間 (Eos オフライン)");
+  assert.match(offline.extra, /Helios 7\/14、Eos オフライン/);
+  assert.doesNotMatch(offline.extra, /Eos 0\/2/);
+  // Readings without a per-host breakdown keep the plain total display.
+  const legacy = page.buildMeters({ t3Threads: { time: iso(end), running: 1, done: 2, t3History: [] } }).t3Threads;
+  assert.match(legacy.extra, /計 3/);
+  assert.doesNotMatch(legacy.extra, /Helios/);
 });
 
 test("host usage plots utilization upward, warns above 80% and retains offline readings", () => {
