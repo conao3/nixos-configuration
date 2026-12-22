@@ -484,6 +484,74 @@ test("the chart draws one dashed piece per reset and colors against it", () => {
   assert.match(plot, /stop-color="var\(--red\)".*stop-color="var\(--blue\)"/);
 });
 
+test("resets synthesize 100% (or full budget) at the reset timestamp without fabricating jitter", () => {
+  const P = 5 * hour;
+  const t0 = end - P;
+  // Scheduled reset passed between 80% and 94%: hold 80% to reset, jump to 100%, then drop to 94%.
+  const r0 = t0 + 2 * hour;
+  const r1 = r0 + P;
+  const filled = Array.from(
+    page.fillResetPoints([[r0 - 60000, 80, r0], [r0 + 14 * 60000, 94, r1]], P, 100),
+    (row) => Array.from(row),
+  );
+  assert.deepEqual(filled, [
+    [r0 - 60000, 80, r0],
+    [r0, 80, r0],
+    [r0, 100, r1],
+    [r0 + 14 * 60000, 94, r1],
+  ]);
+  const plot = page.chart("Gemini", {
+    period: P, time: iso(end), left: 76, reset: iso(r1),
+    history: [[t0, 85, r0], [r0 - 60000, 80, r0], [r0 + 14 * 60000, 94, r1]],
+  });
+  // 100% maps to y = 4.00 at the reset timestamp.
+  assert(plot.includes(" 4.00 "));
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity/);
+
+  // Idle gap between r0 and the start of the next cycle stays flat at 100%.
+  const r2 = r0 + hour + P;
+  const withIdle = Array.from(
+    page.fillResetPoints([[r0 - 60000, 15, r0], [r0 + 90 * 60000, 90, r2]], P, 100),
+    (row) => Array.from(row),
+  );
+  assert.deepEqual(withIdle, [
+    [r0 - 60000, 15, r0],
+    [r0, 15, r0],
+    [r0, 100, null],
+    [r0 + hour, 100, r2],
+    [r0 + 90 * 60000, 90, r2],
+  ]);
+
+  // Small API reset-timestamp jitter (< 5m) does not fabricate a fake reset.
+  const jitter = Array.from(
+    page.fillResetPoints([[t0, 99, t0 + P], [t0 + 15 * 60000, 98, t0 + P + 3000]], P, 100),
+    (row) => Array.from(row),
+  );
+  assert.equal(jitter.length, 2);
+
+  // A reset just before the window left edge anchors the left edge from 100%, not the old cycle.
+  const beforeReset = t0 - 10 * 60000;
+  const leftEdge = page.chartWindow(
+    page.fillResetPoints([[beforeReset - 10 * 60000, 10, beforeReset], [t0 + 10 * 60000, 80, beforeReset + P]], P, 100),
+    P, end,
+  );
+  assert.deepEqual(Array.from(leftEdge.samples[0]), [t0, 90, beforeReset + P]);
+
+  // Budget charts (AWS / GCP) refill to full budget at UTC 1st reset.
+  const month = 30 * 24 * hour;
+  const m0 = end - 10 * 24 * hour;
+  const awsFilled = Array.from(
+    page.fillResetPoints([[m0 - hour, 0.5, m0], [m0 + hour, 9.8, m0 + month]], month, 10),
+    (row) => Array.from(row),
+  );
+  assert.deepEqual(awsFilled, [
+    [m0 - hour, 0.5, m0],
+    [m0, 0.5, m0],
+    [m0, 10, m0 + month],
+    [m0 + hour, 9.8, m0 + month],
+  ]);
+});
+
 const boundless = { time: iso(end), reset: null, period: 5 * hour, refill: 3 };
 const start5h = end - 5 * hour;
 const labels5h = `<span>${page.fmt(start5h)}</span><span>${page.fmt(end)}</span>`;
