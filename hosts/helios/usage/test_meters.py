@@ -1019,7 +1019,7 @@ class CloudflareTests(unittest.TestCase):
         ai = [] if neurons is None else [{"sum": {"totalNeurons": neurons}}]
         entry = {"workersInvocationsAdaptive": workers, "aiInferenceAdaptiveGroups": ai}
         if r2 is not None:
-            entry["r2StorageAdaptiveGroups"] = [{"max": r2}]
+            entry["r2StorageAdaptiveGroups"] = r2 if isinstance(r2, list) else [{"dimensions": {"date": "2026-12-21", "bucketName": "b"}, "max": r2}]
         return {"data": {"viewer": {"accounts": [entry]}}}
 
     def test_utc_day(self):
@@ -1098,7 +1098,12 @@ class CloudflareTests(unittest.TestCase):
 
     @patch("collect.cf_access_token", return_value="tok")
     def test_sub_account_adds_r2_storage(self, token):
-        r2 = {"payloadSize": 4_600_000_000, "metadataSize": 400_000_000, "objectCount": 2371}
+        # 6 days of 5 GB in a 31-day December = 30 / 31 = 0.97 GB-month; deleted before today (12-21).
+        r2 = [
+            {"dimensions": {"date": f"2026-12-0{day}", "bucketName": "b"},
+             "max": {"payloadSize": 4_600_000_000, "metadataSize": 400_000_000, "objectCount": 2371}}
+            for day in range(1, 7)
+        ]
         with patch("collect.api_json", return_value=self.account(40000, 5000.0, r2)) as api:
             samples = collect.fetch_cloudflare_account("Sub", "sancode", "acct-sub", True)
         self.assertIn("r2StorageAdaptiveGroups", api.call_args.args[2]["query"])
@@ -1109,8 +1114,8 @@ class CloudflareTests(unittest.TestCase):
             time=self.stamp, reset=self.midnight, period=86400000,
             left=50.0, remaining=5000.0, limit=10000))
         self.assertEqual(samples["cfR2Sub"], dict(
-            time=self.stamp, reset=None, period=30 * 86400000,
-            left=50.0, usedGb=5.0, limitGb=10.0, objects=2371))
+            time=self.stamp, reset="2027-01-01T00:00:00+00:00", period=31 * 86400000,
+            left=90.3, usedGb=0.97, limitGb=10.0, currentGb=0.0, objects=0))
 
     @patch("collect.cf_access_token", return_value="tok")
     def test_empty_datasets_report_full_quotas(self, token):
@@ -1121,8 +1126,8 @@ class CloudflareTests(unittest.TestCase):
         self.assertEqual(samples["cfAiSub"]["left"], 100.0)
         self.assertEqual(samples["cfAiSub"]["remaining"], 10000.0)
         self.assertEqual(samples["cfR2Sub"], dict(
-            time=self.stamp, reset=None, period=30 * 86400000,
-            left=100.0, usedGb=0.0, limitGb=10.0, objects=0))
+            time=self.stamp, reset="2027-01-01T00:00:00+00:00", period=31 * 86400000,
+            left=100.0, usedGb=0.0, limitGb=10.0, currentGb=0.0, objects=0))
 
     @patch("collect.cf_access_token")
     def test_expired_credentials_retry_once_with_a_fresh_token(self, token):
