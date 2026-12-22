@@ -34,7 +34,10 @@ in
     description = "Collect Board tasks (10s), T3 Code threads (10s), and Dots queue status (60s)";
     wantedBy = [ "default.target" ];
     unitConfig.ConditionUser = "conao";
-    path = [ cwire ];
+    path = [
+      cwire
+      pkgs.openssh
+    ];
     serviceConfig = {
       Type = "simple";
       Restart = "always";

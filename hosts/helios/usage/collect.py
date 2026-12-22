@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -207,21 +208,7 @@ def _recorded_t3(path):
         return {}
 
 
-def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None):
-    path = Path(db_path)
-    if not path.exists():
-        raise FileNotFoundError(db_path)
-    stamp = now_iso if now_iso is not None else now()
-    at = ms(stamp)
-    conn = None
-    try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
-        conn.execute("PRAGMA query_only = ON")
-        rows = conn.execute(T3_QUERY).fetchall()
-    finally:
-        if conn is not None:
-            conn.close()
-
+def _count_t3_rows(rows, at):
     running = done = 0
     for (_, snoozed_until, is_delegated, last_run, has_pending_req,
          has_active_sub, has_sub_req, has_bg) in rows:
@@ -241,6 +228,82 @@ def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None):
             running += 1
         elif last_run is not None:
             done += 1
+    return running, done
+
+
+def _query_t3_local(db_path):
+    path = Path(db_path)
+    if not path.exists():
+        raise FileNotFoundError(db_path)
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn.execute("PRAGMA query_only = ON")
+        return conn.execute(T3_QUERY).fetchall()
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _query_t3_eos():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    options = (
+        "ControlMaster=auto", f"ControlPath={runtime}/sysmon-eos-%r@%h:%p", "ControlPersist=120",
+        "ConnectTimeout=5", "BatchMode=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3",
+    )
+    # The remote script opens its own T3 database strictly read-only and prints
+    # the rows, so nothing but the command line ever crosses the connection.
+    script = f"""
+import json, sqlite3
+from pathlib import Path
+conn = None
+try:
+    conn = sqlite3.connect(f"file:{{Path.home() / '.t3/userdata/statev2.sqlite'}}?mode=ro", uri=True, timeout=2.0)
+    conn.execute("PRAGMA query_only = ON")
+    rows = conn.execute({T3_QUERY!r}).fetchall()
+finally:
+    if conn is not None:
+        conn.close()
+print(json.dumps(rows))
+"""
+    command = ["ssh", *(arg for option in options for arg in ("-o", option)), SYSMON_EOS,
+               "python3", "-c", shlex.quote(script)]
+    # The persistent master would hold an inherited stderr pipe open.
+    output = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=8, check=True, text=True).stdout
+    rows = json.loads(output)
+    if not isinstance(rows, list):
+        raise ValueError("Invalid T3 rows from Eos")
+    return rows
+
+
+def _previous_t3_eos(meter_path):
+    try:
+        counts = json.loads(Path(meter_path).read_text())["eos"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if (isinstance(counts, list) and len(counts) == 2
+            and all(type(count) is int and count >= 0 for count in counts)):
+        return counts
+    return None
+
+
+def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos_rows=None):
+    stamp = now_iso if now_iso is not None else now()
+    at = ms(stamp)
+    helios_running, helios_done = _count_t3_rows(_query_t3_local(db_path), at)
+
+    eos_offline = False
+    try:
+        eos_rows = (read_eos_rows or _query_t3_eos)()
+        eos_running, eos_done = _count_t3_rows(eos_rows, at)
+    except FETCH_ERRORS:
+        # Eos being unreachable must not fail the Helios reading.
+        counts = _previous_t3_eos(meter_path) if meter_path else None
+        eos_running, eos_done = counts if counts is not None else (0, 0)
+        eos_offline = True
+    running = helios_running + eos_running
+    done = helios_done + eos_done
 
     samples = _recorded_t3(meter_path) if meter_path else {}
     samples[at] = [at, running, done]
@@ -249,13 +312,18 @@ def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None):
     first = next((i for i, row in enumerate(previous) if row[0] >= cutoff), len(previous))
     history = [list(row) for row in previous[max(0, first - 1):]]
     history.append([at, running, done])
-    return {"t3Threads": {
+    item = {
         "time": stamp,
         "period": 86400000,
         "running": running,
         "done": done,
+        "helios": [helios_running, helios_done],
+        "eos": [eos_running, eos_done],
         "t3History": history,
-    }}
+    }
+    if eos_offline:
+        item["eosOffline"] = True
+    return {"t3Threads": item}
 
 
 SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
@@ -1411,7 +1479,7 @@ def update_browser_meters(dashboard, script):
 
 LOCAL_FIELDS = {
     "board": ("open", "running", "blocked"),
-    "t3Threads": ("running", "done"),
+    "t3Threads": ("running", "done", "helios", "eos", "eosOffline"),
     "dots": ("jobs", "capacity", "running"),
 }
 LOCAL_HEARTBEAT_SECONDS = 60
@@ -1427,7 +1495,8 @@ def refresh_local(dashboard, key, fetch):
             age = math.inf
         previous = load_meter(meters_dir, key) or {}
         if (0 <= age < LOCAL_HEARTBEAT_SECONDS and not previous.get("error")
-                and all(previous.get(field) == sample[field] for field in LOCAL_FIELDS[key])):
+                and all(previous.get(field) == sample.get(field)
+                        for field in LOCAL_FIELDS[key])):
             return
         update_meter(meters_dir, key, sample, legacy)
     except FETCH_ERRORS as exc:
