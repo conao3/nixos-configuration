@@ -578,7 +578,13 @@
           ["boundlessBucket", "バケツ", "5時間"],
         ],
       },
-      { name: "Fireworks", rows: [["nexus", "Nexus", "月間"]] },
+      {
+        name: "Fireworks",
+        rows: [
+          ["nexusFiveHour", "Nexus", "5時間"],
+          ["nexus", "Nexus", "月間"],
+        ],
+      },
       { name: "Meta", rows: [["muse", "Muse", "週間"]] },
       { name: "Cognition", rows: [["devin", "Devin", "週間"]] },
       { name: "AWS", rows: [
@@ -678,9 +684,14 @@
         kind: "promo",
         about: (d) => `${d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${d?.limit || 3}、常時 ${centsPerMin((d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
       },
+      nexusFiveHour: {
+        kind: "quota",
+        about: "Fireworks Nexus 5時間ローリング枠。均等ペースを下回ると赤表示",
+        unknownReset: "未使用（次回利用で開始）",
+      },
       nexus: {
         kind: "quota",
-        about: "Fireworks Nexus プラン枠（5時間枠は発生時に表示）",
+        about: "Fireworks Nexus プラン枠（月間）",
       },
       vercelGateway: {
         kind: "balance",

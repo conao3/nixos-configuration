@@ -193,7 +193,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
       "googleAiCredits", "gcp", "colab", "kaggleGpu",
     ],
     Boundless: ["boundlessRate", "boundlessBucket"],
-    Fireworks: ["nexus"],
+    Fireworks: ["nexusFiveHour", "nexus"],
     Meta: ["muse"],
     Cognition: ["devin"],
     AWS: ["awsPersonal", "awsCompany"],
@@ -211,7 +211,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 40);
+  assert.equal(Object.values(groups).flat().length, 41);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 18);
@@ -219,7 +219,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Array.from(columns[4]), ["Pick Model", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [8, 7, 9, 8, 8],
+    [8, 7, 9, 9, 8],
   );
 });
 
@@ -559,6 +559,25 @@ test("Nexus shows monthly balance and only paces a short window with a reset", (
   const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
   assert.match(m.extra, /var\(--red\)/);
   assert.ok(m.extra.endsWith(`(${page.fmt(shortReset)} リセット)`));
+  const five = page.buildMeters({
+    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 39.9, reset: shortReset },
+  }).nexusFiveHour;
+  assert.equal(five.title, "Nexus (5時間)");
+  assert.equal(five.value, "40%");
+  assert.equal(five.tone, "var(--red)");
+  assert.equal(five.next, page.fmt(shortReset) + " リセット");
+  assert(guide(page.plot(five)));
+  assert.doesNotMatch(page.plot(five), /<circle/);
+  const fiveOk = page.buildMeters({
+    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 40, reset: shortReset },
+  }).nexusFiveHour;
+  assert.equal(fiveOk.tone, "var(--blue)");
+  const fiveIdle = page.buildMeters({
+    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 100, reset: null },
+  }).nexusFiveHour;
+  assert.equal(fiveIdle.value, "100%");
+  assert.equal(fiveIdle.next, "未使用（次回利用で開始）");
+  assert.equal(fiveIdle.tone, "var(--blue)");
 });
 
 test("Colab shows carried units, current assignments and the low balance threshold", () => {
@@ -1387,7 +1406,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 18);
-  assert.equal(rows.length, 40);
+  assert.equal(rows.length, 41);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
