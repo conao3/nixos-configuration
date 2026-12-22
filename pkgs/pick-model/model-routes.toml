@@ -219,7 +219,7 @@ provider = "cwire_gemini"
 launch = "delegate"
 model = "neon"
 status = "limited"
-until = "2026-12-22T09:15:00Z"
+until = "2026-12-22T19:15:00Z"
 note = "Gemini app quota exceeded"
 
 [[route]]
@@ -229,7 +229,7 @@ provider = "cwire_gemini"
 launch = "delegate"
 model = "neon"
 status = "limited"
-until = "2026-12-22T09:15:00Z"
+until = "2026-12-22T19:15:00Z"
 note = "Gemini app quota exceeded"
 
 [[route]]
