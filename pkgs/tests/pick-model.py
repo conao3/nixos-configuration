@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import http.client
 import importlib.util
@@ -550,6 +551,32 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "pkgs/pick-model/model-routes.toml")
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "unrelated.txt")
 
+    def install_gemini_routes(self):
+        routes = pick_model.load()
+        routes.extend([
+            {
+                "id": "write-gemini",
+                "class": "write",
+                "provider": "cwire_gemini",
+                "launch": "delegate",
+                "model": "neon",
+                "status": "available",
+                "until": "",
+                "note": "Gemini app",
+            },
+            {
+                "id": "proofread-gemini",
+                "class": "proofread",
+                "provider": "cwire_gemini",
+                "launch": "delegate",
+                "model": "neon",
+                "status": "available",
+                "until": "",
+                "note": "Gemini app",
+            },
+        ])
+        pick_model.save(routes)
+
     def install_bb_routes(self, ids=None, extra=()):
         routes = [dict(r) for r in BB_ROUTES if ids is None or r["id"] in ids]
         routes.extend(dict(r) for r in extra)
@@ -902,6 +929,242 @@ class PickModelTest(unittest.TestCase):
             self.assertEqual(self.git("rev-list", "--count", "HEAD"), "3")
             which.assert_not_called()
             sync.assert_not_called()
+
+    def test_mark_provider_updates_all_routes_in_one_commit_and_resets(self) -> None:
+        self.install_gemini_routes()
+        self.init_git()
+        stdout, _ = self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2099-01-01T00:00:00Z",
+            "--note",
+            "Gemini app quota",
+            "--no-sync",
+        )
+        self.assertEqual(stdout, "")
+        self.assert_route_commit("pick-model: mark provider cwire_gemini limited")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "2")
+        routes = {r["id"]: r for r in pick_model.load()}
+        for route_id in ("write-gemini", "proofread-gemini"):
+            self.assertEqual(routes[route_id]["status"], "limited")
+            self.assertEqual(routes[route_id]["until"], "2099-01-01T00:00:00Z")
+            self.assertEqual(routes[route_id]["note"], "Gemini app quota")
+        self.assertEqual(routes["opus-codex"]["status"], "available")
+
+        # Equivalent UTC offset and option ordering is a no-op.
+        self.run_command(
+            "mark",
+            "limited",
+            "--provider",
+            "cwire_gemini",
+            "--until",
+            "2099-01-01T09:00:00+09:00",
+            "--note",
+            "Gemini app quota",
+            "--no-sync",
+        )
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "2")
+
+        self.run_command("mark", "--provider", "cwire_gemini", "available", "--no-sync")
+        self.assert_route_commit("pick-model: mark provider cwire_gemini available")
+        routes = {r["id"]: r for r in pick_model.load()}
+        for route_id in ("write-gemini", "proofread-gemini"):
+            self.assertEqual(routes[route_id]["status"], "available")
+            self.assertEqual(routes[route_id]["until"], "")
+            self.assertEqual(routes[route_id]["note"], "")
+        count = self.git("rev-list", "--count", "HEAD")
+        self.assertEqual(count, "3")
+        self.run_command("mark", "--provider", "cwire_gemini", "available", "--no-sync")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), count)
+
+    def test_mark_single_route_idempotent_across_utc_offsets(self) -> None:
+        self.init_git()
+        self.run_command(
+            "mark",
+            "opus-codex",
+            "limited",
+            "--until",
+            "2099-01-01T00:00:00Z",
+            "--note",
+            "quota",
+            "--no-sync",
+        )
+        self.assert_route_commit("pick-model: mark opus-codex limited")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "2")
+        self.run_command(
+            "mark",
+            "opus-codex",
+            "limited",
+            "--until",
+            "2099-01-01T09:00:00+09:00",
+            "--note",
+            "quota",
+            "--no-sync",
+        )
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "2")
+        route = next(r for r in pick_model.load() if r["id"] == "opus-codex")
+        self.assertEqual(route["until"], "2099-01-01T00:00:00Z")
+
+    def test_mark_rejects_unknown_provider_and_invalid_arguments(self) -> None:
+        self.init_git()
+        before = self.routes_path.read_text(encoding="utf-8")
+        cases = (
+            (("mark", "--provider", "unknown", "limited", "--until", "2099-01-01T00:00:00Z", "--no-sync"), "no routes for provider"),
+            (("mark", "--provider", "cwire_gemini"), "mark --provider needs a status"),
+            (("mark", "opus-codex"), "mark needs <id> <status>"),
+            (("mark", "--provider", "cwire_gemini", "bogus"), "invalid status"),
+            (("mark", "opus-codex", "limited"), "limited needs --until"),
+            (("mark", "opus-codex", "limited", "--until", "tomorrow"), "invalid --until timestamp"),
+        )
+        for args, message in cases:
+            with self.subTest(args=args), self.assertRaises(SystemExit) as caught:
+                self.run_command(*args)
+            self.assertNotEqual(caught.exception.code, 0)
+            self.assertIn(message, str(caught.exception))
+        self.assertEqual(self.routes_path.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
+
+    def test_render_prompt_reflects_gemini_quota_limit(self) -> None:
+        now = datetime.datetime(2026, 12, 22, 12, 0, tzinfo=datetime.timezone.utc)
+
+        def gemini_routes(write_until="", write_status="available", proofread_until="", proofread_status="available"):
+            return [
+                {
+                    "id": "write-gemini",
+                    "class": "write",
+                    "provider": "cwire_gemini",
+                    "launch": "delegate",
+                    "model": "neon",
+                    "status": write_status,
+                    "until": write_until,
+                    "note": "Gemini app",
+                },
+                {
+                    "id": "proofread-gemini",
+                    "class": "proofread",
+                    "provider": "cwire_gemini",
+                    "launch": "delegate",
+                    "model": "neon",
+                    "status": proofread_status,
+                    "until": proofread_until,
+                    "note": "Gemini app",
+                },
+            ]
+
+        available = pick_model.render_prompt(routes=gemini_routes(), now=now)
+        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", available)
+        self.assertNotIn("Currently unavailable", available)
+
+        limited = pick_model.render_prompt(
+            routes=gemini_routes(
+                write_until="2099-01-02T00:00:00Z",
+                write_status="limited",
+                proofread_until="2099-01-01T00:00:00Z",
+                proofread_status="limited",
+            ),
+            now=now,
+        )
+        self.assertIn(
+            "Currently unavailable: Gemini app quota is limited until 2099-01-01T00:00:00Z; skip cwire gemini until reset.",
+            limited,
+        )
+        self.assertNotIn("2099-01-02", limited)
+
+        recovered = pick_model.render_prompt(
+            routes=gemini_routes(
+                write_until="2000-01-01T00:00:00Z",
+                write_status="limited",
+                proofread_until="2000-01-01T00:00:00Z",
+                proofread_status="limited",
+            ),
+            now=now,
+        )
+        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", recovered)
+        self.assertNotIn("Currently unavailable", recovered)
+
+        partial = pick_model.render_prompt(
+            routes=gemini_routes(
+                proofread_until="2099-01-01T00:00:00Z",
+                proofread_status="limited",
+            ),
+            now=now,
+        )
+        self.assertNotIn("Currently unavailable", partial)
+
+    def test_gemini_limited_hides_from_resolve_pick_list_and_recovers(self) -> None:
+        self.install_gemini_routes()
+        self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2099-01-01T00:00:00Z",
+            "--note",
+            "Gemini app quota",
+            "--no-sync",
+        )
+        stdout, _ = self.run_command("list")
+        write_line = next(line for line in stdout.splitlines() if "write-gemini" in line)
+        self.assertIn("cwire_gemini", write_line)
+        self.assertIn("limited until 2099-01-01T00:00:00Z", write_line)
+        proofread_line = next(line for line in stdout.splitlines() if "proofread-gemini" in line)
+        self.assertIn("limited until 2099-01-01T00:00:00Z", proofread_line)
+
+        payload, ok = pick_model.build_resolve_payload("write", t3_dir=self.t3_dir, include_all=True)
+        self.assertFalse(ok)
+        self.assertIsNone(payload["route"])
+        self.assertEqual(payload["evaluated"][0]["reason"], "status=limited until 2099-01-01T00:00:00Z")
+        with self.assertRaisesRegex(SystemExit, "no usable T3 route of the class 'write'"):
+            self.run_command("resolve", "write", "--t3-dir", str(self.t3_dir))
+        with self.assertRaisesRegex(SystemExit, "no usable route of the class 'write'"):
+            self.run_command("pick", "write")
+        with self.assertRaisesRegex(SystemExit, "no usable T3 route of the class 'write'"):
+            self.run_command(
+                "route",
+                "Write docs",
+                "--default-class",
+                "write",
+                "--t3-dir",
+                str(self.t3_dir),
+                "--no-history",
+            )
+
+        self.run_command("mark", "--provider", "cwire_gemini", "available", "--no-sync")
+        stdout, _ = self.run_command("resolve", "write", "--t3-dir", str(self.t3_dir))
+        self.assertEqual(json.loads(stdout)["route"], "write-gemini")
+        stdout, _ = self.run_command("pick", "write")
+        self.assertEqual(json.loads(stdout)["route"], "write-gemini")
+        stdout, _ = self.run_command(
+            "route",
+            "Write docs",
+            "--default-class",
+            "write",
+            "--t3-dir",
+            str(self.t3_dir),
+            "--no-history",
+        )
+        self.assertEqual(json.loads(stdout)["route"], "write-gemini")
+
+        # A limited route whose until has passed is usable automatically.
+        self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2000-01-01T00:00:00Z",
+            "--note",
+            "expired quota",
+            "--no-sync",
+        )
+        stdout, _ = self.run_command("resolve", "write", "--t3-dir", str(self.t3_dir))
+        self.assertEqual(json.loads(stdout)["route"], "write-gemini")
+        stdout, _ = self.run_command("pick", "write")
+        self.assertEqual(json.loads(stdout)["route"], "write-gemini")
 
     def test_sync_uses_local_and_peer_and_keeps_json_on_stdout(self) -> None:
         self.init_git()
