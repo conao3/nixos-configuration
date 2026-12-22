@@ -1,3 +1,53 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts b/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
+index 7815f8d9..8e24c487 100644
+--- a/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
+@@ -3505,6 +3505,45 @@ describe("AcpAdapterV2", () => {
+     }).pipe(Effect.provide(layerTest)),
+   );
+ 
++  it.effect("completes an ACP text item when its text last changed, not when it closed", () =>
++    Effect.gen(function* () {
++      const command = (status: "in_progress" | "completed") => ({
++        sessionUpdate: "tool_call" as const,
++        toolCallId: "background",
++        kind: "execute" as const,
++        title: "Run command",
++        status,
++        rawInput: { command: "sleep 240" },
++      });
++      const events = yield* runScriptedTextTurn([
++        command("in_progress"),
++        answer("answer", "Waiting "),
++        { advance: "2 seconds" },
++        answer("answer", "for the command."),
++        { advance: "4 minutes" },
++        agentMessage("answer", "Waiting for the command."),
++        command("completed"),
++        thought("thought", "Done"),
++        { advance: "1 minute" },
++      ]);
++      const last = new Map<string, OrchestrationV2TurnItem>();
++      for (const event of events) {
++        if (event.type === "turn_item.updated") last.set(event.turnItem.type, event.turnItem);
++      }
++      const times = (type: "assistant_message" | "reasoning") => {
++        const item = last.get(type);
++        assert.equal(item?.status, "completed");
++        const startedAt = DateTime.toEpochMillis(item!.startedAt!);
++        return {
++          completed: DateTime.toEpochMillis(item!.completedAt!) - startedAt,
++          updated: DateTime.toEpochMillis(item!.updatedAt) - startedAt,
++        };
++      };
++      assert.deepEqual(times("assistant_message"), { completed: 2_000, updated: 242_000 });
++      assert.deepEqual(times("reasoning"), { completed: 0, updated: 60_000 });
++    }).pipe(Effect.provide(layerTest)),
++  );
++
+   it.effect("ignores a text flush scheduled before an ACP segment resumed", () =>
+     Effect.gen(function* () {
+       const events = yield* runScriptedTextTurn([
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
 index 19334606..fb26a691 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
@@ -161,7 +211,7 @@ index 19334606..fb26a691 100644
      Effect.gen(function* () {
        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 2c46c353..262c1430 100644
+index 2c46c353..ac85c7f3 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
 @@ -44,6 +44,7 @@ import type {
@@ -303,18 +353,19 @@ index 2c46c353..262c1430 100644
            itemCount: shellItemCountsByThreadId.get(thread.id)?.itemCount ?? 0,
            runlessItemCount: shellItemCountsByThreadId.get(thread.id)?.runlessItemCount ?? 0,
            updatedAt: thread.updatedAt,
-@@ -9286,6 +9331,124 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9286,6 +9331,126 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
          } satisfies ShellThreadState;
        });
  
 +    const selectTurnItemTimings = (providerTurnIds: ReadonlyArray<string>) =>
 +      sql<{
++        readonly turn_item_id: string;
 +        readonly provider_turn_id: string;
 +        readonly type: string;
 +        readonly started_at: string;
 +        readonly completed_at: string | null;
 +      }>`
-+        SELECT provider_turn_id, type,
++        SELECT turn_item_id, provider_turn_id, type,
 +          json_extract(payload_json, '$.startedAt') AS started_at,
 +          json_extract(payload_json, '$.completedAt') AS completed_at
 +        FROM orchestration_v2_projection_turn_items
@@ -324,6 +375,7 @@ index 2c46c353..262c1430 100644
 +      `.pipe(
 +        Effect.map((rows) =>
 +          rows.map((row) => ({
++            id: row.turn_item_id,
 +            providerTurnId: row.provider_turn_id,
 +            type: row.type,
 +            startedAtMs: Date.parse(row.started_at),
@@ -428,7 +480,7 @@ index 2c46c353..262c1430 100644
      const shellSnapshotReadError = (cause: unknown) =>
        new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
  
-@@ -9335,6 +9498,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9335,6 +9500,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
          sequenceRows,
          providerThreadRows,
          pendingTurnItemRows,
@@ -436,7 +488,7 @@ index 2c46c353..262c1430 100644
        ] = yield* Effect.all([
          readForThreadIds(selectShellRunRows, forkSourceIds),
          readForThreadIds(selectShellRunItemCounts, forkSourceIds),
-@@ -9356,6 +9520,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9356,6 +9522,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
              ),
            ),
          ),
@@ -447,7 +499,7 @@ index 2c46c353..262c1430 100644
        ]);
        return {
          targetThreadIds,
-@@ -9366,6 +9534,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9366,6 +9536,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
          sequenceRows,
          providerThreadRows,
          pendingTurnItemRows,
@@ -455,7 +507,7 @@ index 2c46c353..262c1430 100644
        };
      });
  
-@@ -9378,6 +9547,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9378,6 +9549,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
        sequenceRows,
        providerThreadRows,
        pendingTurnItemRows,
@@ -463,7 +515,7 @@ index 2c46c353..262c1430 100644
      }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
        const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
          runRows,
-@@ -9394,6 +9564,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9394,6 +9566,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
            shellItemCountsByThreadId,
            providerThreadsByThreadId,
            pendingTurnItemsByThreadId,
@@ -471,7 +523,7 @@ index 2c46c353..262c1430 100644
          }),
        );
        const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
-@@ -9494,10 +9665,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9494,10 +9667,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
          const threads = yield* Effect.forEach(threadRows, (row) =>
            shellThreadStateFromRow({
              row,
@@ -484,7 +536,7 @@ index 2c46c353..262c1430 100644
              providerThreadsByThreadId,
              pendingTurnItemsByThreadId,
            }).pipe(
-@@ -9854,6 +10026,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9854,6 +10028,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                shellItemCountRows,
                providerThreadRows,
                pendingTurnItemRows,
@@ -492,7 +544,7 @@ index 2c46c353..262c1430 100644
              ] = yield* Effect.all([
                forkSourceIds.length === 0
                  ? Effect.succeed([] as ReadonlyArray<ShellRunRow>)
-@@ -9871,6 +10044,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9871,6 +10046,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                      : [],
                  ),
                ),
@@ -500,7 +552,7 @@ index 2c46c353..262c1430 100644
              ]);
              const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
                runRows,
-@@ -9888,6 +10062,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9888,6 +10064,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                  shellItemCountsByThreadId,
                  providerThreadsByThreadId,
                  pendingTurnItemsByThreadId,
@@ -508,7 +560,7 @@ index 2c46c353..262c1430 100644
                }),
              );
              const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
-@@ -9960,6 +10135,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -9960,6 +10137,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
        hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
        getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
        getTurnItem: readOnReader(getTurnItem),
@@ -517,7 +569,7 @@ index 2c46c353..262c1430 100644
        getMessagesBefore: (threadId, messageId, limit) =>
          getMessagesBefore(threadId, messageId, limit).pipe(NodeSqliteClient.readOnly),
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
-index 67f7bf51..62dec54e 100644
+index 67f7bf51..dae4dbaf 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
 @@ -440,6 +440,14 @@ it.effect("records accepted billed turn usage once without billing the context w
@@ -535,19 +587,255 @@ index 67f7bf51..62dec54e 100644
      assert.lengthOf(recorded, 1);
      assert.deepEqual(recorded[0], {
        driver: CODEX_DRIVER,
+@@ -449,6 +457,150 @@ it.effect("records accepted billed turn usage once without billing the context w
+   }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerAnalytics))));
+ });
+ 
++it.effect("rates a turn without the wait behind a message its provider closed late", () =>
++  Effect.gen(function* () {
++    const start = yield* DateTime.now;
++    const at = (seconds: number) => DateTime.add(start, { seconds });
++    const eventSink = yield* EventSink.EventSinkV2;
++    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
++    const projections = yield* ProjectionStore.ProjectionStoreV2;
++    const idAllocator = yield* IdAllocator.IdAllocatorV2;
++    const threadEvent = yield* threadCreatedEvent(start);
++    const { threadId } = threadEvent;
++    yield* eventSink.write({ events: [threadEvent] });
++    const providerThreadId = idAllocator.derive.providerThread({
++      driver: CODEX_DRIVER,
++      nativeThreadId: "late-close-thread",
++    });
++    const input = {
++      providerSessionId: yield* idAllocator.allocate.providerSession({
++        providerInstanceId: modelSelection.instanceId,
++        threadId,
++      }),
++      providerInstanceId: modelSelection.instanceId,
++      threadId,
++    };
++    const makeTurn = (name: string, ordinal: number) => {
++      const providerTurnId = idAllocator.derive.providerTurn({
++        driver: CODEX_DRIVER,
++        nativeTurnId: name,
++      });
++      const base = (item: string, startedAt: number, completedAt: number | null) => ({
++        id: TurnItemId.make(`item:${name}:${item}`),
++        threadId,
++        runId: null,
++        nodeId: null,
++        providerThreadId,
++        providerTurnId,
++        nativeItemRef: null,
++        parentItemId: null,
++        ordinal: 1,
++        status: completedAt === null ? ("running" as const) : ("completed" as const),
++        title: null,
++        startedAt: at(startedAt),
++        completedAt: completedAt === null ? null : at(completedAt),
++      });
++      const ingestItem = (turnItem: OrchestrationV2TurnItem) =>
++        ingestor.ingestNormalized({
++          ...input,
++          event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
++        });
++      return {
++        command: (startedAt: number, completedAt: number | null) =>
++          ingestItem({
++            ...base("command", startedAt, completedAt),
++            updatedAt: at(completedAt ?? startedAt),
++            type: "command_execution",
++            input: "sleep 258",
++          }),
++        output: (
++          type: "assistant_message" | "reasoning",
++          text: string,
++          updatedAt: number,
++          completedAt: number | null = null,
++        ) => {
++          const item = {
++            ...base(type, 2, completedAt),
++            updatedAt: at(updatedAt),
++            text,
++            streaming: completedAt === null,
++          };
++          return ingestItem(
++            type === "reasoning"
++              ? { ...item, type }
++              : { ...item, type, messageId: MessageId.make(`message:${name}`) },
++          );
++        },
++        end: Effect.gen(function* () {
++          yield* ingestor.ingestNormalized({
++            ...input,
++            event: {
++              type: "provider_turn.updated",
++              driver: CODEX_DRIVER,
++              providerTurn: {
++                id: providerTurnId,
++                providerThreadId,
++                nodeId: NodeId.make(`node:${name}`),
++                runAttemptId: null,
++                nativeTurnRef: null,
++                ordinal,
++                status: "completed",
++                startedAt: start,
++                completedAt: at(270),
++                turnTokenUsage: {
++                  usageStatus: "complete",
++                  usageScope: "main_agent",
++                  hasSubagents: false,
++                  inputTokens: 10,
++                  outputTokens: 1_200,
++                },
++              },
++            },
++          });
++          const { providerTurns } = yield* projections.getThreadProjection(threadId);
++          return providerTurns.find((turn) => turn.id === providerTurnId)?.throughput;
++        }),
++      };
++    };
++    const rated = (effectiveSeconds: number) => ({
++      outputTokens: 1_200,
++      effectiveDurationMs: effectiveSeconds * 1_000,
++      totalDurationMs: 270_000,
++    });
++
++    // The command runs from 1s to 259s, so 12s of the turn is outside it.
++    for (const [index, type] of (["assistant_message", "reasoning"] as const).entries()) {
++      const turn = makeTurn(`late-${type}`, index + 1);
++      yield* turn.command(1, null);
++      yield* turn.output(type, "Waiting", 2);
++      yield* turn.output(type, "Waiting for it. ", 5);
++      // Neither a repeat of the text nor a trim at the close is new output.
++      yield* turn.output(type, "Waiting for it. ", 100);
++      yield* turn.output(type, "Waiting for it.", 241, 241);
++      yield* turn.command(1, 259);
++      assert.deepEqual(yield* turn.end, rated(15));
++      // The end can arrive again, after the text times are gone.
++      assert.deepEqual(yield* turn.end, rated(15));
++    }
++
++    // Text that arrives only with the close leaves the item's own end in place.
++    const unstreamed = makeTurn("unstreamed", 3);
++    yield* unstreamed.command(1, null);
++    yield* unstreamed.output("reasoning", "", 2);
++    yield* unstreamed.output("reasoning", "All at once", 241, 241);
++    yield* unstreamed.command(1, 259);
++    assert.deepEqual(yield* unstreamed.end, rated(251));
++
++    // So does an item that never shows text, such as hidden reasoning.
++    const hidden = makeTurn("hidden", 4);
++    yield* hidden.command(1, null);
++    yield* hidden.output("reasoning", "", 2);
++    yield* hidden.output("reasoning", "", 241, 241);
++    yield* hidden.command(1, 259);
++    assert.deepEqual(yield* hidden.end, rated(251));
++  }).pipe(Effect.provide(layerTest)),
++);
++
+ it.effect(
+   "reports invalid provider questions as typed errors and still ingests valid questions",
+   () =>
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
-index 118a13a3..1671980c 100644
+index 118a13a3..345f41f6 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
-@@ -27,6 +27,7 @@ import * as SqlError from "effect/sql/SqlError";
+@@ -4,9 +4,11 @@ import {
+   OrchestrationV2DomainEvent,
+   OrchestrationV2StoredEvent,
+   type OrchestrationV2PlanArtifact,
++  type OrchestrationV2ProviderTurn,
+   type OrchestrationV2Run,
+   type OrchestrationV2Subagent,
+   type OrchestrationV2ThreadProjection,
++  type OrchestrationV2TurnItem,
+   type ModelSelection,
+   ProviderInstanceId,
+   ProviderSessionId,
+@@ -17,6 +19,7 @@ import {
+   RunId,
+   type RuntimeRequestId,
+   ThreadId,
++  type TurnItemId,
+ } from "@t3tools/contracts";
+ import * as Context from "effect/Context";
+ import * as DateTime from "effect/DateTime";
+@@ -27,6 +30,11 @@ import * as SqlError from "effect/sql/SqlError";
  
  import { AgentScope } from "@t3tools/shared/AgentScope";
  import { modelSelectionsEqual } from "@t3tools/shared/model";
-+import { providerTurnThroughput, turnOutputTokens } from "@t3tools/shared/tokenThroughput";
++import {
++  endOutputAtLastText,
++  providerTurnThroughput,
++  turnOutputTokens,
++} from "@t3tools/shared/tokenThroughput";
  import {
    ProviderTurnAnalytics,
    type ProviderTurnAnalyticsContext,
-@@ -553,7 +554,18 @@ export const layer: Layer.Layer<
+@@ -237,6 +245,15 @@ function compactUndefined<T extends Record<string, unknown>>(record: T): T {
+ 
+ const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent);
+ 
++// Turns leave the output tracker when they end. The cap covers turns whose end never arrives.
++const TRACKED_OUTPUT_TURNS = 1024;
++
++const isTerminalTurnStatus = (status: OrchestrationV2ProviderTurn["status"]) =>
++  status === "completed" ||
++  status === "interrupted" ||
++  status === "failed" ||
++  status === "cancelled";
++
+ export const layer: Layer.Layer<
+   ProviderEventIngestorV2,
+   never,
+@@ -259,7 +276,44 @@ export const layer: Layer.Layer<
+     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+     const usageLimitResets = yield* UsageLimitResetFallback;
+     const scope = yield* Effect.scope;
++    // Turns whose end is stored, oldest first.
+     const completedTurnAnalytics = new Set<string>();
++    const turnKey = (input: ProviderEventIngestInput, providerTurnId: ProviderTurnId) =>
++      `${input.providerInstanceId}:${providerTurnId}`;
++
++    // When each output item's text last grew, by running turn.
++    const outputText = new Map<
++      string,
++      Map<TurnItemId, { readonly length: number; readonly lastChangeMs: number }>
++    >();
++    const trackOutputText = (input: ProviderEventIngestInput, item: OrchestrationV2TurnItem) => {
++      if (item.type !== "assistant_message" && item.type !== "reasoning") return;
++      // Without text there is no sign of when output stopped, so the item keeps its own end.
++      if (item.providerTurnId === null || item.text.length === 0) return;
++      const key = turnKey(input, item.providerTurnId);
++      if (completedTurnAnalytics.has(key)) return;
++      let items = outputText.get(key);
++      if (items === undefined) {
++        items = new Map();
++        outputText.set(key, items);
++        if (outputText.size > TRACKED_OUTPUT_TURNS) {
++          const oldest = outputText.keys().next().value;
++          if (oldest !== undefined) outputText.delete(oldest);
++        }
++      }
++      const previous = items.get(item.id);
++      const length = item.text.length;
++      if (previous?.length === length) return;
++      items.set(item.id, {
++        length,
++        // Closing an item can trim its text, which is not output. The adapter's own time is used
++        // because delivery holds text back, so it can arrive here later than it was written.
++        lastChangeMs:
++          previous !== undefined && length < previous.length
++            ? previous.lastChangeMs
++            : DateTime.toEpochMillis(item.updatedAt),
++      });
++    };
+ 
+     const makeDomainEvent =
+       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+@@ -553,11 +607,34 @@ export const layer: Layer.Layer<
                      })),
                    ];
              }
@@ -556,18 +844,37 @@ index 118a13a3..1671980c 100644
 +              const { providerTurn } = input.event;
 +              // The turn's items are stored before its end. Clients get this with the event because
 +              // they can lack folded items, and thread shells sum it without reading items. A failed
-+              // read must not lose the turn's end.
++              // read must not lose the turn's end. A turn that ends again keeps its stored
++              // throughput, because the times its text grew are gone.
++              const key = turnKey(input, providerTurn.id);
++              const lastTextChangeMs = new Map(
++                Array.from(outputText.get(key) ?? [], ([id, text]) => [id, text.lastChangeMs]),
++              );
++              const isTerminal = isTerminalTurnStatus(providerTurn.status);
++              if (isTerminal) outputText.delete(key);
 +              const throughput =
-+                providerTurn.status === "completed" && (turnOutputTokens(providerTurn) ?? 0) > 0
++                providerTurn.status === "completed" &&
++                !completedTurnAnalytics.has(key) &&
++                (turnOutputTokens(providerTurn) ?? 0) > 0
 +                  ? yield* projections.getTurnItemTimings(providerTurn.id).pipe(
-+                      Effect.map((items) => providerTurnThroughput(providerTurn, items)),
++                      Effect.map((items) =>
++                        providerTurnThroughput(
++                          providerTurn,
++                          endOutputAtLastText(items, lastTextChangeMs),
++                        ),
++                      ),
 +                      Effect.orElseSucceed(() => null),
 +                    )
 +                  : null;
                return [
-                 ...(["completed", "interrupted", "failed", "cancelled"].includes(
-                   input.event.providerTurn.status,
-@@ -568,10 +580,11 @@ export const layer: Layer.Layer<
+-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
+-                  input.event.providerTurn.status,
+-                )
++                ...(isTerminal
+                   ? yield* dismissNativeUserInputs(
+                       input,
+                       input.event.providerTurn.id,
+@@ -568,10 +645,11 @@ export const layer: Layer.Layer<
                  yield* makeDomainEvent(input, {
                    type: "provider-turn.updated",
                    ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
@@ -581,6 +888,31 @@ index 118a13a3..1671980c 100644
              case "node.updated":
                // Adapters send an unchanged node again with each text delta. Compare with the
                // stored node, not the last one sent, because the server also writes nodes.
+@@ -606,6 +684,7 @@ export const layer: Layer.Layer<
+                 }),
+               ];
+             case "turn_item.updated":
++              trackOutputText(input, input.event.turnItem);
+               return [
+                 yield* makeDomainEvent(input, {
+                   type: "turn-item.updated",
+@@ -890,14 +969,8 @@ export const layer: Layer.Layer<
+                   if (storedEvents.length === 0 || input.event.type !== "provider_turn.updated")
+                     return;
+                   const providerTurn = input.event.providerTurn;
+-                  if (
+-                    providerTurn.status !== "completed" &&
+-                    providerTurn.status !== "failed" &&
+-                    providerTurn.status !== "interrupted" &&
+-                    providerTurn.status !== "cancelled"
+-                  )
+-                    return;
+-                  const key = `${input.providerInstanceId}:${providerTurn.id}`;
++                  if (!isTerminalTurnStatus(providerTurn.status)) return;
++                  const key = turnKey(input, providerTurn.id);
+                   if (completedTurnAnalytics.has(key)) return;
+                   completedTurnAnalytics.add(key);
+                   if (completedTurnAnalytics.size > 4096) {
 diff --git a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
 index 36eed4b1..e78ade88 100644
 --- a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
@@ -1372,6 +1704,94 @@ index 545f0258..2b72fd60 100644
    itemCount: NonNegativeInt,
    visibleItemCount: NonNegativeInt,
    createdAt: Schema.DateTimeUtc,
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index fb57edd9..f782705f 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -1639,6 +1639,9 @@ interface ActiveTextSegment {
+   readonly startedAt: DateTime.Utc;
+   sourceMessageId: string | null;
+   text: string;
++  // When `text` last changed. A segment stays open until the next one starts or the turn ends, so
++  // its close can come long after its output, such as after a tool the model waited on.
++  lastTextAt: DateTime.Utc;
+   // The running node and first text have been emitted.
+   emitted: boolean;
+   // Text changed since the last emission; a delayed flush is scheduled.
+@@ -3184,6 +3187,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+           // appending while this emission yields; each one marks the segment
+           // dirty again and reaches the next flush or the close.
+           const text = segment.text;
++          const outputCompletedAt = completed ? segment.lastTextAt : null;
+           const now = yield* DateTime.now;
+           const ordinal = yield* resolveItemOrdinal(context, segment.nativeItemId);
+           const nodeId = providerNodeId(segment.nativeItemId);
+@@ -3212,7 +3216,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                 runtimeRequestId: null,
+                 checkpointScopeId: null,
+                 startedAt: segment.startedAt,
+-                completedAt: completed ? now : null,
++                completedAt: outputCompletedAt,
+               },
+             });
+           }
+@@ -3279,7 +3283,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                       status: completed ? "completed" : "running",
+                       title: null,
+                       startedAt: segment.startedAt,
+-                      completedAt: completed ? now : null,
++                      completedAt: outputCompletedAt,
+                       updatedAt: now,
+                       type: "assistant_message",
+                       messageId,
+@@ -3307,7 +3311,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+               status: completed ? "completed" : "running",
+               title: null,
+               startedAt: segment.startedAt,
+-              completedAt: completed ? now : null,
++              completedAt: outputCompletedAt,
+               updatedAt: now,
+               type: "reasoning",
+               text,
+@@ -3366,6 +3370,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+           const closed =
+             sourceMessageId === null ? undefined : stream.closedNamedSegments.get(sourceMessageId);
+           // A new object, so a flush scheduled before the close stays a no-op.
++          const startedAt = yield* DateTime.now;
+           const segment: ActiveTextSegment =
+             closed === undefined
+               ? {
+@@ -3373,9 +3378,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                     sourceMessageId === null
+                       ? `${context.nativeTurnId}:${kind}:${stream.nextSegment}`
+                       : `${context.nativeTurnId}:${kind}:message:${sourceMessageId}`,
+-                  startedAt: yield* DateTime.now,
++                  startedAt,
+                   sourceMessageId,
+                   text: "",
++                  lastTextAt: startedAt,
+                   emitted: false,
+                   dirty: false,
+                 }
+@@ -3412,7 +3418,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             // Agents may omit the first messageId; retain projected identity until the first later id.
+             segment.sourceMessageId = sourceMessageId;
+           }
++          const now = yield* DateTime.now;
+           segment.text += text;
++          segment.lastTextAt = now;
+           yield* publishTextSegment(context, kind);
+         });
+ 
+@@ -3430,6 +3438,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             yield* closeTextStream(context, kind);
+             segment = yield* openTextSegment(context, kind, messageId);
+           }
++          const now = yield* DateTime.now;
++          if (segment.text !== text) segment.lastTextAt = now;
+           segment.text = text;
+           yield* publishTextSegment(context, kind);
+         });
 diff --git a/packages/shared/package.json b/packages/shared/package.json
 index b1ffa038..66d84d44 100644
 --- a/packages/shared/package.json
@@ -1389,16 +1809,17 @@ index b1ffa038..66d84d44 100644
        "import": "./src/orchestrationTimingCopy.ts"
 diff --git a/packages/shared/src/tokenThroughput.test.ts b/packages/shared/src/tokenThroughput.test.ts
 new file mode 100644
-index 00000000..9bb06921
+index 00000000..96af879c
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.test.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,187 @@
 +import { describe, expect, it } from "@effect/vitest";
 +import * as DateTime from "effect/DateTime";
 +
 +import {
 +  aggregateTokenThroughput,
 +  computeTokenThroughput,
++  endOutputAtLastText,
 +  formatTokensPerSecond,
 +  providerTurnThroughput,
 +  type TurnItemTiming,
@@ -1448,6 +1869,39 @@ index 00000000..9bb06921
 +    ],
 +  ])("%s", (_name, items, expected) => {
 +    expect(turnWaitingDurationMs(0, 10_000, items)).toBe(expected);
++  });
++});
++
++describe("endOutputAtLastText", () => {
++  const output = (completedAtMs: number | null) => ({
++    ...item("assistant_message", 1_000, completedAtMs),
++    id: "output",
++  });
++  const endAt = (timing: TurnItemTiming, lastTextChangeMs: number) =>
++    endOutputAtLastText([timing], new Map([["output", lastTextChangeMs]]))[0]?.completedAtMs;
++
++  it("ends output at its last text and never later than its own end", () => {
++    expect(endAt(output(9_000), 3_000)).toBe(3_000);
++    expect(endAt(output(null), 3_000)).toBe(3_000);
++    expect(endAt(output(2_000), 3_000)).toBe(2_000);
++    expect(endAt(output(9_000), 500)).toBe(1_000);
++  });
++
++  it("leaves tools and items without a known time alone", () => {
++    const items = [
++      { ...item("command_execution", 0, 9_000), id: "output" },
++      { ...item("reasoning", 0, 9_000), id: "other" },
++      item("reasoning", 0, 9_000),
++    ];
++    expect(endOutputAtLastText(items, new Map([["output", 3_000]]))).toEqual(items);
++  });
++
++  it("counts a background tool as a wait once an open message stops growing", () => {
++    const items = [item("command_execution", 0, 260_000), output(240_000)];
++    expect(turnWaitingDurationMs(0, 265_000, items)).toBe(21_000);
++    expect(
++      turnWaitingDurationMs(0, 265_000, endOutputAtLastText(items, new Map([["output", 3_000]]))),
++    ).toBe(258_000);
 +  });
 +});
 +
@@ -1548,10 +2002,10 @@ index 00000000..9bb06921
 +});
 diff --git a/packages/shared/src/tokenThroughput.ts b/packages/shared/src/tokenThroughput.ts
 new file mode 100644
-index 00000000..a957e8b3
+index 00000000..155ed6a6
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.ts
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,223 @@
 +import type {
 +  OrchestrationV2ProviderTurn,
 +  OrchestrationV2ThreadTokenThroughput,
@@ -1589,6 +2043,7 @@ index 00000000..a957e8b3
 +];
 +
 +export interface TurnItemTiming {
++  readonly id?: string;
 +  readonly type: string;
 +  readonly startedAtMs: number;
 +  /** Null while the item runs; it then lasts until the turn ends. */
@@ -1622,6 +2077,22 @@ index 00000000..a957e8b3
 +    }
 +  }
 +  return total;
++}
++
++/**
++ * Ends each output item when its text last grew, for items whose time is in `lastTextChangeMs` by
++ * id. Providers may close an item long after its last text, such as when the next one starts.
++ */
++export function endOutputAtLastText(
++  items: ReadonlyArray<TurnItemTiming>,
++  lastTextChangeMs: ReadonlyMap<string, number>,
++): ReadonlyArray<TurnItemTiming> {
++  return items.map((item) => {
++    const last = item.id === undefined ? undefined : lastTextChangeMs.get(item.id);
++    if (last === undefined || !GENERATION_ITEM_TYPES.has(item.type)) return item;
++    const end = Math.min(item.completedAtMs ?? Number.POSITIVE_INFINITY, last);
++    return { ...item, completedAtMs: Math.max(item.startedAtMs, end) };
++  });
 +}
 +
 +/**
