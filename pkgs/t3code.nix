@@ -5,7 +5,6 @@
 }:
 let
   llmAgents = inputs.llm-agents.packages.${system};
-  llmAgentsPkgs = inputs.llm-agents.inputs.nixpkgs.legacyPackages.${system};
   orchestrationPromptCmd = pkgs.writeShellScript "t3-orchestration-prompt" ''
     script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py"
     if [ -f "$script" ]; then
@@ -73,62 +72,53 @@ let
   ];
   t3code = llmAgents.t3code.override {
     codex = pkgs.callPackage ./codex.nix { fallbackPackage = llmAgents.codex; };
-    t3code-unwrapped =
-      (llmAgentsPkgs.callPackage ./t3code-unwrapped.nix {
-        flake = inputs.llm-agents;
-        inherit (llmAgents) formatelf versionCheckHomeHook;
-      }).overrideAttrs
-        (old: {
-          patches = (old.patches or [ ]) ++ [
-            ./t3code-full-access-no-approval.patch
-            ./t3code-codex-full-access-no-approval.patch
-            ./t3code-done-thread-traversal.patch
-            ./t3code-sidebar-host-filter.patch
-            ./t3code-sidebar-row-host-chip.patch
-            ./t3code-title-regenerate-every-10-messages.patch
-            ./t3code-user-message-jump.patch
-            ./t3code-environment-label-aliases.patch
-            ./t3code-no-inline-visuals.patch
-            ./t3code-dynamic-orchestration-prompt.patch
-            ./t3code-no-history-swipe.patch
-            ./t3code-file-markdown-table-sort.patch
-            ./t3code-file-find.patch
-            ./t3code-sidebar-launched-threads.patch
-            ./t3code-thread-cli-environment.patch
-            ./t3code-thread-cli-send-mode.patch
-            ./t3code-thread-cli-configure.patch
-            ./t3code-no-sidebar-settle-button.patch
-            ./t3code-release-sessions-on-instance-reload.patch
-            ./t3code-toggle-system-prompt.patch
-            ./t3code-mcp-tool-policy.patch
-            ./t3code-no-choice-tools.patch
-            ./t3code-antigravity-hooks.patch
-            ./t3code-search-sort-order.patch
-            ./t3code-prompt-filter.patch
-            ./t3code-new-thread-default-host.patch
-            ./t3code-delegate-task-auto-route.patch
-            ./t3code-opencode2-wait-for-config.patch
-            ./t3code-tokens-per-second.patch
-          ];
-          postPatch = (old.postPatch or "") + ''
-            substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
-              --replace-fail \
-                'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";' \
-                'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "${orchestrationPromptCmd}";'
-            substituteInPlace apps/server/src/promptFilter/PromptFilterService.ts \
-              --replace-fail \
-                'const DEFAULT_PROMPT_FILTER_COMMAND = "";' \
-                'const DEFAULT_PROMPT_FILTER_COMMAND = "${promptFilterCmd}";'
-            substituteInPlace packages/provider-core/src/server/mcpToolPolicy.ts \
-              --replace-fail \
-                'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
-                'const DEFAULT_MCP_DISABLED_TOOLS = "${defaultMcpDisabledTools}";'
-            substituteInPlace apps/server/src/mcp/delegateTaskAutoRoute.ts \
-              --replace-fail \
-                'const DEFAULT_DELEGATE_ROUTE_COMMAND = "";' \
-                'const DEFAULT_DELEGATE_ROUTE_COMMAND = "${delegateRouteCmd}";'
-          '';
-        });
+    t3code-unwrapped = llmAgents.t3code.unwrapped.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [
+        ./t3code-full-access-no-approval.patch
+        ./t3code-codex-full-access-no-approval.patch
+        ./t3code-done-thread-traversal.patch
+        ./t3code-sidebar-row-host-chip.patch
+        ./t3code-title-regenerate-every-10-messages.patch
+        ./t3code-user-message-jump.patch
+        ./t3code-environment-label-aliases.patch
+        ./t3code-no-inline-visuals.patch
+        ./t3code-dynamic-orchestration-prompt.patch
+        ./t3code-no-history-swipe.patch
+        ./t3code-file-markdown-table-sort.patch
+        ./t3code-sidebar-launched-threads.patch
+        ./t3code-thread-cli-environment.patch
+        ./t3code-thread-cli-send-mode.patch
+        ./t3code-no-sidebar-settle-button.patch
+        ./t3code-release-sessions-on-instance-reload.patch
+        ./t3code-toggle-system-prompt.patch
+        ./t3code-mcp-tool-policy.patch
+        ./t3code-no-choice-tools.patch
+        ./t3code-antigravity-hooks.patch
+        ./t3code-search-sort-order.patch
+        ./t3code-prompt-filter.patch
+        ./t3code-new-thread-default-host.patch
+        ./t3code-delegate-task-auto-route.patch
+        ./t3code-tokens-per-second.patch
+      ];
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
+          --replace-fail \
+            'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "";' \
+            'const DEFAULT_DYNAMIC_ORCHESTRATION_PROMPT_COMMAND = "${orchestrationPromptCmd}";'
+        substituteInPlace apps/server/src/promptFilter/PromptFilterService.ts \
+          --replace-fail \
+            'const DEFAULT_PROMPT_FILTER_COMMAND = "";' \
+            'const DEFAULT_PROMPT_FILTER_COMMAND = "${promptFilterCmd}";'
+        substituteInPlace packages/provider-core/src/server/mcpToolPolicy.ts \
+          --replace-fail \
+            'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
+            'const DEFAULT_MCP_DISABLED_TOOLS = "${defaultMcpDisabledTools}";'
+        substituteInPlace apps/server/src/mcp/delegateTaskAutoRoute.ts \
+          --replace-fail \
+            'const DEFAULT_DELEGATE_ROUTE_COMMAND = "";' \
+            'const DEFAULT_DELEGATE_ROUTE_COMMAND = "${delegateRouteCmd}";'
+      '';
+    });
   };
 in
 {

@@ -1,8 +1,8 @@
 diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
-index e94c052e..41a252e2 100644
+index f496f18403..262850e9f4 100644
 --- a/apps/web/src/components/chat/MessagesTimeline.tsx
 +++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -105,6 +105,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
+@@ -130,6 +130,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
  
  import { forwardWheelToTimeline } from "./timelineMinimapWheel";
  import { TimelineMinimap } from "./TimelineMinimap";
@@ -10,9 +10,9 @@ index e94c052e..41a252e2 100644
  import {
    type TimelineRowSharedState,
    type TimelineRowActivityState,
-@@ -144,6 +145,9 @@ import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
- import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
- import { useClientSettings } from "../../hooks/useSettings";
+@@ -180,6 +181,9 @@ import { useClientSettings } from "../../hooks/useSettings";
+ import { useAtomValue } from "@effect/atom-react";
+ import { serverEnvironment } from "../../state/server";
  
 +const USER_MESSAGE_JUMP_VIEW_OFFSET = 24;
 +const USER_MESSAGE_JUMP_TOLERANCE = 4;
@@ -20,7 +20,7 @@ index e94c052e..41a252e2 100644
  function timelineListStateFor(identity: string): {
    readonly identity: string;
    readonly rememberedPosition: RememberedTimelinePosition | undefined;
-@@ -977,6 +981,57 @@ const ConversationTimeline = memo(function ConversationTimeline({
+@@ -1122,6 +1126,57 @@ const ConversationTimeline = memo(function ConversationTimeline({
      );
    });
  
@@ -79,36 +79,36 @@ index e94c052e..41a252e2 100644
    const scheduleMinimapRefresh = useStableCallback(() => {
      if (minimapRefreshFrameRef.current !== null) return;
 diff --git a/apps/web/src/components/files/BrowserDocumentFrame.tsx b/apps/web/src/components/files/BrowserDocumentFrame.tsx
-index 23988f8b..2a3a210c 100644
+index 7985c0b86e..68b186ee36 100644
 --- a/apps/web/src/components/files/BrowserDocumentFrame.tsx
 +++ b/apps/web/src/components/files/BrowserDocumentFrame.tsx
-@@ -61,6 +61,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
-   "filePicker.toggle",
+@@ -67,6 +67,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
    "projectSearch.toggle",
    "chat.find",
+   "preview.find",
 +  "chat.previousUserMessage",
 +  "chat.nextUserMessage",
    "sidebar.toggle",
    "rightPanel.toggle",
    "rightPanel.toggleMaximized",
 diff --git a/packages/contracts/src/keybindings.ts b/packages/contracts/src/keybindings.ts
-index 1b26083d..a3544c23 100644
+index e06fe25098..ac566b5688 100644
 --- a/packages/contracts/src/keybindings.ts
 +++ b/packages/contracts/src/keybindings.ts
-@@ -108,6 +108,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
-   "chat.newLocal",
+@@ -118,6 +118,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
    "chat.newWithoutProject",
    "chat.find",
+   "chat.citeSelection",
 +  "chat.previousUserMessage",
 +  "chat.nextUserMessage",
    "editor.openFavorite",
    "usage.cost",
    "usage.tokens",
 diff --git a/packages/shared/src/keybindings.ts b/packages/shared/src/keybindings.ts
-index 56a424d5..3f57955b 100644
+index f8b5592bed..88f3a7b285 100644
 --- a/packages/shared/src/keybindings.ts
 +++ b/packages/shared/src/keybindings.ts
-@@ -114,6 +114,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+@@ -138,6 +138,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
    { key: "mod+shift+n", command: "chat.newLocal", when: "!terminalFocus" },
    { key: "mod+alt+n", command: "chat.newWithoutProject", when: "!terminalFocus" },
    { key: "mod+f", command: "chat.find", when: "!terminalFocus && !previewFocus" },
@@ -118,10 +118,10 @@ index 56a424d5..3f57955b 100644
    { key: "mod+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },
    { key: "mod+shift+h", command: "composer.host", when: "!terminalFocus" },
    { key: "mod+shift+e", command: "composer.effort", when: "!terminalFocus" },
-@@ -127,8 +130,6 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
-   { key: "mod+o", command: "editor.openFavorite" },
-   { key: "mod+shift+[", command: "thread.previous" },
-   { key: "mod+shift+]", command: "thread.next" },
+@@ -165,8 +168,6 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+   { key: "cmd+shift+]", command: "terminal.next", when: "terminalFocus && isMac" },
+   { key: "ctrl+tab", command: "thread.next", when: "isDesktop" },
+   { key: "ctrl+shift+tab", command: "thread.previous", when: "isDesktop" },
 -  { key: "alt+p", command: "thread.previousDone", when: "!terminalFocus" },
 -  { key: "alt+n", command: "thread.nextDone", when: "!terminalFocus" },
    { key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus" },

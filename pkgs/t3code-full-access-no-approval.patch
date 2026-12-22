@@ -1,8 +1,8 @@
-diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-index 3d4b3fdb..2ee52af4 100644
---- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-@@ -3626,10 +3626,11 @@ function claudeBypassAvailability(
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index b476e92643..eb9e5a8b1b 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -4242,10 +4242,11 @@ export function claudeAutoModeUnavailableNotice(
  }
  
  function requiresClaudeApproval(context: ActiveClaudeTurnContext): boolean {

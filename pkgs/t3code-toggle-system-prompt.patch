@@ -1,43 +1,50 @@
-diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-index d4bce51..4ac52e0 100644
---- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-@@ -2317,6 +2317,7 @@ export function makeClaudeQueryOptions(input: {
-   readonly sdkSettings?: string | ClaudeSdkSettings;
-   readonly environment?: NodeJS.ProcessEnv;
-   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index 34705ec863..469b6bf4a7 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -2723,6 +2723,7 @@ export function makeClaudeQueryOptions(input: {
+   readonly agentFeedback?: AgentFeedbackMode;
+   /** The thread's T3 MCP session holds the `preview` capability. */
+   readonly browserToolsAvailable?: boolean;
 +  readonly disableT3SystemPrompt?: boolean;
    /** The thread's T3 MCP session holds the `device` capability. */
    readonly deviceToolsAvailable?: boolean;
-   readonly tools?: ClaudeAgentSdkQueryTools;
-@@ -2475,18 +2476,22 @@ export function makeClaudeQueryOptions(input: {
+   readonly homeWidgetsAvailable?: boolean;
+@@ -2894,22 +2895,26 @@ export function makeClaudeQueryOptions(input: {
        type: "preset" as const,
        preset: "claude_code" as const,
        append: [
 -        buildRuntimeInstructions({
 -          harness: "Claude Code",
+-          agentFeedback,
 -          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
 -        }) +
--          (input.mcpServers === undefined
+-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
 -            ? ""
--            : getT3CodeOrchestrationInstructions() +
--              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
--              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
--              (deviceInstructions
--                ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
--                : "")),
+-            : getT3CodeOrchestrationInstructions(true, {
+-                widgetRouting: input.homeWidgetsAvailable === true,
 +        ...(input.disableT3SystemPrompt === true
 +          ? []
 +          : [
 +              buildRuntimeInstructions({
 +                harness: "Claude Code",
++                agentFeedback,
 +                runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
-+              }) +
-+                (input.mcpServers === undefined
+               }) +
+-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+-              (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
+-              (deviceInstructions
+-                ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+-                : "")),
++                (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
 +                  ? ""
-+                  : getT3CodeOrchestrationInstructions() +
++                  : getT3CodeOrchestrationInstructions(true, {
++                      widgetRouting: input.homeWidgetsAvailable === true,
++                    }) +
 +                    CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
 +                    CLAUDE_SEND_TO_USER_INSTRUCTIONS +
++                    (browserInstructions ? `\n${CLAUDE_BROWSER_INSTRUCTIONS}\n` : "") +
 +                    (deviceInstructions
 +                      ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
 +                      : "")),
@@ -45,7 +52,7 @@ index d4bce51..4ac52e0 100644
          ...launchAppendSystemPrompt,
        ].join("\n\n"),
      },
-@@ -13147,7 +13152,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+@@ -15248,7 +15253,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
            nativeThreadId: string,
            queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
          ) {
@@ -56,80 +63,77 @@ index d4bce51..4ac52e0 100644
 +            : yield* mcpSessions.read(turnInput.threadId);
            // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
            // re-prompts in a loop while T3 work that will wake this thread is still running.
-           const onStop: HookCallback = () =>
-@@ -13330,6 +13338,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
-             ...(mcpOverrides.mcpServers === undefined
+           const onStop: HookCallback = (hookInput) =>
+@@ -15552,6 +15560,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                ? {}
                : { mcpServers: mcpOverrides.mcpServers }),
+             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
 +            disableT3SystemPrompt,
              deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
-             permissionMode: queryPolicy.permissionMode,
-             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
-diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-index 181ed17..70f75b1 100644
---- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-@@ -7737,7 +7737,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
-             codexInput: ReadonlyArray<CodexSchema.V2TurnStartParams__UserInput>,
-           ) {
-             const threadId = yield* getNativeThreadId(turnInput.providerThread);
+             homeWidgetsAvailable: Option.exists(
+               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index c5b514fa22..97cb3f5eb7 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -9036,7 +9036,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+               appThreadByNativeThread.set(threadId, turnInput.threadId);
+               yield* reportStartupPhase();
+             }
 -            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
 +            const mcpSession =
 +              turnInput.appThread.disableT3SystemPrompt === true
 +                ? undefined
 +                : yield* mcpSessions.read(turnInput.threadId);
              const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-             const configuredReasoningSummary = yield* client
+             const config = yield* client
                .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-diff --git a/apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts b/apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts
-index 0e4bc5d..74fe8e9 100644
---- a/apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts
-@@ -5500,6 +5500,39 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
-     }),
+diff --git a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+index 329ba9d3b8..69603383ad 100644
+--- a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+@@ -2898,6 +2898,36 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+       }),
    );
  
 +  it.effect("starts a lightweight turn without installing T3 instructions or tools", () =>
 +    Effect.gen(function* () {
-+      const runtime = yield* openCode2ReplayRuntime([
++      const harness = yield* openHarness([
 +        ...opening,
-+        out("session.get", { sessionID: SESSION }),
-+        replyData("session.get", sessionInfo()),
-+        ...noOpenRequests,
-+        out("session.update", {
++        ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
++        ...openRequests(),
++        ...req("session.update", {
 +          sessionID: SESSION,
 +          permissions: [
-+            { action: "*", resource: "*", effect: "allow" },
-+            { action: "t3-code_*", resource: "*", effect: "deny" },
-+            { action: "t3-code-*", resource: "*", effect: "deny" },
++            rule("*", "*", "allow"),
++            rule("t3-code_*", "*", "deny"),
++            rule("t3-code-*", "*", "deny"),
++            rule("t3u-*", "*", "deny"),
 +          ],
 +        }),
-+        reply("session.update", null),
-+        out("session.prompt", { sessionID: SESSION, text: "hi" }),
-+        promptAccepted,
-+        event("session.execution.succeeded", { sessionID: SESSION }),
++        ...promptSeq(),
++        execOk(),
 +      ]);
-+      const thread = yield* runtime.resumeThread({
-+        providerThread: providerThread(yield* DateTime.now),
++      const thread = yield* harness.ensureThread({
++        threadId,
++        title: TITLE,
++        modelSelection: bigPickle,
++        runtimePolicy: policy(),
++        existingProviderThread: baseProviderThread(yield* DateTime.now),
 +      });
-+      const turn = turnInput(thread);
-+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
-+      yield* runtime.startTurn({
-+        ...turn,
-+        appThread: { ...turn.appThread, disableT3SystemPrompt: true },
-+      });
-+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
++      Object.assign(thread.appThread, { disableT3SystemPrompt: true });
++      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
 +    }),
 +  );
 +
-   it.effect("re-registers T3 MCP each turn and drops its instructions when adding fails", () =>
-     Effect.gen(function* () {
-       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+   it.effect(
+     "re-registers T3 MCP each turn, drops instructions on failure, and names servers within limits",
+     () =>
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index b64e2c9..f7a83fa 100644
+index d05bb44997..1514bb0323 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -4051,6 +4051,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -4713,6 +4713,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
        providerInstanceId: command.modelSelection.instanceId,
        modelSelection: command.modelSelection,
        runtimeMode: command.runtimeMode,
@@ -138,30 +142,30 @@ index b64e2c9..f7a83fa 100644
        branch: command.branch,
        worktreePath: command.worktreePath,
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 6dbb783..5eb9ff3 100644
+index 77b4af24f1..24be6297b9 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -1960,6 +1960,7 @@ export function threadShellFromProjection(
-     ...(projection.thread.delegatedFrom === undefined
+@@ -2420,6 +2420,7 @@ export function threadShellFromProjection(
        ? {}
-       : { delegatedFrom: projection.thread.delegatedFrom }),
+       : { workflowRun: projection.thread.workflowRun }),
+     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
 +    ...(projection.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
      ...(projection.thread.launchedFrom === undefined
        ? {}
        : { launchedFrom: projection.thread.launchedFrom }),
-@@ -2277,6 +2278,7 @@ function shellFromState(input: {
-     ...(input.state.thread.delegatedFrom === undefined
+@@ -2733,6 +2734,7 @@ function shellFromState(input: {
        ? {}
-       : { delegatedFrom: input.state.thread.delegatedFrom }),
+       : { workflowRun: input.state.thread.workflowRun }),
+     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
 +    ...(input.state.thread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
      ...(input.state.thread.launchedFrom === undefined
        ? {}
        : { launchedFrom: input.state.thread.launchedFrom }),
 diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
-index f32727b..dd90a03 100644
+index 76d10c28fd..59e0c25f72 100644
 --- a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
 +++ b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
-@@ -2625,6 +2625,40 @@ it.effect(
+@@ -2113,6 +2113,40 @@ it.effect(
      }),
  );
  
@@ -199,17 +203,17 @@ index f32727b..dd90a03 100644
 +  }),
 +);
 +
- it.effect.each([
-   { relationshipToParent: null, subagent: false },
-   { relationshipToParent: "subagent", subagent: true },
+ it.effect(
+   "ProviderSessionManagerV2 withholds the preview capability when agent browser access is off",
+   () =>
 diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
-index 6ddd9cb..7f9ef7e 100644
+index 03f69e077a..9fdcbb1a5e 100644
 --- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
 +++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
-@@ -587,13 +587,19 @@ export const layerWithOptions = (
-       };
-       const isMcpCredentialReserved = (threadId: ThreadId, mcpCredentialId: string) =>
-         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
+@@ -838,15 +838,25 @@ export const layerWithOptions = (
+               gatewaySignInRequired: (server: string) =>
+                 mcpGateway.value.signInRequired(threadId, server),
+             };
 +      const isT3SystemPromptDisabled = (threadId: ThreadId) =>
 +        projectionStore.getThread(threadId).pipe(
 +          Effect.map((thread) => thread.disableT3SystemPrompt === true),
@@ -222,12 +226,17 @@ index 6ddd9cb..7f9ef7e 100644
          providerInstanceId: ProviderInstanceId,
 +        disableT3SystemPrompt: boolean,
        ): Effect.Effect<PreparedMcpCredential> =>
--        options.configureMcp === false
-+        options.configureMcp === false || disableT3SystemPrompt
-           ? mcpSessions
-               .clear(threadId)
-               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
-@@ -1920,7 +1926,11 @@ export const layerWithOptions = (
+         mcpPrepareLock.withLock(
+           threadId,
+           Effect.gen(function* () {
++            if (disableT3SystemPrompt) {
++              yield* mcpSessions.clear(threadId);
++              return { mcpCredentialId: undefined, issued: false };
++            }
+             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+             const {
+               mcpProject,
+@@ -2272,7 +2282,11 @@ export const layerWithOptions = (
                Effect.uninterruptible,
              );
              if (attached !== undefined) {
@@ -240,10 +249,10 @@ index 6ddd9cb..7f9ef7e 100644
                preparedForCleanup = prepared;
                if (prepared.mcpCredentialId !== undefined) {
                  const mcpCredentialId = prepared.mcpCredentialId;
-@@ -3254,9 +3264,11 @@ export const layerWithOptions = (
-                 ),
-               );
-               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
+@@ -3729,9 +3743,11 @@ export const layerWithOptions = (
+ 
+               const adapter = yield* lookupAdapter(target);
+               yield* checkDriver(target, adapter.driver);
 +              const disableT3SystemPrompt = yield* isT3SystemPromptDisabled(input.threadId);
                const prepared = yield* prepareMcpSession(
                  input.threadId,
@@ -252,61 +261,61 @@ index 6ddd9cb..7f9ef7e 100644
                );
                const mcpCredentialId = prepared.mcpCredentialId;
                let reservationDropped = mcpCredentialId === undefined;
-@@ -3280,6 +3292,7 @@ export const layerWithOptions = (
-                     modelSelection: input.modelSelection,
+@@ -3776,6 +3792,7 @@ export const layerWithOptions = (
                      runtimePolicy: input.runtimePolicy,
                      promptSuggestions: promptSuggestionsEnabled,
+                     backgroundCompaction: backgroundCompactionEnabled,
 +                    ...(disableT3SystemPrompt ? { disableT3SystemPrompt: true } : {}),
                      ...(input.resumeFromSession === undefined
                        ? {}
                        : { resumeFromSession: input.resumeFromSession }),
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-index f423532..7acd174 100644
+index 10b233392e..1406afec7b 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-@@ -108,6 +108,7 @@ export interface ThreadLaunchInput {
+@@ -123,6 +123,7 @@ export interface ThreadLaunchInput {
    readonly titleRenamed?: boolean;
    readonly modelSelection: ModelSelection;
    readonly runtimeMode: RuntimeMode;
 +  readonly disableT3SystemPrompt?: boolean;
    readonly interactionMode: ProviderInteractionMode;
-   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
-   readonly initialMessage?: ThreadLaunchInitialMessage;
-@@ -1465,6 +1466,7 @@ const make = Effect.gen(function* () {
-                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
-                 modelSelection: input.modelSelection,
-                 runtimeMode: input.runtimeMode,
-+                ...(input.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
-                 interactionMode: input.interactionMode,
-                 branch: initialBranch,
-                 worktreePath: initialWorktreePath,
+   readonly toolOverrides?: ThreadToolOverrides;
+   /** The group a new thread starts in. */
+@@ -1688,6 +1689,7 @@ const make = Effect.gen(function* () {
+               ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
+               modelSelection: input.modelSelection,
+               runtimeMode: input.runtimeMode,
++              ...(input.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
+               interactionMode: input.interactionMode,
+               branch: initialBranch,
+               worktreePath: initialWorktreePath,
 diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
-index b5faaaa..d9e9c72 100644
+index 065ca742f3..9b067ca624 100644
 --- a/apps/server/src/ws.ts
 +++ b/apps/server/src/ws.ts
-@@ -2232,6 +2232,9 @@ export const layerWsRpc = (
-                           runtimeMode: input.runtimeMode,
-                           interactionMode: input.interactionMode,
-                           workspaceStrategy: input.workspaceStrategy,
-+                          ...(input.disableT3SystemPrompt === true
-+                            ? { disableT3SystemPrompt: true }
-+                            : {}),
-                           ...(input.initialMessage === undefined
-                             ? {}
-                             : {
+@@ -3790,6 +3790,9 @@ const layerWsRpc = (
+                         runtimeMode: input.runtimeMode,
+                         interactionMode: input.interactionMode,
+                         workspaceStrategy,
++                        ...(input.disableT3SystemPrompt === true
++                          ? { disableT3SystemPrompt: true }
++                          : {}),
+                         ...(input.group === undefined ? {} : { group: input.group }),
+                         ...(input.initialMessage === undefined
+                           ? {}
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 229ac99..f0da427 100644
+index b44df176c3..d0f45bac18 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -206,6 +206,7 @@ import { LinkPullRequestDialogHost } from "./pullRequest/LinkPullRequestDialog";
- import { GuestPendingMessages } from "./chat/GuestShareControls";
- import { useDeviceState } from "~/state/device";
+@@ -251,6 +251,7 @@ import {
+   useThreadHandoffBannerItem,
+ } from "./chat/ThreadHandoffBanner";
  import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 +import { ComposerContextLabel } from "./ComposerContextLabel";
  import { ComposerContextPermissions } from "./ComposerContextPermissions";
  import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
  import { isEditableFocused } from "../lib/editableFocus";
-@@ -214,6 +215,7 @@ import { shortcutLabelForCommand } from "../keybindings";
+@@ -260,6 +261,7 @@ import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "../keybin
  import { cn } from "~/lib/utils";
  import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
  import { toastManager } from "./ui/toast";
@@ -314,7 +323,7 @@ index 229ac99..f0da427 100644
  import { projectScriptIdFromCommand } from "~/projectScripts";
  import { newMessageId } from "~/lib/utils";
  import {
-@@ -1872,7 +1874,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -2227,7 +2229,7 @@ export default function ChatView(props: ChatViewProps) {
    const showComposerContextStrip =
      !embedded &&
      shouldShowComposerContextStrip({
@@ -323,18 +332,17 @@ index 229ac99..f0da427 100644
        persistInActiveThreads: settings.persistComposerContextStrip,
        hasActiveProject: activeProject !== null && !showProviderSubagentBar,
        isGitRepo,
-@@ -4012,14 +4014,48 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4695,21 +4697,53 @@ export default function ChatView(props: ChatViewProps) {
                                      ? {}
                                      : {
                                          trailing: (
 -                                          <ComposerContextPermissions
 -                                            environmentId={environmentId}
 -                                            runtimeMode={runtimeMode}
--                                            supportedRuntimeModes={
--                                              activeProviderStatus?.supportedRuntimeModes
--                                            }
--                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
--                                          />
+-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
+-                                              activeProviderStatus?.supportedRuntimeModes,
+-                                              multipleModelSelections,
+-                                              providerStatuses,
 +                                          <>
 +                                            {draftThread && (
 +                                              <Tooltip>
@@ -345,7 +353,7 @@ index 229ac99..f0da427 100644
 +                                                >
 +                                                  <input
 +                                                    type="checkbox"
-+                                                    aria-label={gt("T3 prompt")}
++                                                    aria-label={gt`T3 prompt`}
 +                                                    className="size-3 accent-primary"
 +                                                    checked={
 +                                                      draftThread.disableT3SystemPrompt !== true
@@ -358,22 +366,34 @@ index 229ac99..f0da427 100644
 +                                                    }
 +                                                  />
 +                                                  <ComposerContextLabel>
-+                                                    {gt("T3 prompt")}
++                                                    {gt`T3 prompt`}
 +                                                  </ComposerContextLabel>
 +                                                </TooltipTrigger>
 +                                                <TooltipPopup>
-+                                                  {gt(
-+                                                    "Turn off to omit T3 Code system instructions and MCP tools.",
-+                                                  )}
++                                                  {gt`Turn off to omit T3 Code system instructions and MCP tools.`}
 +                                                </TooltipPopup>
 +                                              </Tooltip>
-+                                            )}
+                                             )}
+-                                            instanceId={draftRuntimeModeLimitsInstance(
+-                                              activeProviderStatus?.instanceId,
+-                                              multipleModelSelections,
+-                                            )}
+-                                            cwd={gitCwd}
+-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
+-                                          />
 +                                            <ComposerContextPermissions
 +                                              environmentId={environmentId}
 +                                              runtimeMode={runtimeMode}
-+                                              supportedRuntimeModes={
-+                                                activeProviderStatus?.supportedRuntimeModes
-+                                              }
++                                              supportedRuntimeModes={draftSupportedRuntimeModes(
++                                                activeProviderStatus?.supportedRuntimeModes,
++                                                multipleModelSelections,
++                                                providerStatuses,
++                                              )}
++                                              instanceId={draftRuntimeModeLimitsInstance(
++                                                activeProviderStatus?.instanceId,
++                                                multipleModelSelections,
++                                              )}
++                                              cwd={gitCwd}
 +                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
 +                                            />
 +                                          </>
@@ -381,10 +401,10 @@ index 229ac99..f0da427 100644
                                        })}
                                  />
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
-index bc38e50..1a23394 100644
+index 02450ff27f..c6a7d28012 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
-@@ -397,6 +397,7 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -448,6 +448,7 @@ export function useComposerSend(input: ComposerSendInput) {
      composerRef,
      promptRef,
      runtimeMode,
@@ -392,7 +412,7 @@ index bc38e50..1a23394 100644
      startFromOrigin,
      worktreeRepositories,
      resetLocalDispatch,
-@@ -1506,6 +1507,9 @@ export function useComposerSend(input: ComposerSendInput) {
+@@ -1674,6 +1675,9 @@ export function useComposerSend(input: ComposerSendInput) {
                        projectId: activeProject.id,
                        title,
                        modelSelection: threadCreateModelSelection,
@@ -403,10 +423,10 @@ index bc38e50..1a23394 100644
                        interactionMode: DEFAULT_INTERACTION_MODE,
                        branch: activeThreadBranch,
 diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
-index cbfcac7..ca0c1cb 100644
+index 9e02c24775..7f347ea274 100644
 --- a/apps/web/src/components/chat/useMultipleModelSend.ts
 +++ b/apps/web/src/components/chat/useMultipleModelSend.ts
-@@ -54,6 +54,7 @@ interface MultipleModelSendInput {
+@@ -55,6 +55,7 @@ interface MultipleModelSendInput {
    readonly composerRef: ComposerHandleRef;
    readonly promptRef: { current: string };
    readonly runtimeMode: RuntimeMode;
@@ -414,7 +434,7 @@ index cbfcac7..ca0c1cb 100644
    readonly startFromOrigin: boolean;
    readonly worktreeRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
    readonly resetLocalDispatch: ReturnType<typeof useLocalDispatchState>["resetLocalDispatch"];
-@@ -75,6 +76,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -77,6 +78,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
      composerRef,
      promptRef,
      runtimeMode,
@@ -422,7 +442,7 @@ index cbfcac7..ca0c1cb 100644
      startFromOrigin,
      worktreeRepositories,
      resetLocalDispatch,
-@@ -194,6 +196,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+@@ -201,6 +203,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                        projectId: project.id,
                        title,
                        modelSelection: target.selection,
@@ -431,10 +451,10 @@ index cbfcac7..ca0c1cb 100644
                        interactionMode: DEFAULT_INTERACTION_MODE,
                        branch,
 diff --git a/apps/web/src/composerDraftStore.test.ts b/apps/web/src/composerDraftStore.test.ts
-index c6942b7..84cf9b1 100644
+index cd2d42de9a..a19d9083ce 100644
 --- a/apps/web/src/composerDraftStore.test.ts
 +++ b/apps/web/src/composerDraftStore.test.ts
-@@ -2852,6 +2852,28 @@ describe("composerDraftStore checkout pull request", () => {
+@@ -2083,6 +2083,32 @@ describe("composerDraftStore checkout pull request", () => {
      store().setProjectDraftThreadId(projectRef, draftId, { threadId, branch: "main" });
    }
  
@@ -452,6 +472,10 @@ index c6942b7..84cf9b1 100644
 +    expect(Object.values(hydrated.draftThreadsByThreadKey)[0]?.disableT3SystemPrompt).toBe(true);
 +
 +    const anotherDraftId = DraftId.make("draft-next");
++    const otherProjectRef = scopeProjectRef(
++      TEST_ENVIRONMENT_ID,
++      ProjectId.make("project-checkout-other"),
++    );
 +    store().setProjectDraftThreadId(otherProjectRef, anotherDraftId, {
 +      threadId: ThreadId.make("thread-next"),
 +    });
@@ -464,26 +488,26 @@ index c6942b7..84cf9b1 100644
    // refresh after a checkout is forked server-side, so the prepare response lands first and the
    // sync replays the stale pre-checkout branch before the fresh status corrects it.
 diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
-index 07eca76..8bb1b31 100644
+index 58223a0769..7b668b7fb5 100644
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
-@@ -416,6 +416,7 @@ const PersistedDraftThreadState = Schema.Struct({
+@@ -482,6 +482,7 @@ const PersistedDraftThreadState = Schema.Struct({
    branch: Schema.NullOr(Schema.String),
    worktreePath: Schema.NullOr(Schema.String),
    envMode: DraftThreadEnvModeSchema,
 +  disableT3SystemPrompt: Schema.optionalKey(Schema.Boolean),
    startFromOrigin: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+   workspaceExplicit: Schema.optionalKey(Schema.Boolean),
    checkoutPullRequest: Schema.optionalKey(
-     Schema.Struct({ url: Schema.String, branch: Schema.String }),
-@@ -517,6 +518,7 @@ export interface DraftSessionState {
-   worktreePath: string | null;
-   envMode: DraftThreadEnvMode;
+@@ -596,6 +597,7 @@ export interface DraftSessionState {
    startFromOrigin: boolean;
+   /** The user chose the workspace; without it a draft moving machine takes the new project's default. */
+   workspaceExplicit?: true;
 +  disableT3SystemPrompt?: boolean;
    /** Linked to the thread when the draft is sent on this branch. */
    checkoutPullRequest?: DraftCheckoutPullRequest;
    /**
-@@ -631,6 +633,7 @@ interface ComposerDraftStoreState {
+@@ -725,6 +727,7 @@ interface ComposerDraftStoreState {
        loadBalancedEnvironmentId?: EnvironmentId | null;
        checkoutPullRequest?: DraftCheckoutPullRequest | null;
        worktreeRepositories?: ReadonlyArray<string> | null;
@@ -491,71 +515,71 @@ index 07eca76..8bb1b31 100644
      },
    ) => void;
    clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
-@@ -1787,6 +1790,7 @@ function createDraftThreadState(
-     envMode:
-       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
-     startFromOrigin: nextStartFromOrigin,
+@@ -1894,6 +1897,7 @@ function createDraftThreadState(
+     ...((options?.workspaceExplicit ?? existingThread?.workspaceExplicit)
+       ? { workspaceExplicit: true as const }
+       : {}),
 +    ...(existingThread?.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
      ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
      ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
        ? { worktreeRepositories: existingThread.worktreeRepositories }
-@@ -1851,6 +1855,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
-     left.worktreePath === right.worktreePath &&
+@@ -1960,6 +1964,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
      left.envMode === right.envMode &&
      left.startFromOrigin === right.startFromOrigin &&
+     left.workspaceExplicit === right.workspaceExplicit &&
 +    left.disableT3SystemPrompt === right.disableT3SystemPrompt &&
      checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
      worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
-     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
-@@ -2015,6 +2020,9 @@ function normalizePersistedDraftThreads(
-         worktreePath: normalizedWorktreePath,
+     sameThreadGroup(left.group, right.group) &&
+@@ -2139,6 +2144,9 @@ function normalizePersistedDraftThreads(
          envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
          startFromOrigin,
+         ...(candidateDraftThread.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
 +        ...(candidateDraftThread.disableT3SystemPrompt === true
 +          ? { disableT3SystemPrompt: true }
 +          : {}),
          ...(candidateDraftThread.environmentSelection === "manual" ||
          candidateDraftThread.environmentSelection === "auto"
            ? { environmentSelection: candidateDraftThread.environmentSelection }
-@@ -2804,6 +2812,7 @@ function toHydratedDraftThreadState(
-     worktreePath: persistedDraftThread.worktreePath,
+@@ -3000,6 +3008,7 @@ function toHydratedDraftThreadState(
      envMode: persistedDraftThread.envMode,
      startFromOrigin: persistedDraftThread.startFromOrigin,
+     ...(persistedDraftThread.workspaceExplicit ? { workspaceExplicit: true } : {}),
 +    ...(persistedDraftThread.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
      ...(persistedDraftThread.environmentSelection
        ? { environmentSelection: persistedDraftThread.environmentSelection }
        : {}),
-@@ -3112,6 +3121,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
-               envMode:
-                 options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
-               startFromOrigin: nextStartFromOrigin,
+@@ -3315,6 +3324,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               ...((options.workspaceExplicit ?? existing.workspaceExplicit)
+                 ? { workspaceExplicit: true as const }
+                 : {}),
 +              ...((options.disableT3SystemPrompt ?? existing.disableT3SystemPrompt) === true
 +                ? { disableT3SystemPrompt: true }
 +                : {}),
                ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
                ...(worktreeRepositories ? { worktreeRepositories } : {}),
-               promotedTo: existing.promotedTo ?? null,
-@@ -3129,6 +3141,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
-               nextDraftThread.worktreePath === existing.worktreePath &&
+               ...(existing.group ? { group: existing.group } : {}),
+@@ -3334,6 +3346,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                nextDraftThread.envMode === existing.envMode &&
                nextDraftThread.startFromOrigin === existing.startFromOrigin &&
+               nextDraftThread.workspaceExplicit === existing.workspaceExplicit &&
 +              nextDraftThread.disableT3SystemPrompt === existing.disableT3SystemPrompt &&
                checkoutPullRequestsEqual(
                  nextDraftThread.checkoutPullRequest,
                  existing.checkoutPullRequest,
 diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
-index 0ea9542..6cc3706 100644
+index f2db30d33c..6c3889aef1 100644
 --- a/packages/client-runtime/src/operations/commands.ts
 +++ b/packages/client-runtime/src/operations/commands.ts
-@@ -176,6 +176,7 @@ interface StartThreadBootstrap {
+@@ -194,6 +194,7 @@ interface StartThreadBootstrap {
      readonly interactionMode: ProviderInteractionMode;
      readonly branch: string | null;
      readonly worktreePath: string | null;
 +    readonly disableT3SystemPrompt?: boolean;
      readonly createdAt: string;
-   };
-   readonly prepareWorktree?: {
-@@ -829,6 +830,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+     /** The group the new thread starts in. */
+     readonly group?: ThreadGroup;
+@@ -937,6 +938,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
        creationSource: input.creationSource ?? "web",
        threadId: input.threadId,
        ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
@@ -564,18 +588,18 @@ index 0ea9542..6cc3706 100644
        title: input.titleSeed ?? thread.title,
        generateTitle: input.titleSeed !== undefined,
 diff --git a/packages/contracts/src/orchestrationV2.test.ts b/packages/contracts/src/orchestrationV2.test.ts
-index 5e16fb4..948ed54 100644
+index 4bbc723a00..360d48b827 100644
 --- a/packages/contracts/src/orchestrationV2.test.ts
 +++ b/packages/contracts/src/orchestrationV2.test.ts
-@@ -21,6 +21,7 @@ import {
+@@ -23,6 +23,7 @@ import {
    OrchestrationV2RpcSchemas,
-   OrchestrationV2Subagent,
-   OrchestrationV2ThreadShellJson,
+   OrchestrationV2ShellStreamItem,
+   OrchestrationV2SubscribeThreadInput,
 +  OrchestrationV2ThreadLaunchInput,
-   OrchestrationV2SubagentJson,
    OrchestrationV2ThreadHistoryPage,
    OrchestrationV2TurnItem,
-@@ -47,6 +48,21 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
+   OrchestrationV2TurnItemJson,
+@@ -45,6 +46,21 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
  );
  
  describe("orchestration V2 contracts", () => {
@@ -598,47 +622,67 @@ index 5e16fb4..948ed54 100644
      const decodeWireItems = Schema.decodeUnknownSync(
        Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index 062457e..ad39702 100644
+index 131d93e2a2..2379988e09 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -486,6 +486,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
+@@ -607,6 +607,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
    providerInstanceId: ProviderInstanceId,
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
 +  disableT3SystemPrompt: Schema.optional(Schema.Boolean),
    interactionMode: ProviderInteractionMode,
-   branch: Schema.NullOr(TrimmedNonEmptyString),
-   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -2358,6 +2359,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+   branch: Schema.NullOr(GitRefName),
+   worktreePath: Schema.NullOr(NonBlankString),
+@@ -2726,6 +2727,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    providerInstanceId: ProviderInstanceId,
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
 +  disableT3SystemPrompt: Schema.optional(Schema.Boolean),
    interactionMode: ProviderInteractionMode,
-   branch: Schema.NullOr(TrimmedNonEmptyString),
-   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -3263,6 +3265,7 @@ export const OrchestrationV2Command = Schema.Union([
+   branch: Schema.NullOr(GitRefName),
+   worktreePath: Schema.NullOr(NonBlankString),
+@@ -2843,6 +2845,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
+   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
+   launchedFrom: OrchestrationV2ThreadShell.fields.launchedFrom,
++  disableT3SystemPrompt: OrchestrationV2ThreadShell.fields.disableT3SystemPrompt,
+   handoff: OrchestrationV2ThreadShell.fields.handoff,
+   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
+   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
+@@ -3563,6 +3566,7 @@ export const OrchestrationV2Command = Schema.Union([
      titleRenamed: Schema.optional(Schema.Boolean),
      modelSelection: ModelSelection,
      runtimeMode: RuntimeMode,
 +    disableT3SystemPrompt: Schema.optional(Schema.Boolean),
      interactionMode: ProviderInteractionMode,
-     branch: Schema.NullOr(TrimmedNonEmptyString),
+     branch: Schema.NullOr(GitRefName),
      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
-@@ -4101,6 +4104,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+@@ -4539,6 +4543,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
    generateTitle: Schema.optional(Schema.Boolean),
    modelSelection: ModelSelection,
    runtimeMode: RuntimeMode,
 +  disableT3SystemPrompt: Schema.optional(Schema.Boolean),
    interactionMode: ProviderInteractionMode,
-   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
-   initialMessage: Schema.optional(
+   workspaceStrategy: Schema.Union([
+     ...ExistingWorkspaceLaunchStrategies,
+diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
+index 66b4a43993..0080a88e6f 100644
+--- a/packages/contracts/src/orchestrationV2ShellWire.ts
++++ b/packages/contracts/src/orchestrationV2ShellWire.ts
+@@ -75,6 +75,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
+   delegatedFrom: "keep",
+   workflowRun: "keep",
+   launchedFrom: "keep",
++  disableT3SystemPrompt: "keep",
+   handoff: "keep",
+   latestRunId: "null",
+   latestRunRequestedAt: "null",
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 2515d56..2164e39 100644
+index 43ee15ff18..d2ccb2c5ce 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -9052,7 +9052,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
-           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+@@ -12266,7 +12266,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
            sessionId: string,
          ) {
 -          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
@@ -646,13 +690,13 @@ index 2515d56..2164e39 100644
 +          const mcpSession = disableT3SystemPrompt
 +            ? undefined
 +            : yield* mcpSessions.read(turnInput.threadId);
+           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
            const instructionState = {
              interactionMode: turnInput.runtimePolicy.interactionMode,
-             hasT3Mcp: mcpSession !== undefined,
-@@ -9086,24 +9089,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
-           // while the prompt is prepared still resends the notes in this prompt.
-           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
-           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+@@ -12309,25 +12312,30 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+             deliveredContext,
+             isNativeSlashCommand,
+           );
 -          const text = t3AcpPromptWithInstructions({
 -            prompt: messageText,
 -            state: instructionState,
@@ -671,6 +715,7 @@ index 2515d56..2164e39 100644
 +              });
            const sessionSetup = yield* Ref.get(activeSessionSetup);
 -          const runtimeInstructions = buildRuntimeInstructions({
+-            agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
 -            harness: flavor.runtimeHarness ?? driver,
 -            model: turnInput.modelSelection.model,
 -            runtimePolicy: turnInput.runtimePolicy,
@@ -681,6 +726,7 @@ index 2515d56..2164e39 100644
 +          const runtimeInstructions = disableT3SystemPrompt
 +            ? undefined
 +            : buildRuntimeInstructions({
++                agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
 +                harness: flavor.runtimeHarness ?? driver,
 +                model: turnInput.modelSelection.model,
 +                runtimePolicy: turnInput.runtimePolicy,
@@ -695,109 +741,90 @@ index 2515d56..2164e39 100644
              (compactionMarker !== undefined ||
                (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
 diff --git a/packages/provider-core/src/server/ProviderAdapter.ts b/packages/provider-core/src/server/ProviderAdapter.ts
-index 796ec95..a8d3b53 100644
+index 81bace241a..571bfd81ce 100644
 --- a/packages/provider-core/src/server/ProviderAdapter.ts
 +++ b/packages/provider-core/src/server/ProviderAdapter.ts
-@@ -564,6 +564,7 @@ export interface ProviderAdapterV2OpenSessionInput {
+@@ -625,6 +625,7 @@ export interface ProviderAdapterOpenSessionInput {
    readonly providerSessionId: ProviderSessionId;
    readonly modelSelection: ModelSelection;
-   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
 +  readonly disableT3SystemPrompt?: boolean;
    /** Labs flag, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
    readonly promptSuggestions?: Effect.Effect<boolean>;
-   readonly resumeFromSession?: OrchestrationV2ProviderSession;
+   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
 diff --git a/packages/provider-opencode/src/server/adapter.test.ts b/packages/provider-opencode/src/server/adapter.test.ts
-index 3cd83ac..e93f5dc 100644
+index eefaa9781f..83251c7580 100644
 --- a/packages/provider-opencode/src/server/adapter.test.ts
 +++ b/packages/provider-opencode/src/server/adapter.test.ts
-@@ -9,6 +9,7 @@ import type { OpencodeClient, ToolPart } from "@opencode-ai/sdk/v2";
- import { toolOutputImages } from "@t3tools/shared/toolOutput";
- import {
-   CheckpointId,
-+  EnvironmentId,
-   NodeId,
-   ProjectId,
-   ProviderInstanceId,
-@@ -158,6 +159,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
-   host: Partial<ProviderHost.ProviderHost["Service"]> = {},
-   turnSettings: {
-     readonly model?: string;
-+    readonly disableT3SystemPrompt?: boolean;
-     readonly exitCode?: Effect.Effect<number>;
-     readonly options?: ReadonlyArray<ProviderOptionSelection>;
-     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
-@@ -200,6 +202,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
-   const runtime = yield* adapter.openSession({
+@@ -354,6 +354,7 @@ const openHarness = Effect.fn("openHarness")(function* (
+     options?: ReadonlyArray<ProviderOptionSelection>;
+     interactionMode?: Policy["interactionMode"];
+     cwd?: string | null;
++    disableT3SystemPrompt?: boolean;
+     exitCode?: Effect.Effect<number>;
+     bgCompaction?: boolean | Effect.Effect<boolean>;
+     skipEnsure?: boolean;
+@@ -428,7 +429,15 @@ const openHarness = Effect.fn("openHarness")(function* (
+       take: Effect.never,
+     }),
+   );
+-  const harness = yield* AdapterHarness.open(adapter, {
++  const openedAdapter =
++    opts.disableT3SystemPrompt === true
++      ? {
++          ...adapter,
++          openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
++            adapter.openSession({ ...input, disableT3SystemPrompt: true }),
++        }
++      : adapter;
++  const harness = yield* AdapterHarness.open(openedAdapter, {
      threadId,
      providerSessionId: ProviderSessionId.make(`session-opencode-${suffix}`),
-+    ...(turnSettings.disableT3SystemPrompt === true ? { disableT3SystemPrompt: true } : {}),
      modelSelection,
-     runtimePolicy: policy,
-   });
-@@ -3714,6 +3717,58 @@ describe("OpenCodeAdapterV2", () => {
-     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+@@ -2552,6 +2561,38 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
+     }),
    );
  
 +  it.effect(
 +    "omits T3 instructions and denies shared-server T3 tools for a lightweight session",
 +    () =>
 +      Effect.gen(function* () {
-+        const nativeEvents = asyncEventStream();
-+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-+        const suffix = "lightweight";
-+        yield* mcpSessions.set({
-+          environmentId: EnvironmentId.make("environment-opencode-test"),
-+          threadId: ThreadId.make(`thread-opencode-${suffix}`),
-+          providerSessionId: "mcp:lightweight",
-+          providerInstanceId: ProviderInstanceId.make(`opencode-${suffix}`),
-+          endpoint: "http://test.invalid/mcp",
-+          authorizationHeader: "Bearer stale",
-+          browserToolsAvailable: false,
-+        });
++        yield* setUserTools(ThreadId.make("thread-opencode-lightweight"), {});
 +        const created: Array<{ permission: ReturnType<typeof openCodePermissionRules> }> = [];
 +        const prompts: Array<{ system?: string }> = [];
-+        const harness = yield* makeOpenCodeRuntimeHarness(
-+          suffix,
-+          "root",
-+          {
-+            event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
-+            session: {
-+              create: async (request: {
-+                permission: ReturnType<typeof openCodePermissionRules>;
-+              }) => {
-+                created.push(request);
-+                return { data: { id: "root", time: { created: 1, updated: 1 } } };
-+              },
-+              update: async () => ({ data: true }),
-+              promptAsync: async (request: { system?: string }) => {
-+                prompts.push(request);
-+                return { data: true };
-+              },
-+              abort: async () => ({ data: true }),
-+              children: async () => ({ data: [] }),
++        const { thread } = yield* openHarness({
++          suffix: "lightweight",
++          disableT3SystemPrompt: true,
++          exitCode: Effect.never,
++          session: {
++            create: async (request: { permission: ReturnType<typeof openCodePermissionRules> }) => {
++              created.push(request);
++              return ok(sess("root"));
++            },
++            promptAsync: async (request: { system?: string }) => {
++              prompts.push(request);
++              return ok(true);
 +            },
 +          },
-+          {},
-+          { disableT3SystemPrompt: true, exitCode: Effect.never },
-+        );
-+        yield* harness.startTurn();
++        });
++        yield* thread.startTurn("hi");
 +        assert.lengthOf(prompts, 1);
 +        assert.notProperty(prompts[0], "system");
-+        assert.includeDeepMembers(created[0]!.permission, [
++        assert.includeDeepMembers([...created[0]!.permission], [
 +          { permission: "t3-code_*", pattern: "*", action: "deny" },
 +          { permission: "t3-code-*", pattern: "*", action: "deny" },
 +        ]);
-+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
++      }),
 +  );
 +
-   it.effect("steers with the turn's agent, reasoning variant and system instructions", () =>
+   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>
      Effect.gen(function* () {
-       const nativeEvents = asyncEventStream();
+       const [p, pStart, sp, spStart, stopStart, stCalled, steerStCalled, abortCalled] = Array.from(
 diff --git a/packages/provider-opencode/src/server/adapter.ts b/packages/provider-opencode/src/server/adapter.ts
-index d0e1d27..18d9ae8 100644
+index dbdc56200d..8bb2e0bf85 100644
 --- a/packages/provider-opencode/src/server/adapter.ts
 +++ b/packages/provider-opencode/src/server/adapter.ts
-@@ -1090,7 +1090,19 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
+@@ -1228,7 +1228,24 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
              : {}),
          });
  
@@ -806,59 +833,71 @@ index d0e1d27..18d9ae8 100644
 +        const mcpSession = disableT3SystemPrompt
 +          ? undefined
 +          : yield* mcpSessions.read(input.threadId);
++        const t3ToolDenies: PermissionRuleset = [
++          { permission: "t3-code_*", pattern: "*", action: "deny" },
++          { permission: "t3-code-*", pattern: "*", action: "deny" },
++        ];
 +        // Apply session-level denies even when another session registered tools on this server.
 +        const withoutT3Tools = (rules: PermissionRuleset): PermissionRuleset =>
 +          disableT3SystemPrompt
 +            ? [
-+                ...rules,
-+                { permission: "t3-code_*", pattern: "*", action: "deny" },
-+                { permission: "t3-code-*", pattern: "*", action: "deny" },
++                ...rules.filter(
++                  (rule) => !t3ToolDenies.some((deny) => permissionRuleEquals(rule, deny)),
++                ),
++                ...t3ToolDenies,
 +              ]
 +            : rules;
          const hasT3Mcp = mcpSession !== undefined && !connection.external;
          const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
            hasT3Mcp,
-@@ -1555,9 +1567,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
-               () => client.session.get({ sessionID: childSessionId }),
-             );
-             const nativeChildSession = unwrapData("session.get", childSessionResponse);
+@@ -1796,11 +1813,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
+             const resumingUnknownChild =
+               resumedChild === undefined && recordString(input, "task_id") === childSessionId;
+             // A child T3 wrote before the marker existed holds parent rules T3 no longer knows.
 -            const childPermission = openCodeChildPermissionRules(
--              turn.runtimePolicy,
+-              parentRules,
 -              nativeChildSession.permission ?? [],
+-              resumedChild?.inheritedPermission ??
+-                (resumingUnknownChild ? OPENCODE_POLICY_DENIES : []),
 +            const childPermission = withoutT3Tools(
-+              openCodeChildPermissionRules(turn.runtimePolicy, nativeChildSession.permission ?? []),
++              openCodeChildPermissionRules(
++                parentRules,
++                nativeChildSession.permission ?? [],
++                resumedChild?.inheritedPermission ??
++                  (resumingUnknownChild ? OPENCODE_POLICY_DENIES : []),
++              ),
              );
              yield* sdkCall(
                "session.update",
-@@ -1592,7 +1603,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
+@@ -1833,7 +1852,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                wake: null,
                lifecyclePermit: Semaphore.makeUnsafe(1),
                permission: childPermission,
--              inheritedPermission: openCodePermissionRules(turn.runtimePolicy),
-+              inheritedPermission: withoutT3Tools(openCodePermissionRules(turn.runtimePolicy)),
+-              inheritedPermission: parentRules,
++              inheritedPermission: withoutT3Tools(parentRules),
              });
              yield* emitProviderEvent({
                type: "app_thread.created",
-@@ -3384,14 +3395,16 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
+@@ -3636,14 +3655,16 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
            state: OpenCodeThreadState,
-           policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+           policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
          ) {
--          const parentRules = openCodePermissionRules(policy);
-+          const parentRules = withoutT3Tools(openCodePermissionRules(policy));
+-          const parentRules = yield* parentPermissionRules(state, policy);
++          const parentRules = withoutT3Tools(yield* parentPermissionRules(state, policy));
            const pending = [state];
            for (let target = pending.pop(); target !== undefined; target = pending.pop()) {
              const previous = target.permission;
              const permission =
                target.parentSubagent === null
                  ? parentRules
--                : openCodeChildPermissionRules(policy, previous, target.inheritedPermission);
+-                : openCodeChildPermissionRules(parentRules, previous, target.inheritedPermission);
 +                : withoutT3Tools(
-+                    openCodeChildPermissionRules(policy, previous, target.inheritedPermission),
++                    openCodeChildPermissionRules(parentRules, previous, target.inheritedPermission),
 +                  );
              if (
                permission.length !== previous.length ||
                !permission.every((rule, index) => permissionRuleEquals(rule, previous[index]!))
-@@ -3510,16 +3523,20 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
+@@ -3764,17 +3785,21 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
            return {
              ...(agent === undefined ? {} : { agent }),
              ...(variant === undefined ? {} : { variant }),
@@ -867,6 +906,7 @@ index d0e1d27..18d9ae8 100644
 -              buildRuntimeInstructions({
 -                harness: "OpenCode",
 -                model: turn.modelSelection.model,
+-                agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
 -                runtimePolicy: turn.runtimePolicy,
 -              }),
 -            ]
@@ -880,6 +920,7 @@ index d0e1d27..18d9ae8 100644
 +                    buildRuntimeInstructions({
 +                      harness: "OpenCode",
 +                      model: turn.modelSelection.model,
++                      agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
 +                      runtimePolicy: turn.runtimePolicy,
 +                    }),
 +                  ]
@@ -889,55 +930,65 @@ index d0e1d27..18d9ae8 100644
            };
          };
  
-@@ -3641,7 +3658,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
-                   providerThread: threadInput.existingProviderThread,
-                 });
+@@ -4513,7 +4538,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                }
--              const permission = openCodePermissionRules(threadInput.runtimePolicy);
-+              const permission = withoutT3Tools(openCodePermissionRules(threadInput.runtimePolicy));
+               const disabledSkills =
+                 (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
+-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
++              const permission = withoutT3Tools(
++                openCodePermissionRules(threadInput.runtimePolicy, disabledSkills),
++              );
                // OpenCode generates a title only when session.create leaves it unset.
                const response = yield* sdkCall("session.create", { permission }, () =>
                  client.session.create({ permission }),
-@@ -4367,7 +4384,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
+@@ -5258,7 +5285,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                  yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                    client.session.update({
                      sessionID: fork.id,
--                    permission: openCodePermissionRules(input.runtimePolicy),
-+                    permission: withoutT3Tools(openCodePermissionRules(input.runtimePolicy)),
+-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
++                    permission: withoutT3Tools(
++                      openCodePermissionRules(input.runtimePolicy, disabledSkills),
++                    ),
                    }),
                  );
                  retainedThread = {
 diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
-index 5cbc012..0809d33 100644
+index 4c3783f110..2f77198756 100644
 --- a/packages/provider-opencode/src/server/v2/adapter.ts
 +++ b/packages/provider-opencode/src/server/v2/adapter.ts
-@@ -437,6 +437,8 @@ export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId:
-   return `t3-code-${Hex.encode(digest).slice(0, 16)}`;
- });
+@@ -411,6 +411,12 @@ const mcpRules = (
+   ].toSorted((left, right) => left.action.length - right.action.length),
+ ];
  
-+const denyT3McpRules = [rule("t3-code_*", "deny"), rule("t3-code-*", "deny")];
++const denyT3McpRules = [
++  rule("t3-code_*", "deny"),
++  rule("t3-code-*", "deny"),
++  rule("t3u-*", "deny"),
++];
 +
- // Last match wins: deny all threads' T3 servers, then allow only this thread's.
- const mcpRules = (mcpServerName: string | null): ReadonlyArray<Rule> =>
-   mcpServerName === null
-@@ -451,6 +453,7 @@ const sessionRules = (
-   paths: ReadonlyArray<Rule>,
+ interface UserToolRules {
+   /** Registered names of the thread's MCP servers. */
+   readonly mcpServers: ReadonlyArray<string>;
+@@ -425,6 +431,7 @@ const sessionRules = (
    grants: ReadonlyArray<Rule>,
    mcpServerName: string | null,
+   userTools: UserToolRules,
 +  disableT3SystemPrompt: boolean,
  ): ReadonlyArray<Rule> => [
    ...(policy.runtimeMode === "full-access"
      ? [rule("*", "allow")]
-@@ -472,7 +475,7 @@ const sessionRules = (
+@@ -446,7 +453,9 @@ const sessionRules = (
    // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
    ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
    ...paths,
--  ...mcpRules(mcpServerName),
-+  ...(disableT3SystemPrompt ? denyT3McpRules : mcpRules(mcpServerName)),
- ];
- 
- const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
-@@ -861,6 +864,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+-  ...mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers),
++  ...(disableT3SystemPrompt
++    ? denyT3McpRules
++    : mcpRules(mcpServerName, userTools.mcpServers, userTools.staleMcpServers)),
+   // Skills the user switched off follow every allow, including saved grants.
+   ...userTools.disabledSkills.map((name): Rule => ({
+     action: "skill",
+@@ -845,6 +854,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
        readonly scope: Scope.Closeable;
      },
    ) {
@@ -947,17 +998,17 @@ index 5cbc012..0809d33 100644
      let connection = initial.connection;
      const supportsNativeGoals = () => compareSemverVersions(connection.version, "2.2.5") >= 0;
      nativeGoalSupport = supportsNativeGoals();
-@@ -4110,6 +4116,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
-         paths,
-         policy.runtimeMode === "full-access" ? [] : thread.grants,
-         appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
+@@ -4488,6 +4500,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+             .filter((name) => !mcpServers.includes(name)),
+           disabledSkills: tools?.disabledSkills ?? [],
+         },
 +        appThreadId !== null && lightweightThreads.has(appThreadId),
        );
      });
  
-@@ -4380,7 +4387,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+@@ -4921,7 +4934,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
        state: ThreadState,
-       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+       turnInput: ProviderAdapter.ProviderAdapterTurnInput,
      ) {
 -      const mcpSession = yield* mcpSessions.read(turnInput.threadId);
 +      const disableT3SystemPrompt = turnInput.appThread.disableT3SystemPrompt === true;
@@ -967,19 +1018,24 @@ index 5cbc012..0809d33 100644
        const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
        const name = yield* mcpServerNameFor(turnInput.threadId);
        // An external server may not reach T3's MCP endpoint, as with 1.x.
-@@ -4428,20 +4438,25 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
-           yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
+@@ -4970,25 +4986,27 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
          }
        }
+       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
 -      const instructions = [
 -        buildRuntimeInstructions({
+-          agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
 -          harness: "OpenCode",
 -          model: turnInput.modelSelection.model,
 -          runtimePolicy: turnInput.runtimePolicy,
 -        }),
--        t3OrchestrationSystemPrompt(mcpAvailable, mcpSession?.capabilities?.has("device") === true),
+-        t3OrchestrationSystemPrompt(
+-          mcpAvailable,
+-          mcpSession?.capabilities?.has("device") === true,
+-          mcpSession?.capabilities?.has("preview") === true,
+-        ),
 -        mcpAvailable
--          ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
+-          ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
 -          : undefined,
 -      ]
 -        .filter((part) => part !== undefined && part.length > 0)
@@ -989,6 +1045,7 @@ index 5cbc012..0809d33 100644
 +        ? ""
 +        : [
 +            buildRuntimeInstructions({
++              agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
 +              harness: "OpenCode",
 +              model: turnInput.modelSelection.model,
 +              runtimePolicy: turnInput.runtimePolicy,
@@ -996,9 +1053,10 @@ index 5cbc012..0809d33 100644
 +            t3OrchestrationSystemPrompt(
 +              mcpAvailable,
 +              mcpSession?.capabilities?.has("device") === true,
++              mcpSession?.capabilities?.has("preview") === true,
 +            ),
 +            mcpAvailable
-+              ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
++              ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
 +              : undefined,
 +          ]
 +            .filter((part) => part !== undefined && part.length > 0)
@@ -1007,7 +1065,7 @@ index 5cbc012..0809d33 100644
          yield* client.session.instructions.entry.put({
            sessionID: Session.ID.make(sessionId),
            key: INSTRUCTIONS_KEY,
-@@ -5027,6 +5042,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
+@@ -5632,6 +5650,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                  });
                  state.agent = agent;
                }
@@ -1016,4 +1074,4 @@ index 5cbc012..0809d33 100644
 +              }
                // Refresh stale mode rules; running subagent updates are best effort because they outlive this turn.
                yield* writeRules(state, turnInput.runtimePolicy);
-               yield* writeTitle(state, turnInput.appThread.title).pipe(
+               // A root thread's seed or generated title is left to OpenCode, which titles the session itself.

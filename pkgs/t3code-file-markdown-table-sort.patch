@@ -1,18 +1,27 @@
 diff --git a/apps/web/src/components/ChatMarkdown.browser.test.tsx b/apps/web/src/components/ChatMarkdown.browser.test.tsx
-index faca71b4..a5680917 100644
+index f39700d01c..b9820ee216 100644
 --- a/apps/web/src/components/ChatMarkdown.browser.test.tsx
 +++ b/apps/web/src/components/ChatMarkdown.browser.test.tsx
-@@ -17,6 +17,7 @@ import {
- import type { MarkdownExtensions } from "../markdown/wordsHast";
+@@ -5,7 +5,7 @@ import { AsyncResult } from "effect/reactivity";
+ import { type ReactElement } from "react";
+ import { createPortal } from "react-dom";
+ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+-import { userEvent } from "vite-plus/test/browser";
++import { page, userEvent } from "vite-plus/test/browser";
+ 
+ import { act, render } from "../../test/render";
+ import "../index.css";
+@@ -14,6 +14,7 @@ import { filesystemEnvironment } from "../state/filesystem";
+ import { hostRightPanel, useRightPanelStore } from "../rightPanelStore";
  import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
  import { HostImageUrlContext } from "./chat/hostImageUrl";
 +import { MarkdownTableSortableContext } from "./chat/MarkdownTable";
- import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
+ import { markdownTree } from "../markdown/wordsHast";
  
  const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
-@@ -1166,3 +1167,66 @@ describe("ChatMarkdown host media", () => {
-     expect(screen.container.textContent).not.toContain("Retry video");
-   });
+@@ -1873,3 +1874,66 @@ it("follows a link to a heading in a separate reply in the same pop-out", async
+   expect(popoutScroll).toHaveBeenCalledOnce();
+   expect(mainScroll).not.toHaveBeenCalled();
  });
 +
 +describe("sortable tables", () => {
@@ -78,7 +87,7 @@ index faca71b4..a5680917 100644
 +  });
 +});
 diff --git a/apps/web/src/components/chat/MarkdownTable.tsx b/apps/web/src/components/chat/MarkdownTable.tsx
-index 39193279..f369d0ad 100644
+index c3bad7069b..9086c97d54 100644
 --- a/apps/web/src/components/chat/MarkdownTable.tsx
 +++ b/apps/web/src/components/chat/MarkdownTable.tsx
 @@ -1,6 +1,18 @@
@@ -101,10 +110,10 @@ index 39193279..f369d0ad 100644
  
  import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
  import {
-@@ -13,6 +25,12 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+@@ -14,6 +26,12 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
  import { ScrollArea } from "../ui/scroll-area";
- import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
  import { reportMarkdownActionFailure, type TableCopyFormat } from "./markdownActionFailure";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 +import {
 +  markdownNodeText,
 +  nextMarkdownTableSort,
@@ -112,11 +121,11 @@ index 39193279..f369d0ad 100644
 +  type MarkdownTableSort,
 +} from "./markdownTableSort";
  
- const TABLE_COPY_SERIALIZERS: Record<TableCopyFormat, (table: Element) => string> = {
-   markdown: serializeTableElementToMarkdown,
-@@ -20,7 +38,120 @@ const TABLE_COPY_SERIALIZERS: Record<TableCopyFormat, (table: Element) => string
-   html: serializeTableElementToHtml,
- };
+ type TableTextFormat = Exclude<TableCopyFormat, "png" | "chat">;
+ 
+@@ -27,7 +45,120 @@ const TABLE_COPY_SERIALIZERS: Record<TableTextFormat, (table: Element) => string
+ const renderTablePng = (table: HTMLTableElement) =>
+   import("./tablePng").then((module) => module.renderTablePng(table));
  
 -export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
 +export const MarkdownTableSortableContext = createContext(false);
@@ -235,8 +244,8 @@ index 39193279..f369d0ad 100644
 +function MarkdownTableFrame({ table, controls }: { table: ReactNode; controls?: ReactNode }) {
    const gt = useGT();
    const containerRef = useRef<HTMLDivElement | null>(null);
-   const { copyToClipboard, isCopied: copied } = useCopyToClipboard<TableCopyFormat>({
-@@ -46,10 +177,11 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
+   const {
+@@ -73,10 +204,11 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
    return (
      <div ref={containerRef} className="chat-markdown-table-container">
        <ScrollArea radius="none" chainVerticalScroll scrollFade className="w-full max-w-full">
@@ -247,9 +256,9 @@ index 39193279..f369d0ad 100644
        <div className="mt-0.5 -mx-1 flex items-center justify-end select-none">
 +        {controls}
          <Menu>
-           <Tooltip>
-             <TooltipTrigger
-@@ -86,3 +218,10 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
+           <SharedTooltipTrigger
+             render={
+@@ -119,3 +251,10 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
      </div>
    );
  }
@@ -262,7 +271,7 @@ index 39193279..f369d0ad 100644
 +}
 diff --git a/apps/web/src/components/chat/markdownTableSort.test.ts b/apps/web/src/components/chat/markdownTableSort.test.ts
 new file mode 100644
-index 00000000..784a816f
+index 0000000000..784a816fcd
 --- /dev/null
 +++ b/apps/web/src/components/chat/markdownTableSort.test.ts
 @@ -0,0 +1,78 @@
@@ -346,7 +355,7 @@ index 00000000..784a816f
 +});
 diff --git a/apps/web/src/components/chat/markdownTableSort.ts b/apps/web/src/components/chat/markdownTableSort.ts
 new file mode 100644
-index 00000000..74bca79a
+index 0000000000..74bca79ac5
 --- /dev/null
 +++ b/apps/web/src/components/chat/markdownTableSort.ts
 @@ -0,0 +1,68 @@
@@ -419,19 +428,19 @@ index 00000000..74bca79a
 +  return current.direction === "ascending" ? { column, direction: "descending" } : null;
 +}
 diff --git a/apps/web/src/components/files/FileMarkdownPreview.tsx b/apps/web/src/components/files/FileMarkdownPreview.tsx
-index 19df3f66..e896218d 100644
+index 3022aabb96..8a3c27a2f6 100644
 --- a/apps/web/src/components/files/FileMarkdownPreview.tsx
 +++ b/apps/web/src/components/files/FileMarkdownPreview.tsx
-@@ -1,6 +1,7 @@
- import type { ScopedThreadRef } from "@t3tools/contracts";
+@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
  
  import ChatMarkdown from "~/components/ChatMarkdown";
+ import type { MarkdownExtensions } from "~/markdown/wordsHast";
 +import { MarkdownTableSortableContext } from "~/components/chat/MarkdownTable";
  import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+ import { isWindowsAbsolutePath } from "@t3tools/shared/path";
  import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
- 
-@@ -24,14 +25,16 @@ export function FileMarkdownPreview(props: {
-       : props.cwd;
+@@ -32,15 +33,17 @@ export function FileMarkdownPreview(props: {
+   const imageBaseDir = fileMarkdownBaseDir(props.cwd, props.relativePath);
  
    return (
 -    <ChatMarkdown
@@ -440,7 +449,8 @@ index 19df3f66..e896218d 100644
 -      imageBaseDir={imageBaseDir}
 -      threadRef={props.threadRef}
 -      workspaceMutationId={props.workspaceMutationId}
--      className="mx-auto max-w-4xl px-6 py-5"
+-      className={props.className ?? "mx-auto max-w-4xl px-6 py-5"}
+-      {...(props.extensions ? { extensions: props.extensions } : {})}
 -      onTaskListChange={props.onTaskListChange}
 -    />
 +    <MarkdownTableSortableContext value>
@@ -450,7 +460,8 @@ index 19df3f66..e896218d 100644
 +        imageBaseDir={imageBaseDir}
 +        threadRef={props.threadRef}
 +        workspaceMutationId={props.workspaceMutationId}
-+        className="mx-auto max-w-4xl px-6 py-5"
++        className={props.className ?? "mx-auto max-w-4xl px-6 py-5"}
++        {...(props.extensions ? { extensions: props.extensions } : {})}
 +        onTaskListChange={props.onTaskListChange}
 +      />
 +    </MarkdownTableSortableContext>

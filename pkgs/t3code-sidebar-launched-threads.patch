@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/mcp/McpToolAccess.ts b/apps/server/src/mcp/McpToolAccess.ts
-index bbf09080..0bda6eae 100644
+index 8922cf311a..8614a05461 100644
 --- a/apps/server/src/mcp/McpToolAccess.ts
 +++ b/apps/server/src/mcp/McpToolAccess.ts
-@@ -463,8 +463,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
+@@ -498,8 +498,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
          if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
          yield* (remote as RemoteCheck<typeof params>)(params);
          if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -22,10 +22,10 @@ index bbf09080..0bda6eae 100644
          });
          return forwarded === undefined ? result : yield* forwarded(params, target, result);
 diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp/OrchestratorMcpService.ts
-index 156555c7..fd6729a5 100644
+index e6d9136291..568f86911d 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
-@@ -3332,6 +3332,7 @@ const make = Effect.gen(function* () {
+@@ -3876,6 +3876,7 @@ const make = Effect.gen(function* () {
                      ? {}
                      : { linkOrigin: parent.thread.linkOrigin }),
                    ...(initialMessage === undefined ? {} : { initialMessage }),
@@ -34,175 +34,140 @@ index 156555c7..fd6729a5 100644
                  .pipe(
                    Effect.mapError((error) =>
 diff --git a/apps/server/src/mcp/toolkits/project/handlers.test.ts b/apps/server/src/mcp/toolkits/project/handlers.test.ts
-index d03b038e..600737bf 100644
+index b10fc2bbe7..dc2f43c5c9 100644
 --- a/apps/server/src/mcp/toolkits/project/handlers.test.ts
 +++ b/apps/server/src/mcp/toolkits/project/handlers.test.ts
-@@ -64,6 +64,7 @@ const clientLaunchHarness = (input: {
-   readonly hostedAppUrl?: string;
-   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
-   readonly refusedByCeiling?: true;
-+  readonly callerThreadId?: ThreadId;
- }) => {
-   const projectId = ProjectId.make("project:client-target");
-   const modelSelection = {
-@@ -107,7 +108,14 @@ const clientLaunchHarness = (input: {
-     Layer.succeed(McpInvocationContext.McpInvocationContext, {
-       environmentId: EnvironmentId.make("environment"),
-       requestNamespace: "client:session-1",
--      thread: undefined,
-+      thread:
-+        input.callerThreadId === undefined
-+          ? undefined
-+          : {
-+              threadId: input.callerThreadId,
-+              providerSessionId: "provider-session-1",
-+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-+            },
-       client: {
-         sessionId: "session-1",
-         label: "Claude Code",
-@@ -120,6 +128,19 @@ const clientLaunchHarness = (input: {
-     Layer.mock(ThreadManagement.ThreadManagementService)({
-       // A thread exists once a launch started it.
-       getThreadShell: (threadId) => {
-+        if (threadId === input.callerThreadId) {
-+          return Effect.succeed({
-+            id: threadId,
-+            projectId,
-+            modelSelection,
-+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-+            runtimeMode: "full-access",
-+            interactionMode: "default",
-+            activeRunId: "run:caller",
-+            archivedAt: null,
-+            deletedAt: null,
-+          } as unknown as OrchestrationV2ThreadShell);
-+        }
-         const launch = input.launched.find((candidate) => candidate.threadId === threadId);
-         return Effect.succeed(
-           launch === undefined
-@@ -1287,3 +1308,46 @@ it.effect("a project update or create that is refused tells the agent why", () =
-     expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
-   }),
+@@ -1082,3 +1082,55 @@ it.effect("a project read reports the automatic pull that Settings applies", ()
+     }),
+   ),
  );
 +
 +it.effect("a launch records the thread that launched it, and a client cannot claim one", () =>
-+  Effect.gen(function* () {
-+    const launchFrom = Effect.fn("test.launchFrom")(function* (
-+      callerThreadId: ThreadId | undefined,
-+      params: Record<string, unknown>,
-+    ) {
-+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-+      const { projectId, dependencies } = clientLaunchHarness({
-+        runtimeModeCeiling: "full-access",
-+        launched,
-+        ...(callerThreadId === undefined ? {} : { callerThreadId }),
++  Effect.scoped(
++    Effect.gen(function* () {
++      const launchFrom = Effect.fn("test.launchFrom")(function* (
++        callerThreadId: ThreadId | undefined,
++        launchedFrom?: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
++      ) {
++        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
++        const { projectId, modelSelection, call } = yield* clientLaunchHarness({
++          runtimeModeCeiling: "full-access",
++          launched,
++          ...(callerThreadId === undefined
++            ? {}
++            : {
++                callerThread: {
++                  ...liveThreadShell(callerThreadId, {
++                    runtimeMode: "full-access",
++                    interactionMode: "default",
++                    activeRunId: RunId.make("run:caller"),
++                  }),
++                  projectId: ProjectId.make("project:client-target"),
++                  providerInstanceId: ProviderInstanceId.make("claudeAgent"),
++                  modelSelection: {
++                    instanceId: ProviderInstanceId.make("claudeAgent"),
++                    model: "claude-opus",
++                  },
++                },
++              }),
++        });
++        yield* call("t3_thread_launch", {
++          title: "Child",
++          projectId,
++          modelSelection,
++          ...(launchedFrom === undefined ? {} : { launchedFrom }),
++        });
++        return launched;
 +      });
-+      const toolkit = yield* ProjectToolkit.pipe(
-+        Effect.provide(
-+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
-+            Layer.provide(dependencies),
-+          ),
-+        ),
-+      );
-+      yield* toolkit
-+        .handle("t3_thread_launch", { title: "Child", projectId, ...params } as never)
-+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-+      return launched;
-+    });
 +
-+    const callerThreadId = ThreadId.make("thread:parent");
-+    const fromThread = yield* launchFrom(callerThreadId, { message: "Go" });
-+    expect(fromThread[0]?.launchedFrom).toEqual({
-+      environmentId: EnvironmentId.make("environment"),
-+      threadId: callerThreadId,
-+    });
++      const callerThreadId = ThreadId.make("thread:parent");
++      const fromThread = yield* launchFrom(callerThreadId);
++      expect(fromThread[0]?.launchedFrom).toEqual({ environmentId, threadId: callerThreadId });
 +
-+    const claimed = yield* launchFrom(undefined, {
-+      launchedFrom: {
++      const claimed = yield* launchFrom(undefined, {
 +        environmentId: EnvironmentId.make("environment-elsewhere"),
 +        threadId: ThreadId.make("thread:claimed"),
-+      },
-+    });
-+    expect(claimed).toHaveLength(1);
-+    expect(claimed[0]?.launchedFrom).toBeUndefined();
-+  }),
++      });
++      expect(claimed).toHaveLength(1);
++      expect(claimed[0]?.launchedFrom).toBeUndefined();
++    }),
++  ),
 +);
 diff --git a/apps/server/src/mcp/toolkits/project/handlers.ts b/apps/server/src/mcp/toolkits/project/handlers.ts
-index 76f53b43..095fe26d 100644
+index 6c1c336c93..bef652dcd8 100644
 --- a/apps/server/src/mcp/toolkits/project/handlers.ts
 +++ b/apps/server/src/mcp/toolkits/project/handlers.ts
-@@ -228,6 +228,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-             : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-         const threadId = ThreadId.make(commandId);
-         const messageId = MessageId.make(commandId);
-+        const launchedFrom =
-+          caller !== undefined
-+            ? { environmentId: scope.environmentId, threadId: caller.id }
-+            : linkOrigin === undefined
-+              ? undefined
-+              : input.launchedFrom;
-         const attachments = input.attachments ?? [];
-         if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
-           return yield* new OrchestratorMcpFailure({
-@@ -459,6 +465,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-           ...(linkOrigin === undefined ? {} : { linkOrigin }),
-           // Kept only alongside linkOrigin: thread.create drops it otherwise.
-           ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-+          ...(launchedFrom === undefined ? {} : { launchedFrom }),
-         }).pipe(
-           Effect.mapError((error) => {
-             if (error._tag === "AttachmentClaimError") {
+@@ -356,6 +356,12 @@ const launchesThread = McpToolAccess.startsThreads(
+           : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+       const threadId = ThreadId.make(commandId);
+       const messageId = MessageId.make(commandId);
++      const launchedFrom =
++        caller !== undefined
++          ? { environmentId: scope.environmentId, threadId: caller.id }
++          : linkOrigin === undefined
++            ? undefined
++            : input.launchedFrom;
+       const attachments = input.attachments ?? [];
+       if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
+         return yield* new OrchestratorMcpFailure({
+@@ -673,6 +679,7 @@ const launchesThread = McpToolAccess.startsThreads(
+         ...(linkOrigin === undefined || input.workflowRun === undefined
+           ? {}
+           : { workflowRun: input.workflowRun }),
++        ...(launchedFrom === undefined ? {} : { launchedFrom }),
+       }).pipe(
+         Effect.mapError((error) => {
+           if (error._tag === "AttachmentClaimError") {
 diff --git a/apps/server/src/mcp/toolkits/project/tools.ts b/apps/server/src/mcp/toolkits/project/tools.ts
-index 52e9b77a..f918e39c 100644
+index ec00ef0bbc..a3b320c00b 100644
 --- a/apps/server/src/mcp/toolkits/project/tools.ts
 +++ b/apps/server/src/mcp/toolkits/project/tools.ts
-@@ -7,6 +7,7 @@ import {
-   ThreadId,
+@@ -10,6 +10,7 @@ import {
    RunId,
    OrchestrationV2DelegatedFrom,
+   OrchestrationV2WorkflowOrigin,
 +  OrchestrationV2LaunchedFrom,
    OrchestrationV2RunStatus,
-   OrchestrationV2ThreadLaunchWorkspaceStrategy,
    RuntimeMode,
-@@ -165,6 +166,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
-     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
+   ProviderInteractionMode,
+@@ -211,6 +212,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
      delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
+     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
 +    launchedFrom: Schema.optional(OrchestrationV2LaunchedFrom),
    }),
    success: Schema.Struct({
      threadId: ThreadId,
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index 1672d1c3..b64e2c9a 100644
+index 808c342719..d05bb44997 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -4061,6 +4061,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
-       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
+@@ -4738,6 +4738,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
          ? {}
          : { delegatedFrom: command.delegatedFrom }),
+       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
 +      ...(command.launchedFrom === undefined ? {} : { launchedFrom: command.launchedFrom }),
        lineage: {
          parentThreadId: null,
          relationshipToParent: null,
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index e930fa67..6dbb7830 100644
+index a4f7b17786..77b4af24f1 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -1960,6 +1960,9 @@ export function threadShellFromProjection(
-     ...(projection.thread.delegatedFrom === undefined
+@@ -2420,6 +2420,9 @@ export function threadShellFromProjection(
        ? {}
-       : { delegatedFrom: projection.thread.delegatedFrom }),
+       : { workflowRun: projection.thread.workflowRun }),
+     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
 +    ...(projection.thread.launchedFrom === undefined
 +      ? {}
 +      : { launchedFrom: projection.thread.launchedFrom }),
      latestRunId: latestRun?.id ?? null,
      latestRunRequestedAt: latestRun?.requestedAt ?? null,
      latestRunStartedAt: latestRun?.startedAt ?? null,
-@@ -2274,6 +2277,9 @@ function shellFromState(input: {
-     ...(input.state.thread.delegatedFrom === undefined
+@@ -2730,6 +2733,9 @@ function shellFromState(input: {
        ? {}
-       : { delegatedFrom: input.state.thread.delegatedFrom }),
+       : { workflowRun: input.state.thread.workflowRun }),
+     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
 +    ...(input.state.thread.launchedFrom === undefined
 +      ? {}
 +      : { launchedFrom: input.state.thread.launchedFrom }),
@@ -210,76 +175,71 @@ index e930fa67..6dbb7830 100644
      latestRunRequestedAt: input.state.latestRunRequestedAt,
      latestRunStartedAt: input.state.latestRunStartedAt,
 diff --git a/apps/server/src/orchestration-v2/ThreadForkService.ts b/apps/server/src/orchestration-v2/ThreadForkService.ts
-index e3e523e3..b725b477 100644
+index 2520031e94..0071b155fb 100644
 --- a/apps/server/src/orchestration-v2/ThreadForkService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadForkService.ts
-@@ -100,7 +100,11 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
-         });
-       }
-       // The remote parent delegated the source thread, not its forks.
--      const { delegatedFrom: _delegatedFrom, ...inherited } = input.sourceProjection.thread;
-+      const {
-+        delegatedFrom: _delegatedFrom,
+@@ -106,6 +106,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
+       // Nor is a fork a step of the run its source was one of, or part of its move.
+       const {
+         delegatedFrom: _delegatedFrom,
 +        launchedFrom: _launchedFrom,
-+        ...inherited
-+      } = input.sourceProjection.thread;
-       const targetThread: OrchestrationV2AppThread = {
-         ...inherited,
-         // PR context follows the conversation; watching remains the source thread's responsibility.
+         workflowRun: _workflowRun,
+         handoff: _handoff,
+         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
 diff --git a/apps/server/src/orchestration-v2/ThreadLaunchService.ts b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-index 03824151..f423532e 100644
+index 728861f6b2..10b233392e 100644
 --- a/apps/server/src/orchestration-v2/ThreadLaunchService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadLaunchService.ts
-@@ -10,6 +10,7 @@ import {
-   type OrchestrationV2Actor,
+@@ -14,6 +14,7 @@ import {
    type OrchestrationV2CreationSource,
    type OrchestrationV2DelegatedFrom,
+   type OrchestrationV2WorkflowOrigin,
 +  type OrchestrationV2LaunchedFrom,
    type OrchestrationV2LinkOrigin,
+   type OrchestrationV2LinkedSender,
    type OrchestrationV2ProviderThreadNativeMetadata,
-   type OrchestrationV2ThreadProjection,
-@@ -124,6 +125,7 @@ export interface ThreadLaunchInput {
-   readonly linkOrigin?: OrchestrationV2LinkOrigin;
-   /** The parent there, when that environment's agent delegated this as a task. */
+@@ -144,6 +145,7 @@ export interface ThreadLaunchInput {
    readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+   /** The workflow run this thread is an agent step of. */
+   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
 +  readonly launchedFrom?: OrchestrationV2LaunchedFrom;
  }
  
  type PreparationInput = Pick<
-@@ -1473,6 +1475,7 @@ const make = Effect.gen(function* () {
-                 ...(input.delegatedFrom === undefined
-                   ? {}
-                   : { delegatedFrom: input.delegatedFrom }),
-+                ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
-                 createdBy: input.createdBy,
-                 creationSource: input.creationSource,
-                 ...(initialMessage === undefined
+@@ -1700,6 +1702,7 @@ const make = Effect.gen(function* () {
+               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
+               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
++              ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
+               createdBy: input.createdBy,
+               creationSource: input.creationSource,
+               ...(initialMessage === undefined
 diff --git a/apps/server/src/orchestration-v2/ThreadManagementService.ts b/apps/server/src/orchestration-v2/ThreadManagementService.ts
-index 45b5e9ef..bc8e518c 100644
+index 0e494eefcc..2d128fb767 100644
 --- a/apps/server/src/orchestration-v2/ThreadManagementService.ts
 +++ b/apps/server/src/orchestration-v2/ThreadManagementService.ts
-@@ -93,6 +93,7 @@ export function withCreationProvenance(
-         linkOrigin: _linkOrigin,
-         delegatedFrom: _delegatedFrom,
+@@ -111,6 +111,7 @@ export function withCreationProvenance(
          initialMessage: _initialMessage,
+         reviewPullRequest: _reviewPullRequest,
+         workflowRun: _workflowRun,
 +        launchedFrom: _launchedFrom,
          ...rest
        } = command;
        return { ...rest, ...provenance };
 diff --git a/apps/web/src/components/Sidebar.logic.test.ts b/apps/web/src/components/Sidebar.logic.test.ts
-index af006833..c00bc5b5 100644
+index 7f9d995189..e36515c249 100644
 --- a/apps/web/src/components/Sidebar.logic.test.ts
 +++ b/apps/web/src/components/Sidebar.logic.test.ts
-@@ -37,6 +37,7 @@ import {
+@@ -34,6 +34,7 @@ import {
+   resolveSidebarDropVerb,
    groupSidebarThreadsByProject,
-   resolveSidebarFolderDot,
-   sidebarFolderExpansionKeys,
+   threadGroupDestinations,
 +  nestSidebarLaunchedThreads,
    withoutRemovedCheckout,
  } from "./Sidebar.logic";
  import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-@@ -1811,3 +1812,91 @@ describe("resolveScopedNewThreadProjectRef", () => {
-     ).toBeNull();
+@@ -1156,3 +1157,91 @@ describe("applySidebarThreadDrop", () => {
+     ).toEqual(["b1", "a2"]);
    });
  });
 +
@@ -371,12 +331,12 @@ index af006833..c00bc5b5 100644
 +  });
 +});
 diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
-index 394b2bcb..bce40503 100644
+index a364af4492..bb73688c06 100644
 --- a/apps/web/src/components/Sidebar.logic.ts
 +++ b/apps/web/src/components/Sidebar.logic.ts
-@@ -1527,3 +1527,81 @@ export function sortScopedProjectsForSidebar<
-       left.id.localeCompare(right.id),
-   );
+@@ -1588,3 +1588,81 @@ export function threadGroupDestinations(input: {
+       machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
+   }));
  }
 +
 +export interface SidebarLaunchFamily {
@@ -457,18 +417,18 @@ index 394b2bcb..bce40503 100644
 +  return { threads: ordered, visibleThreads: visible, familyByParentKey, childKeys };
 +}
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index a498646b..1ccd73fc 100644
+index 92420ce90f..a96ee06c10 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -220,6 +220,7 @@ import {
-   useThreadJumpHintsVisible,
-   type SidebarListItem,
-   type SidebarSection,
+@@ -215,6 +215,7 @@ import {
+   planSidebarGroupMove,
+   threadGroupDestinations,
+   planSidebarThreadDrop,
 +  nestSidebarLaunchedThreads,
- } from "./Sidebar.logic";
- import {
-   createSidebarCollisionDetection,
-@@ -345,6 +346,12 @@ const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Ma
+   isSidebarThreadAwaitingUser,
+   resolveAdjacentDoneThreadId,
+   resolveAdjacentThreadId,
+@@ -411,6 +412,12 @@ const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Ma
  const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
  const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
  
@@ -478,11 +438,11 @@ index a498646b..1ccd73fc 100644
 +  readonly collapsed: boolean;
 +}
 +
- const SETTLED_TAIL_INITIAL_COUNT = 10;
- const SETTLED_TAIL_PAGE_COUNT = 25;
+ const REVEAL_ROW_CLASS_NAME =
+   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
  const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
-@@ -510,8 +517,59 @@ function useSidebarThreads(input: {
-     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
+@@ -606,8 +613,59 @@ function useSidebarThreads(input: {
+     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
    });
  
 -  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
@@ -494,12 +454,12 @@ index a498646b..1ccd73fc 100644
 +    nestSidebarLaunchedThreads(list, {
 +      collapsedParentKeys: collapsedLaunchParentKeys,
 +      routeThreadKey: routeRowThreadKey,
-+      ...(folderGroups === null
-+        ? {}
-+        : {
-+            sameGroup: (parent: EnvironmentThreadShell, child: EnvironmentThreadShell) =>
-+              parent.environmentId === child.environmentId && parent.projectId === child.projectId,
-+          }),
++      // A thread in a thread group is listed under that group's heading instead.
++      sameGroup: (parent, child) =>
++        parent.group == null &&
++        child.group == null &&
++        (folderGroups === null ||
++          (parent.environmentId === child.environmentId && parent.projectId === child.projectId)),
 +    });
 +  const launchNestings = [
 +    nestLaunched(partition.pinnedThreads),
@@ -542,8 +502,8 @@ index a498646b..1ccd73fc 100644
 +  }
    // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
    const olderSettledShelf = useOlderSettledShelf({
-     scopes: olderSettledScopes([...serverConfigs.keys()], scopedProjectKeys),
-@@ -585,6 +643,11 @@ function useSidebarThreads(input: {
+     scopes: resolveOlderSettledScopes({
+@@ -689,17 +747,22 @@ function useSidebarThreads(input: {
    }
    return {
      ...partition,
@@ -552,17 +512,30 @@ index a498646b..1ccd73fc 100644
 +    workingThreads,
 +    snoozedThreads,
 +    settledThreads,
-     threads,
      workingShelfEnabled,
-     searchableThreads: [
-@@ -618,6 +681,23 @@ function useSidebarThreads(input: {
+     threads,
+     searchableThreads:
+       optimisticDrop === null
+         ? partition.searchableThreads
+         : [
+-            ...pinnedThreads,
+-            ...activeThreads,
+-            ...workingThreads,
+-            ...snoozedThreads,
+-            ...settledThreads,
++            ...partition.pinnedThreads,
++            ...partition.activeThreads,
++            ...partition.workingThreads,
++            ...partition.snoozedThreads,
++            ...partition.settledThreads,
+           ],
+     settledVisibleCount,
+     settledCount,
+@@ -732,6 +795,20 @@ function useSidebarThreads(input: {
      visibleSnoozedThreads,
      visibleWorkingThreads,
      orderedThreadKeys: orderedThreads.map(threadShellKey),
-+    traversalThreadKeys: orderedThreads.flatMap((thread) => {
-+      const key = threadShellKey(thread);
-+      return [key, ...(hiddenLaunchChildKeysByParentKey.get(key) ?? [])];
-+    }),
++    hiddenLaunchChildKeysByParentKey,
 +    traversalThreadByKey: new Map(
 +      [...orderedThreads, ...hiddenLaunchChildren].map(
 +        (thread) => [threadShellKey(thread), thread] as const,
@@ -579,21 +552,11 @@ index a498646b..1ccd73fc 100644
      threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
      settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
      snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
-@@ -1140,7 +1220,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-               project.memberProjectRefs
-                 .filter(
-                   (projectRef) =>
--                    chosenHostScopeIds.size === 0 || chosenHostScopeIds.has(projectRef.environmentId),
-+                    chosenHostScopeIds.size === 0 ||
-+                    chosenHostScopeIds.has(projectRef.environmentId),
-                 )
-                 .map((projectRef) => `${projectRef.environmentId}:${projectRef.projectId}`),
-           ),
-@@ -1371,6 +1452,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1486,6 +1563,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      visibleSnoozedThreads,
      visibleWorkingThreads,
-     orderedThreadKeys,
-+    traversalThreadKeys,
+     orderedThreadKeys: allOrderedThreadKeys,
++    hiddenLaunchChildKeysByParentKey,
 +    traversalThreadByKey,
 +    launchChildKeys,
 +    launchFamilyByParentKey,
@@ -601,15 +564,29 @@ index a498646b..1ccd73fc 100644
      threadByKey,
      settledThreadKeys,
      snoozedThreadKeys,
-@@ -1488,6 +1574,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-   const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
+@@ -1512,6 +1594,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+   });
+ 
++  const toggleLaunchFamilyStable = useStableCallback(toggleLaunchFamily);
+   const setThreadGroups = useSetThreadGroups();
+   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
+     useSidebarOutlines({
+@@ -1652,6 +1735,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const listedDraftIds = showThreadList ? draftIds : EMPTY_DRAFT_IDS;
    const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
    const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
-+  const traversalRowKeys = [...draftIdByRowKey.keys(), ...traversalThreadKeys];
++  const traversalRowKeys = [
++    ...draftIdByRowKey.keys(),
++    ...orderedThreadKeys.flatMap((key) => [
++      key,
++      ...(hiddenLaunchChildKeysByParentKey.get(key) ?? []),
++    ]),
++  ];
    const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
    const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
  
-@@ -2989,7 +3076,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3633,7 +3723,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
        const navigateToRowKey = (targetRowKey: string | null) => {
          if (!targetRowKey) return false;
          const targetDraftId = draftIdByRowKey.get(targetRowKey);
@@ -618,7 +595,7 @@ index a498646b..1ccd73fc 100644
          if (targetDraftId === undefined && !targetThread) return false;
          event.preventDefault();
          event.stopPropagation();
-@@ -3002,7 +3089,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3656,7 +3746,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
        if (traversalDirection !== null) {
          navigateToRowKey(
            resolveAdjacentThreadId({
@@ -627,7 +604,7 @@ index a498646b..1ccd73fc 100644
              currentThreadId: routeRowKey,
              direction: traversalDirection,
            }),
-@@ -3015,7 +3102,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3668,7 +3758,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
          const composerDrafts = useComposerDraftStore.getState();
          navigateToRowKey(
            resolveAdjacentDoneThreadId({
@@ -636,7 +613,7 @@ index a498646b..1ccd73fc 100644
              currentThreadId: routeRowKey,
              direction: doneTraversalDirection,
              isDone: (rowKey) => {
-@@ -3023,7 +3110,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3676,7 +3766,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                if (draftId !== undefined) {
                  return composerDraftHasUserContent(composerDrafts.draftsByThreadKey[draftId]);
                }
@@ -645,7 +622,7 @@ index a498646b..1ccd73fc 100644
                if (!thread) return false;
                return (
                  composerDraftHasUserContent(composerDrafts.draftsByThreadKey[rowKey]) ||
-@@ -3054,7 +3141,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3712,7 +3802,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      orderedRowKeys,
      routeRowKey,
      routeThreadRef,
@@ -655,19 +632,21 @@ index a498646b..1ccd73fc 100644
    ]);
  
    const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
-@@ -3556,13 +3644,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-                         );
-                         const isCard =
-                           section === "active" || section === "pinned" || section === "working";
--                        const rowVariant = folderRow
+@@ -4099,15 +4190,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       const isCard =
+                         section === "active" || section === "pinned" || section === "working";
+                       const outline = outlines.get(threadKey);
++                      const launchFamily = launchFamilyByParentKey.get(threadKey);
+                       const rowVariant = outline
+                         ? "outline"
+-                        : folderRow
 -                          ? folderRowsMultiline
 -                            ? "folder-multiline"
 -                            : "folder"
 -                          : isCard
 -                            ? "card"
 -                            : "slim";
-+                        const launchFamily = launchFamilyByParentKey.get(threadKey);
-+                        const rowVariant = launchChildKeys.has(threadKey)
++                        : launchChildKeys.has(threadKey)
 +                          ? "child"
 +                          : folderRow
 +                            ? folderRowsMultiline
@@ -676,31 +655,31 @@ index a498646b..1ccd73fc 100644
 +                            : isCard
 +                              ? "card"
 +                              : "slim";
-                         return (
-                           <SortableThreadRow
-                             key={threadKey}
-@@ -3571,10 +3662,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-                             sortableDisabled={
-                               renamingThreadKey === threadKey ||
-                               !draggableThreadKeys.has(threadKey) ||
-+                              launchChildKeys.has(threadKey) ||
-                               optimisticDrop !== null
-                             }
-                             thread={thread}
-                             variant={rowVariant}
-+                            launchChildCount={launchFamily?.childCount ?? 0}
-+                            launchWorkingCount={launchFamily?.workingCount ?? 0}
-+                            launchCollapsed={launchFamily?.collapsed ?? false}
-+                            onToggleLaunchFamily={toggleLaunchFamily}
-                             navigationParent={
-                               folderRow ??
-                               (section === "working" ||
+                       return (
+                         <MemoSortableThreadRow
+                           key={threadKey}
+@@ -4116,10 +4210,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           sortableDisabled={
+                             renamingThreadKey === threadKey ||
+                             !draggableThreadKeys.has(threadKey) ||
++                            launchChildKeys.has(threadKey) ||
+                             optimisticDrop !== null
+                           }
+                           thread={thread}
+                           variant={rowVariant}
++                          launchChildCount={launchFamily?.childCount ?? 0}
++                          launchWorkingCount={launchFamily?.workingCount ?? 0}
++                          launchCollapsed={launchFamily?.collapsed ?? false}
++                          onToggleLaunchFamily={toggleLaunchFamilyStable}
+                           lastInGroup={
+                             outline?.collapsed === true || outline?.members.at(-1) === thread
+                           }
 diff --git a/apps/web/src/components/SidebarLaunchFamily.browser.test.tsx b/apps/web/src/components/SidebarLaunchFamily.browser.test.tsx
 new file mode 100644
-index 00000000..89ade704
+index 0000000000..2f1378d3e6
 --- /dev/null
 +++ b/apps/web/src/components/SidebarLaunchFamily.browser.test.tsx
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,65 @@
 +import { createMemoryHistory } from "@tanstack/react-router";
 +import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 +import type * as Context from "effect/Context";
@@ -729,11 +708,6 @@ index 00000000..89ade704
 +  ]);
 +  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 +});
-+
-+vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-+  ...(await original()),
-+  trackRpcRequestSent: () => {},
-+}));
 +
 +const rowThreadIds = () =>
 +  [...document.querySelectorAll("[data-thread-item]")].map((row) =>
@@ -772,10 +746,10 @@ index 00000000..89ade704
 +  expect(rowThreadIds().filter((id) => id !== "other")).toEqual(["parent"]);
 +});
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index 717d263b..d5864417 100644
+index ede5f517a2..684a3ce284 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-@@ -47,6 +47,7 @@ import {
+@@ -52,6 +52,7 @@ import {
    CircleCheckIcon,
    CircleDashedIcon,
    CircleDotDashedIcon,
@@ -783,38 +757,40 @@ index 717d263b..d5864417 100644
    ClockIcon,
    FolderGit2Icon,
    GitBranchIcon,
-@@ -584,7 +585,11 @@ type SidebarThreadRowProps = {
-   thread: SidebarThreadSummary;
+@@ -882,7 +883,12 @@ type SidebarThreadRowProps = {
    // "folder" is a one-line row inside a boring sidebar project folder;
-   // "folder-multiline" adds the card's environment and PR line under it.
--  variant: "card" | "slim" | "folder" | "folder-multiline";
-+  variant: "card" | "slim" | "folder" | "folder-multiline" | "child";
-+  launchChildCount: number;
-+  launchWorkingCount: number;
-+  launchCollapsed: boolean;
-+  onToggleLaunchFamily: (parentKey: string) => void;
-   navigationParent?: string | undefined;
-   variantAction: SidebarSweepAction;
-   settlementSupported: boolean;
-@@ -1259,6 +1264,37 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
+   // "folder-multiline" adds the card's top and bottom line items under it.
+   // "outline" is a row under a thread group.
+-  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
++  // "child" is a one-line row under the thread that launched it.
++  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline" | "child";
++  launchChildCount?: number | undefined;
++  launchWorkingCount?: number | undefined;
++  launchCollapsed?: boolean | undefined;
++  onToggleLaunchFamily?: ((parentKey: string) => void) | undefined;
+   /** Outline rows: the last row ends the group's connector line. */
+   lastInGroup?: boolean | undefined;
+   /** The heading of this row's group is being dragged, and the row moves with it. */
+@@ -1546,6 +1552,54 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
++  const launchChildCount = props.launchChildCount ?? 0;
 +  const launchToggle =
-+    props.launchChildCount > 0 ? (
++    launchChildCount > 0 ? (
 +      <button
 +        type="button"
 +        aria-expanded={!props.launchCollapsed}
 +        aria-label={
 +          props.launchCollapsed
-+            ? `Show ${props.launchChildCount} launched threads`
-+            : `Hide ${props.launchChildCount} launched threads`
++            ? `Show ${launchChildCount} launched threads`
++            : `Hide ${launchChildCount} launched threads`
 +        }
 +        data-testid="sidebar-launch-toggle"
 +        onClick={(event) => {
 +          event.preventDefault();
 +          event.stopPropagation();
-+          props.onToggleLaunchFamily(threadKey);
++          props.onToggleLaunchFamily?.(threadKey);
 +        }}
 +        onPointerDown={(event) => event.stopPropagation()}
 +        className="relative z-20 inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 text-xs text-secondary-label outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -823,77 +799,91 @@ index 717d263b..d5864417 100644
 +          aria-hidden
 +          className={cn("size-3 transition-transform", !props.launchCollapsed && "rotate-90")}
 +        />
-+        <span className="tabular-nums">{props.launchChildCount}</span>
-+        {props.launchCollapsed && props.launchWorkingCount > 0 ? (
++        <span className="tabular-nums">{launchChildCount}</span>
++        {props.launchCollapsed && (props.launchWorkingCount ?? 0) > 0 ? (
 +          <span className="text-info-foreground tabular-nums">
 +            {props.launchWorkingCount} working
 +          </span>
 +        ) : null}
 +      </button>
 +    ) : null;
-   const hostChip = props.environmentLabel ? (
-     <span className="inline-flex min-w-0 shrink items-center gap-1 rounded-sm bg-sidebar-accent px-1.5 font-medium text-secondary-label text-xs leading-5">
-       <EnvironmentMachineIcon
-@@ -1310,7 +1346,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
- 
++  const launchChildHostChip =
++    variant === "child" && props.environmentLabel ? (
++      <span className="flex max-w-20 min-w-0 shrink-0">
++        <span className="inline-flex min-w-0 shrink items-center gap-1 rounded-sm bg-sidebar-accent px-1.5 font-medium text-secondary-label text-xs leading-5">
++          <EnvironmentMachineIcon
++            aria-hidden
++            kind={props.environmentMachine}
++            className="size-3 shrink-0"
++          />
++          <span className="truncate" dir={textDirection(props.environmentLabel)}>
++            {props.environmentLabel}
++          </span>
++        </span>
++      </span>
++    ) : null;
++
+   const hostPressureIcon = (
+     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
+   );
+@@ -1880,7 +1934,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    if (variant !== "card") {
-     const multiline = variant === "folder-multiline";
+     const outline = variant === "outline";
+     const multiline = variant === "folder-multiline" || outline;
 -    const inFolder = variant === "folder" || multiline;
 +    const launchChild = variant === "child";
 +    const inFolder = variant === "folder" || multiline || launchChild;
-     return (
-       <li
-         data-thread-item={threadKey}
-@@ -1333,7 +1370,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
-                 data-sidebar-parent={props.navigationParent}
-                 aria-label={accessibility.label}
-                 aria-current={accessibility.current}
--                data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
-+                data-testid={
-+                  launchChild
+     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
+     // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
+     // sizes the content box, so the surface's hint leaves out its own block padding.
+@@ -1960,9 +2015,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+               data-testid={
+                 outline
+                   ? "sidebar-row-outline"
+-                  : inFolder
+-                    ? "sidebar-row-folder"
+-                    : "sidebar-row-slim"
++                  : launchChild
 +                    ? "sidebar-row-launch-child"
 +                    : inFolder
 +                      ? "sidebar-row-folder"
 +                      : "sidebar-row-slim"
-+                }
-                 aria-busy={isRegeneratingTitle || undefined}
-                 className={cn(
-                   rowSurfaceClassName,
-@@ -1341,7 +1384,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
-                     ? "flex flex-col justify-center px-2.5 py-1.5"
-                     : "flex h-9 items-center gap-2.5 px-2.5",
-                   // Lines titles up with the folder name, past its chevron and icon.
--                  inFolder && "ps-9",
-+                  inFolder && (launchChild ? "ps-7" : "ps-9"),
-                 )}
-                 onClick={handleClick}
-                 onDoubleClick={handleDoubleClick}
-@@ -1365,8 +1408,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
-                   ) : null}
-                 </span>
+               }
+               aria-busy={isRegeneratingTitle || undefined}
+               className={cn(
+@@ -1972,7 +2029,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   ? "flex flex-col justify-center px-2.5 py-1.5"
+                   : "flex h-9 items-center gap-2.5 px-2.5",
+                 // Lines titles up with the folder name, past its chevron and icon.
+-                outline ? "ps-3" : inFolder && "ps-9",
++                outline ? "ps-3" : launchChild ? "ps-7" : inFolder && "ps-9",
                )}
-+              {launchToggle}
-               {draftIndicator}
-               {title}
-+              {launchChild && hostChip ? (
-+                <span className="flex max-w-20 min-w-0 shrink-0">{hostChip}</span>
-+              ) : null}
-               {multiline ? titleLineIcons : null}
-               {pinIndicator}
-               {multiline ? null : terminalStatusIcon}
-@@ -1560,6 +1607,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
+               onClick={handleClick}
+               onPointerEnter={intentPrefetch.onPointerEnter}
+@@ -2004,8 +2061,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+               </span>
+             )}
+             {outline ? projectFavicon : null}
++            {launchToggle}
+             {draftIndicator}
+             {title}
++            {launchChildHostChip}
+             {outline ? (
+               // The title keeps most of the line: a long machine name truncates first.
+               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
+@@ -2239,6 +2298,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                {/* Left of the status slot, the pin would slide when hover swaps the
-                 label for the wider row controls. */}
+                   label for the wider row controls. */}
                {pinIndicator}
 +              {launchToggle}
-               {hostChip}
-               <span className="flex-1" />
-               {sortable?.isDragging ? (
+               {hostPressureIcon}
+               {renderLine("top", topTokens.slice(leadingTopTokens))}
+             </div>
 diff --git a/apps/web/test/fakeEnvironment.ts b/apps/web/test/fakeEnvironment.ts
-index 71e8875b..d014f8c5 100644
+index b606200034..b74ec44820 100644
 --- a/apps/web/test/fakeEnvironment.ts
 +++ b/apps/web/test/fakeEnvironment.ts
-@@ -227,6 +227,7 @@ function run(
+@@ -235,6 +235,7 @@ function run(
  export interface FakeThread {
    /** Makes this a side chat of that thread. */
    readonly sideChatOf?: ThreadId;
@@ -901,7 +891,7 @@ index 71e8875b..d014f8c5 100644
    /** Makes this a subagent the provider started under that thread, which takes no messages. */
    readonly providerSubagentOf?: ThreadId;
    /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
-@@ -335,6 +336,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+@@ -313,6 +314,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
        ...(thread.sideChatOf ? { sideChat: true } : {}),
      },
      forkedFrom: null,
@@ -912,63 +902,82 @@ index 71e8875b..d014f8c5 100644
      creationSource: thread.providerSubagentOf ? "provider" : "web",
      latestRunId: latest?.id ?? null,
 diff --git a/packages/client-runtime/src/state/models.ts b/packages/client-runtime/src/state/models.ts
-index 4401f90e..37c1057b 100644
+index e85d561e12..73364e304f 100644
 --- a/packages/client-runtime/src/state/models.ts
 +++ b/packages/client-runtime/src/state/models.ts
-@@ -162,6 +162,7 @@ export interface EnvironmentThreadShell {
-   readonly linkOrigin: OrchestrationV2ThreadShell["linkOrigin"] | null;
-   /** The thread in a linked environment that delegated this one, if one did. */
-   readonly delegatedFrom: OrchestrationV2ThreadShell["delegatedFrom"] | null;
+@@ -214,6 +214,7 @@ export interface EnvironmentThreadShell {
+   readonly handoff: NonNullable<OrchestrationV2ThreadShell["handoff"]> | null;
+   /** The workflow run this thread is an agent step of, if it is one. */
+   readonly workflowRun: OrchestrationV2ThreadShell["workflowRun"] | null;
 +  readonly launchedFrom: OrchestrationV2ThreadShell["launchedFrom"] | null;
    readonly activeProviderThreadId: OrchestrationV2ThreadShell["activeProviderThreadId"];
    readonly latestRun: ThreadRunSummary | null;
    readonly runtime: ThreadRuntimeSummary | null;
-@@ -314,6 +315,7 @@ export function presentThreadShell(
-     forkedFrom: thread.forkedFrom,
-     linkOrigin: thread.linkOrigin ?? null,
+@@ -396,6 +397,7 @@ export function presentThreadShell(
      delegatedFrom: thread.delegatedFrom ?? null,
+     handoff: thread.handoff ?? null,
+     workflowRun: thread.workflowRun ?? null,
 +    launchedFrom: thread.launchedFrom ?? null,
      activeProviderThreadId: thread.activeProviderThreadId,
      latestRun,
      runtime,
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index 8b05c12e..062457eb 100644
+index 0d16791fed..131d93e2a2 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -155,6 +155,12 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
- });
- export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
- 
+@@ -230,6 +230,11 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
+   }),
+ ]);
+ export type OrchestrationV2ThreadHandoff = typeof OrchestrationV2ThreadHandoff.Type;
 +export const OrchestrationV2LaunchedFrom = Schema.Struct({
 +  environmentId: EnvironmentId,
 +  threadId: ThreadId,
 +});
 +export type OrchestrationV2LaunchedFrom = typeof OrchestrationV2LaunchedFrom.Type;
-+
+ 
  export const OrchestrationV2NativeRefStrength = Schema.Literals(["strong", "weak", "none"]);
  export type OrchestrationV2NativeRefStrength = typeof OrchestrationV2NativeRefStrength.Type;
- 
-@@ -492,6 +498,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
-   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
-   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
-   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+@@ -618,6 +623,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+   /** Local branches from a previous move. The original child threads stay on the source. */
+   movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
 +  launchedFrom: Schema.optional(OrchestrationV2LaunchedFrom),
    lineage: OrchestrationV2AppThreadLineage,
    forkedFrom: Schema.NullOr(
      Schema.Union([
-@@ -2365,6 +2372,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
-   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
-   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+@@ -2736,6 +2742,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
 +  launchedFrom: Schema.optional(OrchestrationV2LaunchedFrom),
    latestRunId: Schema.NullOr(RunId),
    latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
    latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-@@ -3262,6 +3270,7 @@ export const OrchestrationV2Command = Schema.Union([
-     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
-     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
+@@ -2835,6 +2842,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
+   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
+   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
++  launchedFrom: OrchestrationV2ThreadShell.fields.launchedFrom,
+   handoff: OrchestrationV2ThreadShell.fields.handoff,
+   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
+   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
+@@ -3573,6 +3581,7 @@ export const OrchestrationV2Command = Schema.Union([
      delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+     /** Only the server sets this, for a thread that is a workflow run's agent step. */
+     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
 +    launchedFrom: Schema.optional(OrchestrationV2LaunchedFrom),
      importedNativeThread: Schema.optional(
        Schema.Struct({
          ref: Schema.Struct({
+diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
+index 47ea455d48..66b4a43993 100644
+--- a/packages/contracts/src/orchestrationV2ShellWire.ts
++++ b/packages/contracts/src/orchestrationV2ShellWire.ts
+@@ -74,6 +74,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
+   linkOrigin: "keep",
+   delegatedFrom: "keep",
+   workflowRun: "keep",
++  launchedFrom: "keep",
+   handoff: "keep",
+   latestRunId: "null",
+   latestRunRequestedAt: "null",

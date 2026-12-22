@@ -1,11 +1,12 @@
 diff --git a/apps/server/src/provider/antigravityAuthSupport.ts b/apps/server/src/provider/antigravityAuthSupport.ts
+index d9cd626aee..f67a24d7f3 100644
 --- a/apps/server/src/provider/antigravityAuthSupport.ts
 +++ b/apps/server/src/provider/antigravityAuthSupport.ts
-@@ -257,6 +257,7 @@ const antigravityUserConfigFiles = [
+@@ -331,6 +331,7 @@ const antigravityUserConfigFiles = [
    ["AGENTS.md"],
    ["GEMINI.md"],
-   ["config", "skills.json"],
+   ["config", "mcp_config.json"],
 +  ["config", "hooks.json"],
  ] as const;
  
- /** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
+ const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));

@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
-index 6bfd95ea..f135cebd 100644
+index acee4c85bc..808c342719 100644
 --- a/apps/server/src/orchestration-v2/Orchestrator.ts
 +++ b/apps/server/src/orchestration-v2/Orchestrator.ts
-@@ -721,6 +721,8 @@ const decodeUserInputAnswers = Schema.decodeUnknownEffect(
+@@ -860,6 +860,8 @@ const decodeUserInputAnswers = Schema.decodeUnknownEffect(
    ),
  );
  
@@ -11,7 +11,7 @@ index 6bfd95ea..f135cebd 100644
  function pendingThreadTitleGenerationEffect(
    commandId: CommandId,
    threadId: ThreadId,
-@@ -7401,6 +7403,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+@@ -8692,6 +8694,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
        ]);
        projection = applyToProjection(projection, event);
      }
@@ -49,5 +49,5 @@ index 6bfd95ea..f135cebd 100644
 +      projection = applyToProjection(projection, event);
 +    }
      let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
-     let dispatchMode = resolveMessageDispatchIntent(
-       projection,
+     // Native goal commands must not steer an existing turn.
+     const parsedGoalCommand = parseGoalCommand(command);

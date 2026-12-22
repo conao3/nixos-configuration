@@ -1,7 +1,8 @@
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 00027d179a..1485d7b646 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -1204,7 +1204,9 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1481,7 +1481,9 @@ export default function ChatView(props: ChatViewProps) {
        ? draftFallback.selection
        : activeProjectSettings.settings.defaultModelSelection;
    const handleNewThreadInActiveProject = () => {
@@ -12,10 +13,30 @@ diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/Chat
    };
    const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
    const projectGroupingSettings = selectProjectGroupingSettings(settings);
+diff --git a/apps/web/src/components/CommandPalette.browser.test.tsx b/apps/web/src/components/CommandPalette.browser.test.tsx
+index c2d963e34c..2fc886ff45 100644
+--- a/apps/web/src/components/CommandPalette.browser.test.tsx
++++ b/apps/web/src/components/CommandPalette.browser.test.tsx
+@@ -159,10 +159,10 @@ describe("CommandPalette open intents", () => {
+     await userEvent.keyboard("{Control>}1{/Control}");
+ 
+     await vi.waitFor(() =>
+-      expect(entities.handleNewThread).toHaveBeenCalledWith({
+-        environmentId: EnvironmentId.make("local"),
+-        projectId: ProjectId.make("lima"),
+-      }),
++      expect(entities.handleNewThread).toHaveBeenCalledWith(
++        { environmentId: EnvironmentId.make("local"), projectId: ProjectId.make("lima") },
++        { preferDefaultHost: true },
++      ),
+     );
+   });
+ 
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 7e22602afd..34950da63e 100644
 --- a/apps/web/src/components/CommandPalette.tsx
 +++ b/apps/web/src/components/CommandPalette.tsx
-@@ -736,7 +736,9 @@ function OpenCommandPaletteDialog(props: {
+@@ -950,7 +950,9 @@ function OpenCommandPaletteDialog(props: {
    const currentProjectEnvironmentId =
      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
    const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
@@ -26,7 +47,7 @@ diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/component
    const supportsTriage = (environmentId: EnvironmentId | null) =>
      environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
        ?.environment.capabilities.triage === true;
-@@ -870,7 +872,9 @@ function OpenCommandPaletteDialog(props: {
+@@ -1090,7 +1092,9 @@ function OpenCommandPaletteDialog(props: {
        return;
      }
  
@@ -37,7 +58,7 @@ diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/component
    };
  
    // Pinning from a row keeps rows in place while the palette is open.
-@@ -919,6 +923,7 @@ function OpenCommandPaletteDialog(props: {
+@@ -1139,6 +1143,7 @@ function OpenCommandPaletteDialog(props: {
              contextualProjectIsEligible
                ? contextualProjectRef
                : scopeProjectRef(project.environmentId, project.id),
@@ -45,33 +66,49 @@ diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/component
            );
          },
        });
+diff --git a/apps/web/src/components/Sidebar.browser.test.tsx b/apps/web/src/components/Sidebar.browser.test.tsx
+index 69edfcefb8..19aecb47b4 100644
+--- a/apps/web/src/components/Sidebar.browser.test.tsx
++++ b/apps/web/src/components/Sidebar.browser.test.tsx
+@@ -156,7 +156,9 @@ describe("sidebar header new thread", () => {
+       expect(startThread).not.toHaveBeenCalled();
+     } else {
+       expect(openCommandPalette).not.toHaveBeenCalled();
+-      expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
++      expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef, {
++        preferDefaultHost: true,
++      });
+     }
+   });
+ });
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 5743bfabad..5f37a780e9 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -1377,7 +1377,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-   );
-   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
-     if (isMobile) setOpenMobile(false);
--    void handleNewThread(scopeProjectRef(group.environmentId, group.id));
-+    void handleNewThread(scopeProjectRef(group.environmentId, group.id), {
+@@ -1489,7 +1489,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       }),
+     });
+     const target = entry?.targetProject ?? group;
+-    void handleNewThread(scopeProjectRef(target.environmentId, target.id));
++    void handleNewThread(scopeProjectRef(target.environmentId, target.id), {
 +      preferDefaultHost: true,
 +    });
    });
    const handleProjectFolderContextMenu = useStableCallback(
      (
-@@ -1765,7 +1767,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-     return nextThread
-       ? () => navigateToThread(scopeThreadRef(nextThread.environmentId, nextThread.id))
-       : shell
--        ? () => void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId))
-+        ? () =>
-+            void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId), {
-+              preferDefaultHost: true,
-+            })
-         : () => void router.navigate({ to: "/" });
+@@ -2025,7 +2027,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         );
+       });
+       if (nextRef) navigateToThread(nextRef);
+-      else if (shell) void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId));
++      else if (shell)
++        void handleNewThread(scopeProjectRef(shell.environmentId, shell.projectId), {
++          preferDefaultHost: true,
++        });
+       else void router.navigate({ to: "/" });
+     };
    };
- 
-@@ -3176,7 +3181,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3856,7 +3861,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      });
      if (scopedProjectRef) {
        if (isMobile) setOpenMobile(false);
@@ -79,23 +116,24 @@ diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sideb
 +      void handleNewThread(scopedProjectRef, { preferDefaultHost: true });
        return;
      }
-     if (
+     if (event?.shiftKey || canReuseCurrentProject) {
 diff --git a/apps/web/src/components/chat/DraftHeroHeadline.tsx b/apps/web/src/components/chat/DraftHeroHeadline.tsx
+index 8d2853475d..bb7f4d2b5f 100644
 --- a/apps/web/src/components/chat/DraftHeroHeadline.tsx
 +++ b/apps/web/src/components/chat/DraftHeroHeadline.tsx
-@@ -11,7 +11,7 @@ import { useRef, useState } from "react";
+@@ -18,7 +18,7 @@ import { useRef, useState } from "react";
  import { openCommandPalette } from "~/commandPaletteBus";
  import { shortcutLabelForCommand } from "~/keybindings";
  import { primaryServerKeybindingsAtom } from "~/state/server";
 -import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 +import { preferDefaultHostProjectRef, useNewThreadHandler } from "~/hooks/useHandleNewThread";
  import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
+ import { moveDraftToProject } from "~/lib/moveDraftToProject";
  import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
- import { useScratchProject } from "~/hooks/useScratchProject";
-@@ -135,7 +135,9 @@ export function DraftHeroHeadline({
-             project.environmentId === activeProjectRef.environmentId &&
-             project.id === activeProjectRef.projectId,
-         ) ?? null);
+@@ -142,7 +142,9 @@ export function DraftHeroHeadline({
+   const resolvedProjectTitle = activeProject
+     ? resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+     : activeProjectTitle;
 -  const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
 +  const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null, {
 +    preferDefaultHost: true,
@@ -103,28 +141,38 @@ diff --git a/apps/web/src/components/chat/DraftHeroHeadline.tsx b/apps/web/src/c
    const scratchWorkspaceRoot = scratchWorkspaceRootFor(scratchTargetEnvironmentId);
    const isScratchDraft =
      activeProject !== null &&
-@@ -178,11 +180,15 @@ export function DraftHeroHeadline({
+@@ -164,10 +166,24 @@ export function DraftHeroHeadline({
        return;
      }
      pendingScratchRef.current = null;
--    const projectRef = scopeProjectRef(project.environmentId, project.id);
-     if (!composerDraftHasUserContent(getComposerDraft(draftId))) {
--      void openProjectDraft(projectRef);
-+      void openProjectDraft(scopeProjectRef(project.environmentId, project.id), {
-+        preferDefaultHost: true,
-+      });
-       return;
-     }
-+    const projectRef = preferDefaultHostProjectRef(
+-    if (!moveDraftToProject(draftId, project)) {
++    const defaultHostRef = preferDefaultHostProjectRef(
 +      scopeProjectRef(project.environmentId, project.id),
++      projects,
++      projectGroupingSettings,
 +    );
-     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
-     seedDraftModelSelection(draftId, projectRef);
++    const defaultHostProject = projects.find(
++      (candidate) =>
++        candidate.environmentId === defaultHostRef.environmentId &&
++        candidate.id === defaultHostRef.projectId,
++    );
++    // A draft with pasted secrets cannot change machine, so it moves within its own instead.
++    if (
++      !(defaultHostProject && moveDraftToProject(draftId, defaultHostProject)) &&
++      !moveDraftToProject(draftId, project)
++    ) {
+       const projectRef = scopeProjectRef(project.environmentId, project.id);
+       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
+-      return group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef);
++      return openProjectDraft(projectRef, { preferDefaultHost: true, ...(group ? { group } : {}) });
+     }
    };
+   const startScratch = async (): Promise<boolean> => {
 diff --git a/apps/web/src/hooks/useHandleNewThread.test.ts b/apps/web/src/hooks/useHandleNewThread.test.ts
+index a3e01dacdb..805a0565c7 100644
 --- a/apps/web/src/hooks/useHandleNewThread.test.ts
 +++ b/apps/web/src/hooks/useHandleNewThread.test.ts
-@@ -241,6 +241,9 @@ vi.mock("../state/entities", () => {
+@@ -262,6 +262,9 @@ vi.mock("../state/entities", () => {
  });
  vi.mock("../state/projects", () => ({ defaultProjectFallbackReadyAtom: () => true }));
  vi.mock("../state/olderSettledShelf", () => ({ readUnloadedThreadCount: () => 0 }));
@@ -135,20 +183,22 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.test.ts b/apps/web/src/hooks/
    environmentSummaries: { connectedEnvironmentIdsAtom: "connected-environment-ids" },
  }));
 diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHandleNewThread.ts
+index 7ed8f46960..f7fec3010d 100644
 --- a/apps/web/src/hooks/useHandleNewThread.ts
 +++ b/apps/web/src/hooks/useHandleNewThread.ts
-@@ -39,8 +39,10 @@ import {
+@@ -45,9 +45,11 @@ import {
    threadHasStarted,
  } from "../lib/chatThreadActions";
  import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 +import { moveProjectRefToHost } from "../lib/defaultThreadHost";
- import { readT3ProjectFile } from "../lib/t3ProjectFileDefaults";
+ import { trackPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
+ import { peekT3ProjectFile, readT3ProjectFile } from "../lib/t3ProjectFileDefaults";
  import { appAtomRegistry } from "../rpc/atomRegistry";
 +import { defaultThreadEnvironmentIdAtom } from "../state/defaultThreadEnvironment";
  import { environmentSummaries } from "../state/presentation";
  import { environmentServerConfigsAtom } from "../state/server";
  import { resolveThreadRouteTarget } from "../threadRoutes";
-@@ -82,6 +84,23 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
+@@ -93,6 +95,23 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
    };
  }
  
@@ -172,7 +222,7 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHa
  export function useNewThreadHandler() {
    return createNewThreadHandler(useRouter());
  }
-@@ -95,8 +114,10 @@ export function createNewThreadHandler(router: AnyRouter) {
+@@ -106,8 +125,10 @@ export function createNewThreadHandler(router: AnyRouter) {
    };
  
    return (
@@ -184,17 +234,22 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHa
        branch?: string | null;
        worktreePath?: string | null;
        envMode?: DraftThreadEnvMode;
-@@ -108,6 +129,9 @@ export function createNewThreadHandler(router: AnyRouter) {
+@@ -124,6 +145,14 @@ export function createNewThreadHandler(router: AnyRouter) {
    ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
      const projects = readProjects();
      const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
 +    const projectRef = options?.preferDefaultHost
-+      ? resolveDefaultHostRequest(requestedProjectRef, projects, projectGroupingSettings)
++      ? resolveDefaultHostRequest(
++          requestedProjectRef,
++          projects,
++          projectGroupingSettings,
++          options.group?.id,
++        )
 +      : requestedProjectRef;
      // Read at call time; status pushes replace the config map and would recreate every sidebar handler.
      const environmentServerConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
      const targetServerSettings =
-@@ -462,6 +486,38 @@ export function createNewThreadHandler(router: AnyRouter) {
+@@ -447,6 +476,41 @@ export function createNewThreadHandler(router: AnyRouter) {
    };
  }
  
@@ -203,6 +258,7 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHa
 +  projectRef: ScopedProjectRef,
 +  projects: ReadonlyArray<EnvironmentProject>,
 +  settings: ProjectGroupingSettings,
++  groupId: ThreadGroup["id"] | undefined,
 +): ScopedProjectRef {
 +  const project = projects.find(
 +    (candidate) =>
@@ -212,11 +268,13 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHa
 +    const drafts = useComposerDraftStore.getState();
 +    const draft = drafts.getDraftSessionByLogicalProjectKey(
 +      deriveLogicalProjectKeyFromSettings(project, settings),
++      groupId,
 +    );
 +    if (
 +      draft !== null &&
 +      draft.promotedTo == null &&
 +      draft.environmentSelection === "manual" &&
++      !hasPendingKeys(draft.draftId) &&
 +      !composerDraftHasUserContent(drafts.getComposerDraft(draft.draftId)) &&
 +      readThreadShell(scopeThreadRef(draft.environmentId, draft.threadId)) === null &&
 +      projects.some(
@@ -234,10 +292,11 @@ diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHa
    projects: ReadonlyArray<EnvironmentProject>,
    projectOrder: readonly string[],
 diff --git a/apps/web/src/hooks/useScratchProject.test.ts b/apps/web/src/hooks/useScratchProject.test.ts
+index 89a3f8e393..2ef62726e4 100644
 --- a/apps/web/src/hooks/useScratchProject.test.ts
 +++ b/apps/web/src/hooks/useScratchProject.test.ts
-@@ -47,3 +47,34 @@ describe("scratchEnvironmentId", () => {
-     expect(actions(local, null).scratchEnvironmentId(null)).toBeNull();
+@@ -40,3 +40,34 @@ describe("scratchEnvironmentId", () => {
+     expect(actions(local, "/local/scratch").scratchEnvironmentId(null)).toBe(local);
    });
  });
 +
@@ -272,6 +331,7 @@ diff --git a/apps/web/src/hooks/useScratchProject.test.ts b/apps/web/src/hooks/u
 +  });
 +});
 diff --git a/apps/web/src/hooks/useScratchProject.ts b/apps/web/src/hooks/useScratchProject.ts
+index 509ef29717..ae56fb8520 100644
 --- a/apps/web/src/hooks/useScratchProject.ts
 +++ b/apps/web/src/hooks/useScratchProject.ts
 @@ -1,5 +1,5 @@
@@ -281,7 +341,7 @@ diff --git a/apps/web/src/hooks/useScratchProject.ts b/apps/web/src/hooks/useScr
  import { scopeProjectRef } from "@t3tools/client-runtime/environment";
  import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
  import {
-@@ -20,6 +20,7 @@ import {
+@@ -19,6 +19,7 @@ import {
    useEnvironments,
    usePrimaryEnvironmentId,
  } from "~/state/environments";
@@ -315,7 +375,7 @@ diff --git a/apps/web/src/hooks/useScratchProject.ts b/apps/web/src/hooks/useScr
      const primary = input.primaryEnvironmentId();
      if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
      if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;
-@@ -97,11 +108,13 @@ export function createScratchProjectActions(input: {
+@@ -95,11 +106,13 @@ export function createScratchProjectActions(input: {
  export function useScratchProject() {
    const { environments } = useEnvironments();
    const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -330,11 +390,12 @@ diff --git a/apps/web/src/hooks/useScratchProject.ts b/apps/web/src/hooks/useScr
      handleNewThread,
    });
 diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index 67b11e6045..dc0fe7a678 100644
 --- a/apps/web/src/hooks/useThreadActions.ts
 +++ b/apps/web/src/hooks/useThreadActions.ts
-@@ -452,7 +452,9 @@ export function useThreadActions() {
+@@ -520,7 +520,9 @@ export function useThreadActions() {
  
-     if (shouldNavigateToDraft && router.state.location.href === requestingRouteHref) {
+     if (shouldNavigateToDraft && !navigatedDuringArchive) {
        const navigationResult = await settlePromise(() =>
 -        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId)),
 +        handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId), {
@@ -344,6 +405,7 @@ diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThre
        if (navigationResult._tag === "Failure") {
          return navigationResult;
 diff --git a/apps/web/src/lib/chatThreadActions.ts b/apps/web/src/lib/chatThreadActions.ts
+index 2c52a3f562..0279d96578 100644
 --- a/apps/web/src/lib/chatThreadActions.ts
 +++ b/apps/web/src/lib/chatThreadActions.ts
 @@ -22,6 +22,7 @@ interface NewThreadHandler {
@@ -364,6 +426,7 @@ diff --git a/apps/web/src/lib/chatThreadActions.ts b/apps/web/src/lib/chatThread
  }
 diff --git a/apps/web/src/lib/defaultThreadHost.test.ts b/apps/web/src/lib/defaultThreadHost.test.ts
 new file mode 100644
+index 0000000000..a61e08c037
 --- /dev/null
 +++ b/apps/web/src/lib/defaultThreadHost.test.ts
 @@ -0,0 +1,111 @@
@@ -480,6 +543,7 @@ new file mode 100644
 +});
 diff --git a/apps/web/src/lib/defaultThreadHost.ts b/apps/web/src/lib/defaultThreadHost.ts
 new file mode 100644
+index 0000000000..2efe632469
 --- /dev/null
 +++ b/apps/web/src/lib/defaultThreadHost.ts
 @@ -0,0 +1,63 @@
@@ -547,9 +611,10 @@ new file mode 100644
 +  return scopeProjectRef(target.environmentId, target.id);
 +}
 diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.index.tsx
+index 0750bbfe52..2c660448ca 100644
 --- a/apps/web/src/routes/_chat.index.tsx
 +++ b/apps/web/src/routes/_chat.index.tsx
-@@ -64,7 +64,7 @@ function IndexDraftLanding() {
+@@ -96,7 +96,7 @@ function IndexDraftLanding() {
        return;
      }
      startedAttemptRef.current = attempt;
@@ -558,18 +623,49 @@ diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.ind
        .then((opened) => {
          if (opened === null) {
            setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+diff --git a/apps/web/src/shortcuts/chatRouteCommands.test.ts b/apps/web/src/shortcuts/chatRouteCommands.test.ts
+index 1f92837c11..5e984125e5 100644
+--- a/apps/web/src/shortcuts/chatRouteCommands.test.ts
++++ b/apps/web/src/shortcuts/chatRouteCommands.test.ts
+@@ -111,7 +111,10 @@ describe("new thread commands", () => {
+ 
+     start();
+     expect(openPicker).not.toHaveBeenCalled();
+-    expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
++    expect(handleNewThread).toHaveBeenCalledWith(
++      { environmentId: "local", projectId: "idle" },
++      { preferDefaultHost: true },
++    );
+ 
+     const remote = { ...project("remote"), environmentId: EnvironmentId.make("studio") };
+     _projects.mockReturnValue([project("idle"), remote]);
+@@ -120,9 +123,9 @@ describe("new thread commands", () => {
+       sidebarExcludedEnvironmentIds: [EnvironmentId.make("local")],
+     });
+     start();
+-    expect(handleNewThread).toHaveBeenLastCalledWith({
+-      environmentId: "studio",
+-      projectId: "remote",
+-    });
++    expect(handleNewThread).toHaveBeenLastCalledWith(
++      { environmentId: "studio", projectId: "remote" },
++      { preferDefaultHost: true },
++    );
+   });
+ });
 diff --git a/apps/web/src/shortcuts/chatRouteCommands.ts b/apps/web/src/shortcuts/chatRouteCommands.ts
+index 5df9c4bddf..c8246d363a 100644
 --- a/apps/web/src/shortcuts/chatRouteCommands.ts
 +++ b/apps/web/src/shortcuts/chatRouteCommands.ts
-@@ -25,6 +25,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
- import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+@@ -33,6 +33,7 @@ import {
+ } from "../sidebarProjectGrouping";
  import { readProjects, readThreadShell } from "../state/entities";
  import { defaultProjectFallbackReadyAtom } from "../state/projects";
 +import { defaultThreadEnvironmentIdAtom } from "../state/defaultThreadEnvironment";
  import { environmentPresentations } from "../state/presentation";
  import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
  import { readEnvironmentScope } from "../state/session";
-@@ -49,6 +50,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
+@@ -57,6 +58,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): ()
          ([environmentId, presentation]) => ({ ...presentation, environmentId }),
        ),
      primaryEnvironmentId: () => appAtomRegistry.get(primaryEnvironmentIdAtom),
@@ -577,7 +673,7 @@ diff --git a/apps/web/src/shortcuts/chatRouteCommands.ts b/apps/web/src/shortcut
      registry: appAtomRegistry,
      handleNewThread,
    });
-@@ -143,6 +145,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
+@@ -149,6 +151,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): ()
          const { activeThread, activeDraftThread } = readThreadContext();
          const environmentId = scratch.scratchEnvironmentId(
            activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
@@ -585,8 +681,18 @@ diff --git a/apps/web/src/shortcuts/chatRouteCommands.ts b/apps/web/src/shortcut
          );
          if (environmentId === null) return;
          claim(event);
+@@ -180,7 +183,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): ()
+         });
+         if (scopedProjectRef) {
+           claim(event);
+-          void handleNewThread(scopedProjectRef);
++          void handleNewThread(scopedProjectRef, { preferDefaultHost: true });
+           return;
+         }
+         if (
 diff --git a/apps/web/src/state/defaultThreadEnvironment.ts b/apps/web/src/state/defaultThreadEnvironment.ts
 new file mode 100644
+index 0000000000..fc6b19bb8c
 --- /dev/null
 +++ b/apps/web/src/state/defaultThreadEnvironment.ts
 @@ -0,0 +1,21 @@
