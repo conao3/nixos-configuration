@@ -716,11 +716,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797895060,
-        "narHash": "sha256-DxqHB7SOajT/xSTU2DPBYAkCq3l3mM6E+GJjyOfRV5w=",
+        "lastModified": 1797926815,
+        "narHash": "sha256-W06aMXyb9hhW2WxoeHd5/0JP3QDjV1qtagbecRuB3AY=",
         "ref": "refs/heads/master",
-        "rev": "981653daff23f57ef1cba90575f533ac8364238a",
-        "revCount": 38,
+        "rev": "cf45326e79d7365ecb3da8b54e48ce03f3107095",
+        "revCount": 39,
         "type": "git",
         "url": "ssh://git@github.com/conao3/clojure-cwire.git"
       },
