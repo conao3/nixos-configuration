@@ -8,10 +8,10 @@
 
 buildNpmPackage {
   pname = "birdclaw";
-  version = "0.19.0";
+  version = "0.19.1";
 
   src = ./birdclaw;
-  npmDepsHash = "sha256-KnGley6Fg1/9Z2c+SwgavenFVEyTjKrBg8Bnh9UbJAA=";
+  npmDepsHash = "sha256-b2YP04EDWYLzvrnyir0lGnQ7c1OYRZ1XQSL+Q1LT5nM=";
 
   nodejs = nodejs_26;
   nativeBuildInputs = [ makeWrapper ];

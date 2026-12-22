@@ -163,15 +163,6 @@ PACKAGES: tuple[PinnedPackage, ...] = (
         auto_update=True,
     ),
     PinnedPackage(
-        name="t3code",
-        rel_path="pkgs/t3code-unwrapped.nix",
-        version_pattern=r'version\s*=\s*"([^"]+)";',
-        source_kind="gh_release",
-        source_ref="pingdotgg/t3code",
-        strip_prefix="v",
-        optional=True,
-    ),
-    PinnedPackage(
         name="vercel-board",
         rel_path="pkgs/vercel-board.nix",
         version_pattern=r'version\s*=\s*"([^"]+)";',
