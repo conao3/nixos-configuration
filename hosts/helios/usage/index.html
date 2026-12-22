@@ -540,6 +540,8 @@
           ["heliosMem", "Helios Memory", "使用率"],
           ["board", "Board", "Run / Task"],
           ["t3Threads", "T3 Code", "Run / Wait / Done"],
+          ["pickModelProvider", "Pick Model: Provider", "24時間"],
+          ["pickModelClass", "Pick Model: Class", "24時間"],
         ],
       },
       {
@@ -600,13 +602,6 @@
         ["cfAiSub", "AI", "24時間"],
         ["cfR2Sub", "R2", "月間"],
       ] },
-      {
-        name: "Pick Model",
-        rows: [
-          ["pickModelProvider", "Provider", "24時間"],
-          ["pickModelClass", "Class", "24時間"],
-        ],
-      },
       { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
       { name: "Exa", rows: [["exa", "Exa", "残高"]] },
@@ -1525,11 +1520,11 @@
     const deck = el("columns"),
       nav = el("companies");
     const companyColumns = [
-      ["Host", "AWS"],
+      ["Host"],
       ["Anthropic", "OpenAI", "Boundless"],
       ["Google"],
       ["Fireworks", "Meta", "Cognition", "Cloudflare Main", "Cloudflare Sub"],
-      ["Pick Model", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
+      ["AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
     ];
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
     function markVisible() {

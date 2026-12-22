@@ -181,11 +181,14 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
-    "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub", "Pick Model",
+    "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub",
     "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
-    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board", "t3Threads"],
+    Host: [
+      "eosCpu", "eosMem", "heliosCpu", "heliosMem", "board", "t3Threads",
+      "pickModelProvider", "pickModelClass",
+    ],
     Anthropic: ["duetDay", "duetWeek", "claude"],
     OpenAI: ["codex", "dots"],
     Google: [
@@ -199,7 +202,6 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     AWS: ["awsPersonal", "awsCompany"],
     "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
     "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
-    "Pick Model": ["pickModelProvider", "pickModelClass"],
     Apple: ["xcodeCloud"],
     Vercel: ["vercelGateway"],
     Exa: ["exa"],
@@ -214,9 +216,10 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(Object.values(groups).flat().length, 41);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 18);
+  assert.equal(columns.flat().length, 17);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
-  assert.deepEqual(Array.from(columns[4]), ["Pick Model", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[0]), ["Host"]);
+  assert.deepEqual(Array.from(columns[4]), ["AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
     [8, 7, 9, 9, 8],
@@ -1432,7 +1435,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 18);
+  assert.equal(companies.length, 17);
   assert.equal(rows.length, 41);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
