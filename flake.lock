@@ -185,11 +185,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797830981,
-        "narHash": "sha256-Aux/TvAIBC7k3Ir5jMg1LM8qd/l8L3/5Cim0BBxXJTA=",
+        "lastModified": 1797982892,
+        "narHash": "sha256-BRqtTG8fCwuEoylAofsk60ZWnBXxDgWz769oNHL+mnc=",
         "ref": "refs/heads/master",
-        "rev": "e3d59fbaf536b480933b53f893cdb73a9b61a285",
-        "revCount": 29,
+        "rev": "e607239a250d498eaef561ae4be1215a30fb43d2",
+        "revCount": 53,
         "type": "git",
         "url": "ssh://git@github.com/conao3/agent-tools.git"
       },
@@ -716,11 +716,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797926815,
-        "narHash": "sha256-W06aMXyb9hhW2WxoeHd5/0JP3QDjV1qtagbecRuB3AY=",
+        "lastModified": 1797983190,
+        "narHash": "sha256-ssyTh7lWg6/mEtLYCpIXhRBTrBIaq0ziJFOUy1UJ3+I=",
         "ref": "refs/heads/master",
-        "rev": "cf45326e79d7365ecb3da8b54e48ce03f3107095",
-        "revCount": 39,
+        "rev": "42ee4328de8570e2640431ea2cbbc1e6b3602fb2",
+        "revCount": 42,
         "type": "git",
         "url": "ssh://git@github.com/conao3/clojure-cwire.git"
       },
