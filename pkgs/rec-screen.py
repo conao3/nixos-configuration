@@ -388,14 +388,50 @@ def detect_full_screen(display: str) -> tuple[int, int, int, int]:
     return parse_xrandr_dimensions(res.stdout)
 
 
+def verify_recording_playable(path: pathlib.Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    if shutil.which("ffprobe") is None:
+        return True
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+                str(path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
 def stop_active_recording(state_path: pathlib.Path, *, timeout: float = 10.0) -> int:
     state = read_active_state(state_path)
     if not state:
         print("rec-screen: no active recording", file=sys.stderr)
         return 1
     ffmpeg_pid = int(state["ffmpeg_pid"])
+    owner_pid = state.get("pid")
+    target_pid = (
+        int(owner_pid)
+        if isinstance(owner_pid, int) and pid_alive(owner_pid)
+        else ffmpeg_pid
+    )
     try:
-        os.kill(ffmpeg_pid, signal.SIGINT)
+        os.kill(target_pid, signal.SIGINT)
     except ProcessLookupError:
         state_path.unlink(missing_ok=True)
         return 0
@@ -459,10 +495,23 @@ def run_start(args: argparse.Namespace, *, state_path: pathlib.Path | None = Non
         enabled=not args.no_notify,
     )
 
-    proc = subprocess.Popen(cmd, env=x11_env(display))
+    # Isolate ffmpeg in its own session so terminal Ctrl-C only signals rec-screen;
+    # forwarding more than one SIGINT causes ffmpeg to abort writing the MP4 trailer.
+    proc = subprocess.Popen(
+        cmd,
+        env=x11_env(display),
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
     write_state(s_path, pid=os.getpid(), ffmpeg_pid=proc.pid, output=output)
 
+    stop_sent = False
+
     def _forward_stop(_signum: int, _frame: object) -> None:
+        nonlocal stop_sent
+        if stop_sent:
+            return
+        stop_sent = True
         if proc.poll() is None:
             try:
                 proc.send_signal(signal.SIGINT)
@@ -478,11 +527,13 @@ def run_start(args: argparse.Namespace, *, state_path: pathlib.Path | None = Non
         signal.signal(signal.SIGTERM, prev_term)
         s_path.unlink(missing_ok=True)
 
-    if rc not in (0, 255) or not output.is_file() or output.stat().st_size == 0:
-        if output.exists() and output.stat().st_size == 0:
-            output.unlink(missing_ok=True)
-        notify("録画失敗", f"ffmpeg exited with status {rc}", enabled=not args.no_notify)
-        print(f"rec-screen: ffmpeg exited with status {rc}", file=sys.stderr)
+    if rc not in (0, 255) or not verify_recording_playable(output):
+        output.unlink(missing_ok=True)
+        notify("録画失敗", f"invalid recording (ffmpeg status {rc})", enabled=not args.no_notify)
+        print(
+            f"rec-screen: recording failed or produced an unplayable file (ffmpeg status {rc})",
+            file=sys.stderr,
+        )
         return rc if rc != 0 else 1
 
     size_bytes = output.stat().st_size
