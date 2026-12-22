@@ -497,8 +497,8 @@
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
-      Board は直近 24 時間のタスク数を、下の緑が Running、上の青が Open の積み上げ (Task = Running + Open) で表示します。
-      T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下の緑が Running、上の青が Done (入力待ち) の積み上げ (Thread = Running + Done) で表示します。
+      Board は直近 24 時間のタスク数を、下の青が Open、上の緑が Running の積み上げ (Task = Running + Open) で表示します。
+      T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下の青が Done (入力待ち)、上の緑が Running の積み上げ (Thread = Running + Done) で表示します。
       Pick Model (Helios + Eos) は pick-model の直近 24 時間の配分を 1 時間刻みの積み上げ棒グラフで、Provider 別と Class 別の 2 枚に分けて表示します。
       時刻は端末の現地時間です。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
@@ -762,11 +762,11 @@
       },
       board: {
         kind: "board",
-        about: "Vercel Board の直近 24 時間のタスク推移 (積み上げ表示)。下の緑が Running (claimed)、上の青が Open (Task = Running + Open)",
+        about: "Vercel Board の直近 24 時間のタスク推移 (積み上げ表示)。下の青が Open、上の緑が Running (Task = Running + Open)",
       },
       t3Threads: {
         kind: "t3",
-        about: "T3 Code (Helios + Eos) の直近 24 時間の未完了スレッド合計推移 (積み上げ表示)。下の緑が Running、上の青が Done (Thread = Running + Done)",
+        about: "T3 Code (Helios + Eos) の直近 24 時間の未完了スレッド合計推移 (積み上げ表示)。下の青が Done (入力待ち)、上の緑が Running (Thread = Running + Done)",
       },
       pickModelProvider: {
         kind: "pick",
@@ -887,36 +887,36 @@
     function stackedCountChart(name, rows, period, expanded = false) {
       if (!rows.length) return "";
       const { start, end, samples, x } = chartWindow(rows, period || 86400000);
-      const ceil = Math.max(4, ...samples.map(([, base, extra]) => base + extra));
+      const ceil = Math.max(4, ...samples.map(([, base, run]) => base + run));
       const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
-      const runPts = samples.map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
-      const totalPts = samples.map(([t, base, extra]) => `${x(t)} ${y(base + extra)}`).join(" ");
-      const runRevPts = [...samples].reverse().map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
+      const basePts = samples.map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
+      const totalPts = samples.map(([t, base, run]) => `${x(t)} ${y(base + run)}`).join(" ");
+      const baseRevPts = [...samples].reverse().map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
       return `<div class="chart">
         <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
-          <polygon points="${x(samples[0][0])} 60 ${runPts} ${x(samples.at(-1)[0])} 60" fill="#7ee787" opacity=".24"/>
-          <polygon points="${totalPts} ${runRevPts}" fill="var(--blue)" opacity=".18"/>
-          <polyline points="${runPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
-          <polyline points="${totalPts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
+          <polygon points="${x(samples[0][0])} 60 ${basePts} ${x(samples.at(-1)[0])} 60" fill="var(--blue)" opacity=".18"/>
+          <polygon points="${totalPts} ${baseRevPts}" fill="#7ee787" opacity=".24"/>
+          <polyline points="${totalPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
+          <polyline points="${basePts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
       </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
     }
     function boardReadings(d) {
-      const rows = (d.boardHistory || []).map(([t, open, running]) => [t, running, open]);
+      const rows = d.boardHistory || [];
       const at = Date.parse(d.time);
       if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
-        return [...rows, [at, d.running, d.open]];
+        return [...rows, [at, d.open, d.running]];
       return rows;
     }
     function boardChart(name, d, expanded = false) {
       return stackedCountChart(name, boardReadings(d), d.period, expanded);
     }
     function t3Readings(d) {
-      const rows = d.t3History || [];
+      const rows = (d.t3History || []).map(([t, running, done]) => [t, done, running]);
       const at = Date.parse(d.time);
       if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
-        return [...rows, [at, d.running, d.done]];
+        return [...rows, [at, d.done, d.running]];
       return rows;
     }
     function t3Chart(name, d, expanded = false) {

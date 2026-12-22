@@ -592,10 +592,10 @@ test("Board shows stacked Running and Open task counts as Run / Task", () => {
     assert.equal(markup.match(/<svg/g).length, 1);
     assert.equal(markup.match(/<polygon/g).length, 2);
     assert.equal(markup.match(/<polyline/g).length, 2);
-    assert(markup.includes('points="303.92 60 303.92 26.40 317.00 48.80 317.00 60" fill="#7ee787"'));
-    assert(markup.includes('points="303.92 4.00 317.00 4.00 317.00 48.80 303.92 26.40" fill="var(--blue)"'));
-    assert(markup.includes('<polyline points="303.92 26.40 317.00 48.80" fill="none" stroke="#7ee787"'));
-    assert(markup.includes('<polyline points="303.92 4.00 317.00 4.00" fill="none" stroke="var(--blue)"'));
+    assert(markup.includes('points="303.92 60 303.92 37.60 317.00 15.20 317.00 60" fill="var(--blue)"'));
+    assert(markup.includes('points="303.92 4.00 317.00 4.00 317.00 15.20 303.92 37.60" fill="#7ee787"'));
+    assert(markup.includes('<polyline points="303.92 4.00 317.00 4.00" fill="none" stroke="#7ee787"'));
+    assert(markup.includes('<polyline points="303.92 37.60 317.00 15.20" fill="none" stroke="var(--blue)"'));
     assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
     assert.doesNotMatch(markup, /<circle/);
   }
@@ -625,10 +625,10 @@ test("T3 Code shows stacked Running and Done thread counts as Run / Thread", () 
     assert.equal(markup.match(/<polyline/g).length, 2);
     assert.doesNotMatch(markup, /<circle/);
     assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
-    assert(markup.includes('points="290.83 60 290.83 48.80 303.92 26.40 317.00 37.60 317.00 60" fill="#7ee787"'));
-    assert(markup.includes('points="290.83 48.80 303.92 4.00 317.00 26.40 317.00 37.60 303.92 26.40 290.83 48.80" fill="var(--blue)"'));
-    assert(markup.includes('<polyline points="290.83 48.80 303.92 26.40 317.00 37.60" fill="none" stroke="#7ee787"'));
-    assert(markup.includes('<polyline points="290.83 48.80 303.92 4.00 317.00 26.40" fill="none" stroke="var(--blue)"'));
+    assert(markup.includes('points="290.83 60 290.83 60.00 303.92 37.60 317.00 48.80 317.00 60" fill="var(--blue)"'));
+    assert(markup.includes('points="290.83 48.80 303.92 4.00 317.00 26.40 317.00 48.80 303.92 37.60 290.83 60.00" fill="#7ee787"'));
+    assert(markup.includes('<polyline points="290.83 48.80 303.92 4.00 317.00 26.40" fill="none" stroke="#7ee787"'));
+    assert(markup.includes('<polyline points="290.83 60.00 303.92 37.60 317.00 48.80" fill="none" stroke="var(--blue)"'));
     assert(markup.indexOf("<polyline") > markup.lastIndexOf("<polygon"));
   }
   const expanded = page.plot(m, true);
@@ -1460,12 +1460,12 @@ test("all charts extend their newest reading horizontally to the latest collecti
   const board = page.plot(page.buildMeters(items).board, true);
   const lines = [...board.matchAll(/<polyline points="([^"]+)"/g)];
   assert.deepEqual(lines.map(([, points]) => points.split(" ").map(Number)), [
-    [290.83, 48.8, 317, 48.8], [290.83, 4, 317, 4],
+    [290.83, 4, 317, 4], [290.83, 15.2, 317, 15.2],
   ]);
   const t3 = page.plot(page.buildMeters(items).t3Threads, true);
   const t3Lines = [...t3.matchAll(/<polyline points="([^"]+)"/g)];
   assert.deepEqual(t3Lines.map(([, points]) => points.split(" ").map(Number)), [
-    [290.83, 46, 317, 46], [290.83, 32, 317, 32],
+    [290.83, 32, 317, 32], [290.83, 46, 317, 46],
   ]);
   assert(t3.includes(`<span>${page.fmt(later)}</span>`));
   // A reading older than one full period still draws horizontally across the window.
