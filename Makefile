@@ -82,6 +82,7 @@ check-t3code:
 MEMORY ?= 4096
 CORES ?= 2
 DISK_SIZE ?= 100G
+VM_DISK ?= $(HOME)/vm/conao-nixos-agent.qcow2
 
 .PHONY: edit-secrets
 edit-secrets:
@@ -90,17 +91,18 @@ edit-secrets:
 .PHONY: vm-agent
 vm-agent:
 	nix build -L .#nixosConfigurations.conao-nixos-agent.config.system.build.vm --log-format internal-json -v 2>&1 | $(NOM) --json
-	@if [ -e conao-nixos-agent.qcow2 ]; then \
+	@mkdir -p "$$(dirname "$(VM_DISK)")"
+	@if [ -e "$(VM_DISK)" ]; then \
 		QEMU_IMG=$$(nix build --no-link --print-out-paths nixpkgs#qemu-utils)/bin/qemu-img; \
-		CUR=$$($$QEMU_IMG info --output=json conao-nixos-agent.qcow2 | nix run nixpkgs#jq -- -r '."virtual-size"'); \
+		CUR=$$($$QEMU_IMG info --output=json "$(VM_DISK)" | nix run nixpkgs#jq -- -r '."virtual-size"'); \
 		WANT=$$(numfmt --from=iec $(DISK_SIZE)); \
-		if [ -n "$$CUR" ] && [ "$$CUR" -lt "$$WANT" ]; then $$QEMU_IMG resize conao-nixos-agent.qcow2 $(DISK_SIZE); fi; \
+		if [ -n "$$CUR" ] && [ "$$CUR" -lt "$$WANT" ]; then $$QEMU_IMG resize "$(VM_DISK)" $(DISK_SIZE); fi; \
 	fi
 	rm -f /tmp/virtiofsd-dev-repos.sock
 	nix run nixpkgs#virtiofsd -- --socket-path=/tmp/virtiofsd-dev-repos.sock --shared-dir=$(HOME)/ghq --sandbox none & \
 	VIRTIOFSD_PID=$$!; \
 	while [ ! -S /tmp/virtiofsd-dev-repos.sock ]; do sleep 0.1; done; \
-	QEMU_OPTS="-m $(MEMORY) -smp $(CORES) -object memory-backend-memfd,id=mem,share=on,size=$(MEMORY)M -machine memory-backend=mem" ./result/bin/run-conao-nixos-agent-vm; \
+	NIX_DISK_IMAGE="$(VM_DISK)" QEMU_OPTS="-m $(MEMORY) -smp $(CORES) -object memory-backend-memfd,id=mem,share=on,size=$(MEMORY)M -machine memory-backend=mem" ./result/bin/run-conao-nixos-agent-vm; \
 	kill $$VIRTIOFSD_PID 2>/dev/null || true
 
 .PHONY: vm-minimal
