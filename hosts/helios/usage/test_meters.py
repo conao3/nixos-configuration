@@ -6,6 +6,7 @@ import http.client
 import threading
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -673,7 +674,10 @@ class ApiTests(unittest.TestCase):
         self.api.side_effect = OSError()
         board = dict(time=self.stamp, period=86400000, open=4, running=1, blocked=0,
                      boardHistory=[[collect.ms(self.stamp), 4, 1]])
+        t3 = dict(time=self.stamp, period=86400000, running=1, done=2,
+                  t3History=[[collect.ms(self.stamp), 1, 2]])
         with (patch("collect.fetch_board", side_effect=[{"board": board}, OSError(), OSError(), OSError()]),
+              patch("collect.fetch_t3_threads", return_value={"t3Threads": t3}),
               patch("collect.fetch_sysmon", side_effect=[online, offline, online, online]),
               patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browsers"), patch("collect.update_duet"),
@@ -1163,6 +1167,240 @@ class CloudflareTests(unittest.TestCase):
                         collect.fetch_cloudflare_account("Main", "personal", "acct-main")
 
 
+class T3ThreadsTests(unittest.TestCase):
+    stamp = "2026-12-22T12:00:00+00:00"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / "statev2.sqlite"
+        self.meters = self.root / "meters"
+        self.meters.mkdir()
+        self.meter = self.meters / "t3Threads.json"
+        self.conn = sqlite3.connect(self.db)
+        self.addCleanup(self.conn.close)
+        self.conn.executescript("""
+            CREATE TABLE orchestration_v2_projection_threads (
+              thread_id TEXT PRIMARY KEY,
+              payload_json TEXT,
+              deleted_at TEXT,
+              archived_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+              thread_id TEXT,
+              status TEXT,
+              ordinal INTEGER
+            );
+            CREATE TABLE orchestration_v2_projection_runtime_requests (
+              thread_id TEXT,
+              status TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_subagents (
+              thread_id TEXT,
+              child_thread_id TEXT,
+              status TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+              thread_id TEXT,
+              payload_json TEXT
+            );
+            CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
+              ON orchestration_v2_projection_threads (deleted_at, archived_at);
+            CREATE INDEX orchestration_v2_projection_runs_thread_idx
+              ON orchestration_v2_projection_runs (thread_id, ordinal);
+            CREATE INDEX orchestration_v2_projection_runtime_requests_thread_idx
+              ON orchestration_v2_projection_runtime_requests (thread_id, status);
+            CREATE INDEX orchestration_v2_projection_subagents_thread_idx
+              ON orchestration_v2_projection_subagents (thread_id, status);
+            CREATE INDEX orchestration_v2_projection_provider_threads_thread_idx
+              ON orchestration_v2_projection_provider_threads (thread_id);
+        """)
+        self.conn.commit()
+
+    def add_thread(self, thread_id, payload=None, deleted_at=None, archived_at=None):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)",
+            (thread_id, json.dumps(payload or {}), deleted_at, archived_at),
+        )
+        self.conn.commit()
+
+    def add_run(self, thread_id, status, ordinal=1):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?)",
+            (thread_id, status, ordinal),
+        )
+        self.conn.commit()
+
+    def add_request(self, thread_id, status="pending"):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?)",
+            (thread_id, status),
+        )
+        self.conn.commit()
+
+    def add_subagent(self, thread_id, child_thread_id, status="completed"):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?)",
+            (thread_id, child_thread_id, status),
+        )
+        self.conn.commit()
+
+    def add_provider(self, thread_id, pending):
+        self.conn.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?)",
+            (thread_id, json.dumps({"pendingBackgroundTasks": pending})),
+        )
+        self.conn.commit()
+
+    def test_running_done_and_filters(self):
+        future = "2026-12-22T13:00:00+00:00"
+        past = "2026-12-22T11:00:00+00:00"
+
+        running_ids = []
+        for status in collect.T3_ACTIVE_RUN_STATUSES:
+            thread_id = f"active-{status}"
+            running_ids.append(thread_id)
+            self.add_thread(thread_id)
+            self.add_run(thread_id, status)
+        self.add_thread("active-sub")
+        self.add_run("active-sub", "completed")
+        self.add_subagent("active-sub", "child-running", "running")
+        running_ids.append("active-sub")
+        self.add_thread("bg-task")
+        self.add_run("bg-task", "completed")
+        self.add_provider("bg-task", [{"id": "task"}])
+        running_ids.append("bg-task")
+        self.add_thread("expired-snooze", {"snoozedUntil": past})
+        self.add_run("expired-snooze", "running")
+        running_ids.append("expired-snooze")
+        self.add_thread("bad-snooze", {"snoozedUntil": "not-a-date"})
+        self.add_run("bad-snooze", "running")
+        running_ids.append("bad-snooze")
+
+        done_ids = []
+        for status in ("completed", "failed", "interrupted", "cancelled"):
+            thread_id = f"done-{status}"
+            done_ids.append(thread_id)
+            self.add_thread(thread_id)
+            self.add_run(thread_id, status)
+        for thread_id in ("pending-user-input", "pending-approval"):
+            done_ids.append(thread_id)
+            self.add_thread(thread_id)
+            self.add_run(thread_id, "running")
+            self.add_request(thread_id, "pending")
+        self.add_thread("child-pending")
+        self.add_run("child-pending", "running")
+        self.add_subagent("child-pending", "child-2", "completed")
+        self.add_request("child-2", "pending")
+        done_ids.append("child-pending")
+        self.add_thread("snoozed-pending", {"snoozedUntil": future})
+        self.add_run("snoozed-pending", "completed")
+        self.add_request("snoozed-pending", "pending")
+        done_ids.append("snoozed-pending")
+        self.add_thread("bg-empty")
+        self.add_run("bg-empty", "completed")
+        self.add_provider("bg-empty", [])
+        done_ids.append("bg-empty")
+
+        self.add_thread("settled", {"settledOverride": "settled"})
+        self.add_run("settled", "completed")
+        self.add_thread("archived", archived_at="2026-12-22T10:00:00+00:00")
+        self.add_run("archived", "running")
+        self.add_thread("deleted", deleted_at="2026-12-22T10:00:00+00:00")
+        self.add_run("deleted", "running")
+        self.add_thread("snoozed", {"snoozedUntil": future})
+        self.add_run("snoozed", "running")
+        self.add_thread("subagent", {"lineage": {"relationshipToParent": "subagent"}})
+        self.add_run("subagent", "running")
+        self.add_thread("side-chat", {"lineage": {"sideChat": 1}})
+        self.add_run("side-chat", "running")
+        self.add_thread("child-lineage", {"lineage": {"parentThreadId": "parent"}})
+        self.add_run("child-lineage", "running")
+        self.add_thread("remote-delegated", {"delegatedFrom": "remote-env"})
+        self.add_run("remote-delegated", "running")
+        self.add_thread("unstarted")
+        self.add_thread("resolved-request")
+        self.add_request("resolved-request", "resolved")
+
+        result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp)["t3Threads"]
+        self.assertEqual(result["running"], len(running_ids))
+        self.assertEqual(result["done"], len(done_ids))
+        self.assertEqual(result["time"], self.stamp)
+        self.assertEqual(result["period"], 86400000)
+        self.assertEqual(result["t3History"], [[collect.ms(self.stamp), len(running_ids), len(done_ids)]])
+
+    def test_history_rolling_window_and_corrupt_meter(self):
+        self.add_thread("active")
+        self.add_run("active", "running")
+        at = collect.ms(self.stamp)
+        prev_time = dt.datetime.fromtimestamp((at - 10000) / 1000, dt.UTC).isoformat()
+        old = [at - 86400000 - 5000, 9, 9]
+        anchor = [at - 86400000 - 1000, 8, 8]
+        inside = [at - 3600000, 2, 1]
+        recent = [at - 600000, 3, 1]
+        latest = [at - 10000, 4, 1]
+        self.meter.write_text(json.dumps({
+            "time": prev_time, "period": 86400000, "running": 4, "done": 1,
+            "t3History": [old, anchor, inside, recent],
+        }))
+        result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp)["t3Threads"]
+        self.assertEqual(result["t3History"], [
+            anchor, inside, recent, latest, [at, 1, 0],
+        ])
+        self.meter.write_text("{")
+        corrupt = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp)["t3Threads"]
+        self.assertEqual(corrupt["t3History"], [[at, 1, 0]])
+        missing = collect.fetch_t3_threads(self.db, self.root / "missing.json", now_iso=self.stamp)["t3Threads"]
+        self.assertEqual(missing["t3History"], [[at, 1, 0]])
+
+    def test_keys_and_paired_compaction(self):
+        self.assertIn("t3Threads", collect.ACTIVE_KEYS)
+        self.assertIn("t3Threads", collect.DIRECT_KEYS)
+        self.assertIn("t3History", collect.HISTORY_KEYS)
+        self.assertIn(sqlite3.Error, collect.FETCH_ERRORS)
+        self.assertEqual(collect.LOCAL_FIELDS["t3Threads"], ("running", "done"))
+        rows = [[10, 2, 1], [11, 2, 1], [12, 2, 1], [13, 2, 2], [14, 2, 2]]
+        self.assertEqual(collect.compact_history(rows, 0, paired=True), rows[:1] + rows[2:])
+        self.assertEqual(collect.compact_history(rows, 0), rows)
+        at = collect.ms(self.stamp)
+        history = [[at - 4000, 2, 1], [at - 3000, 2, 1], [at - 2000, 2, 1], [at - 1000, 2, 2], [at, 2, 2]]
+        item = dict(time=self.stamp, period=10000, t3History=history)
+        self.assertEqual(collect.compact_item(item)["t3History"], history[:1] + history[2:])
+
+    def test_missing_database_and_refresh_local(self):
+        with self.assertRaises(FileNotFoundError):
+            collect.fetch_t3_threads(self.root / "missing.sqlite", now_iso=self.stamp)
+        sample = dict(time=self.stamp, period=86400000, running=1, done=2,
+                      t3History=[[collect.ms(self.stamp), 1, 2]])
+        collect.refresh_local(self.root, "t3Threads", lambda: sample)
+        self.assertEqual(json.loads(self.meter.read_text()), sample)
+        later = "2026-12-22T12:00:10+00:00"
+        next_sample = {**sample, "time": later,
+                       "t3History": [[collect.ms(self.stamp), 1, 2], [collect.ms(later), 1, 2]]}
+        collect.refresh_local(self.root, "t3Threads", lambda: next_sample)
+        self.assertEqual(json.loads(self.meter.read_text())["time"], self.stamp)
+        changed = {**next_sample, "running": 3,
+                   "t3History": [[collect.ms(self.stamp), 3, 2], [collect.ms(later), 3, 2]]}
+        collect.refresh_local(self.root, "t3Threads", lambda: changed)
+        self.assertEqual(json.loads(self.meter.read_text())["running"], 3)
+        self.assertEqual(json.loads(self.meter.read_text())["time"], later)
+        old = collect.time.time() - 61
+        os.utime(self.meter, (old, old))
+        final = "2026-12-22T12:01:10+00:00"
+        final_sample = {**changed, "time": final,
+                        "t3History": [[collect.ms(self.stamp), 3, 2], [collect.ms(final), 3, 2]]}
+        collect.refresh_local(self.root, "t3Threads", lambda: final_sample)
+        self.assertEqual(json.loads(self.meter.read_text())["time"], final)
+        collect.refresh_local(
+            self.root, "t3Threads",
+            lambda: collect.fetch_t3_threads(self.root / "missing.sqlite", self.meter, self.stamp)["t3Threads"],
+        )
+        errored = json.loads(self.meter.read_text())
+        self.assertTrue(errored["error"])
+        self.assertEqual((errored["running"], errored["done"]), (3, 2))
+
+
 class SplitTests(unittest.TestCase):
     def test_anchor_and_flat_runs(self):
         rows = [[t, 5, 10] for t in range(0, 11, 2)]
@@ -1399,38 +1637,49 @@ class MeterFileTests(unittest.TestCase):
 
     def test_local_loop_writes_on_change_or_heartbeat(self):
         board = dict(time=self.stamp, period=1000, open=1, running=0, blocked=0, boardHistory=[[self.at, 1, 0]])
+        t3 = dict(time=self.stamp, period=86400000, running=1, done=2, t3History=[[self.at, 1, 2]])
         dots = dict(time=self.stamp, jobs=0, capacity=6, running=True)
 
-        def run(board, dots):
+        def run(board, t3, dots):
             before = self.files()
             with (patch("collect.fetch_board", side_effect=[board]) as fetch,
+                  patch("collect.fetch_t3_threads", side_effect=[t3]) as fetch_t3,
                   patch("collect.read", side_effect=[dots])):
                 collect.main(["local-loop", str(self.root), "--once"])
             fetch.assert_called_once_with(meter_path=self.meters / "board.json")
+            fetch_t3.assert_called_once_with(meter_path=self.meters / "t3Threads.json")
             return {name for name, mtime in self.files().items() if before.get(name) != mtime}
 
         later = "2026-12-20T00:00:10+00:00"
-        everything = {"board.json", "dots.json"}
-        self.assertEqual(run({"board": board}, dots), everything)
-        next_board, next_dots = {**board, "time": later}, {**dots, "time": later}
-        self.assertEqual(run({"board": next_board}, next_dots), set())
+        everything = {"board.json", "t3Threads.json", "dots.json"}
+        self.assertEqual(run({"board": board}, {"t3Threads": t3}, dots), everything)
+        next_board = {**board, "time": later}
+        next_t3 = {**t3, "time": later}
+        next_dots = {**dots, "time": later}
+        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), set())
         for field in ("open", "running", "blocked"):
             changed = {**next_board, field: 5}
-            self.assertEqual(run({"board": changed}, next_dots), {"board.json"}, field)
-            self.assertEqual(run({"board": next_board}, next_dots), {"board.json"}, field)
+            self.assertEqual(run({"board": changed}, {"t3Threads": next_t3}, next_dots), {"board.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"board.json"}, field)
+        for field in ("running", "done"):
+            changed = {**next_t3, field: 5}
+            self.assertEqual(run({"board": next_board}, {"t3Threads": changed}, next_dots), {"t3Threads.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"t3Threads.json"}, field)
         for field, value in (("jobs", 2), ("capacity", 5), ("running", False)):
-            self.assertEqual(run({"board": next_board}, {**next_dots, field: value}), {"dots.json"}, field)
-            self.assertEqual(run({"board": next_board}, next_dots), {"dots.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, {**next_dots, field: value}), {"dots.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"dots.json"}, field)
         self.write("board", next_board, age=59)
+        self.write("t3Threads", next_t3, age=59)
         self.write("dots", next_dots, age=61)
         final = "2026-12-20T00:01:10+00:00"
-        self.assertEqual(run({"board": {**board, "time": final}}, {**dots, "time": final}), {"dots.json"})
+        self.assertEqual(run({"board": {**board, "time": final}}, {"t3Threads": {**t3, "time": final}}, {**dots, "time": final}), {"dots.json"})
         self.assertEqual(self.read("dots")["time"], final)
-        self.assertEqual(run(OSError(), OSError()), everything)
-        self.assertTrue(self.read("board")["error"] and self.read("dots")["error"])
-        self.assertEqual(run(OSError(), OSError()), set())
-        self.assertEqual(run({"board": next_board}, next_dots), everything)
+        self.assertEqual(run(OSError(), OSError(), OSError()), everything)
+        self.assertTrue(self.read("board")["error"] and self.read("t3Threads")["error"] and self.read("dots")["error"])
+        self.assertEqual(run(OSError(), OSError(), OSError()), set())
+        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), everything)
         self.assertNotIn("error", self.read("board"))
+        self.assertNotIn("error", self.read("t3Threads"))
 
     def test_board_keeps_recorded_live_points(self):
         history, meter = self.root / "history.json", self.meters / "board.json"
@@ -1784,9 +2033,9 @@ class DashboardTests(unittest.TestCase):
         self.write_meters(**{field: (10 + i, {"time": stamp, field: [[1, 2]]})
                              for i, field in enumerate(collect.HISTORY_KEYS)})
         response, body = self.request("/summary.json")
-        self.assertEqual(json.loads(body), {"ver": "16", "at": stamp,
+        self.assertEqual(json.loads(body), {"ver": "17", "at": stamp,
                                             "items": {field: {"time": stamp} for field in collect.HISTORY_KEYS}})
-        self.assertEqual(response.headers["ETag"], '"16"')
-        response, body = self.request("/summary.json", **{"If-None-Match": '"16"'})
+        self.assertEqual(response.headers["ETag"], '"17"')
+        response, body = self.request("/summary.json", **{"If-None-Match": '"17"'})
         self.assertEqual((response.status, body), (304, b""))
         self.assertEqual(json.loads(self.request("/meters/history.json")[1])["history"], [[1, 2]])

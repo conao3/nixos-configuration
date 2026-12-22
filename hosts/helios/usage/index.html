@@ -498,12 +498,13 @@
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
       Board は直近 24 時間のタスク数を、Running は緑、Open は青の 2 本の折れ線で表示します。
+      T3 Code は直近 24 時間の未完了スレッド数を、下の緑が Running、上の青が Done (入力待ち) の積み上げで表示します。
       時刻は端末の現地時間です。
       Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host と Board は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Cloudflare など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Modal、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Cloudflare など）は約 3 分ごと、ブラウザ取得（Duet プロモ、Gemini アプリ、Notebook、AI クレジット、Colab、Exa）は約 15 分ごと、GCP は約 1 時間ごとです。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -537,6 +538,7 @@
           ["heliosCpu", "Helios CPU", "使用率"],
           ["heliosMem", "Helios Memory", "使用率"],
           ["board", "Board", "Run / Open"],
+          ["t3Threads", "T3 Code", "Run / Done"],
         ],
       },
       {
@@ -736,6 +738,10 @@
         kind: "board",
         about: "Vercel Board の直近 24 時間のタスク推移。緑が Running (claimed)、青が Open (waiting + ready)",
       },
+      t3Threads: {
+        kind: "t3",
+        about: "T3 Code (Helios) の直近 24 時間の未完了スレッド推移 (積み上げ表示)。下の緑が Running、上の青が Done (入力待ち)",
+      },
       heliosMem: {
         kind: "quota",
         lowBalance: true,
@@ -867,6 +873,32 @@
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           ${series(1, "var(--blue)", ".12")}
           ${series(2, "#7ee787", ".16")}
+        </svg>
+      </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
+    }
+    function t3Readings(d) {
+      const rows = d.t3History || [];
+      const at = Date.parse(d.time);
+      if (Number.isFinite(at) && (!rows.length || rows.at(-1)[0] < at))
+        return [...rows, [at, d.running, d.done]];
+      return rows;
+    }
+    function t3Chart(name, d, expanded = false, key = "t3Threads") {
+      const rows = t3Readings(d);
+      if (!rows.length) return "";
+      const { start, end, samples, x } = chartWindow(rows, d.period || 86400000);
+      const ceil = Math.max(4, ...samples.map(([, r, done]) => r + done));
+      const y = (v) => (60 - (56 * Math.max(0, v)) / ceil).toFixed(2);
+      const runPts = samples.map(([t, r]) => `${x(t)} ${y(r)}`).join(" ");
+      const totalPts = samples.map(([t, r, done]) => `${x(t)} ${y(r + done)}`).join(" ");
+      const runRevPts = [...samples].reverse().map(([t, r]) => `${x(t)} ${y(r)}`).join(" ");
+      return `<div class="chart">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
+          <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
+          <polygon points="${x(samples[0][0])} 60 ${runPts} ${x(samples.at(-1)[0])} 60" fill="#7ee787" opacity=".24"/>
+          <polygon points="${totalPts} ${runRevPts}" fill="var(--blue)" opacity=".18"/>
+          <polyline points="${runPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
+          <polyline points="${totalPts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
       </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
     }
@@ -1115,6 +1147,7 @@
       if (!d || !Number.isFinite(Date.parse(d.time))) return false;
       switch (kindOf(key)) {
         case "board": return Number.isFinite(d.open) && d.open >= 0 && Number.isFinite(d.running) && d.running >= 0;
+        case "t3": return Number.isFinite(d.running) && d.running >= 0 && Number.isFinite(d.done) && d.done >= 0;
         case "queue": return Number.isFinite(d.jobs);
         case "rate": return Number.isFinite(d.rate) && Number.isFinite(d.refill) && d.refill > 0;
         case "balance": return Number.isFinite(d.balance) && (METER_META[key].unit === "USD" || d.balance >= 0);
@@ -1141,6 +1174,12 @@
         next: "直近24時間",
         extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Open ${Math.round(d.open)}</span>` +
           (Number.isFinite(d.blocked) && d.blocked > 0 ? `　<span style="color:var(--red)">Blocked ${Math.round(d.blocked)}</span>` : ""),
+      };
+      if (spec.kind === "t3") return {
+        value: `<span style="color:#7ee787">${Math.round(d.running)}</span><span style="color:var(--mute)"> / </span><span style="color:var(--blue)">${Math.round(d.done)}</span>`,
+        tone: "var(--blue)",
+        next: "直近24時間",
+        extra: `<span style="color:#7ee787">Running ${Math.round(d.running)}</span>　<span style="color:var(--blue)">Done ${Math.round(d.done)}</span>　計 ${Math.round(d.running + d.done)}`,
       };
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;
@@ -1279,6 +1318,7 @@
         case "balance": return balanceChart(m.title, m.d, expanded, m.key);
         case "rate": return rateChart(m.title, m.d, expanded, m.key);
         case "board": return boardChart(m.title, m.d, expanded, m.key);
+        case "t3": return t3Chart(m.title, m.d, expanded, m.key);
         case "queue": return queuePlot(m);
         default: return chart(m.title, m.d, expanded, m.key);
       }
