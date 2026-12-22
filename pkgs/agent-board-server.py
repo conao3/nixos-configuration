@@ -173,7 +173,7 @@ def steps(task, harness, action):
     if harness == CLOUD:
         return f"""1. Run: {VB} read {task}
 2. {action}
-3. Run: {VB} reply {task} "<your result in a few lines, then a last line that is one of the three below>" --as worker-{harness}
+3. Run as its own standalone command (never chained with && or ; after cleanup or build commands): {VB} reply {task} "<your result in a few lines, then a last line that is one of the three below>" --as worker-{harness}
 The board server reads only the last line of that reply, so write the reply once, when you are done, blocked or failed, and wait for long checks such as CI in the foreground (gh run watch <id> --exit-status) before it. Its last line is one of these:
 DONE
 BLOCKED: <the question for the owner and the options, with the one you recommend>
@@ -192,7 +192,7 @@ Use BLOCKED instead of step 3 when you need a decision from the owner, and FAILE
 
 def intro(task, host, harness):
     if harness == CLOUD:
-        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel that has no write access to GitHub. Local memory and sanmemory MCP are not here: the thread is your whole request. Do not commit, push or add a repository: attach each file you change to the reply of step 3 with --attach <file> (one --attach per file), and the task's creator commits them. The first vb call joins the tailnet and takes about 15 seconds."
+        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel that has no write access to GitHub. Local memory and sanmemory MCP are not here: the thread is your whole request. Do not commit, push or add a repository: attach each file you change to the reply of step 3 with --attach <file> (one --attach per file), and the task's creator commits them. Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). The first vb call joins the tailnet and takes about 15 seconds."
     where = f" This thread runs in its own git worktree of {repo_path(task)}, on a new branch from the default branch. Work and commit there: when your turn ends with DONE, the board server archives this thread and bb discards the worktree, keeping only the branch. When the task says to push to a branch, rebase onto it and push with git push origin HEAD:<branch>." if harness == "bb" else ""
     return f"You are a worker for board task #{task} on host {host}.{where} Before anything else, read {AGENTS_NOTE} and follow its section on workers."
 
