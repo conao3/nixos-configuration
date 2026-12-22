@@ -1,20 +1,25 @@
-diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-index 181ed17fd5..dd1a1c5c0e 100644
---- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-@@ -6056,6 +6056,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 8251676c0f..c5b514fa22 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -7036,15 +7036,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  payload,
                );
              }
+-            // T3's Full access policy is granular, under which Codex still asks before commands it
+-            // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
+-            if (
+-              context.input.runtimePolicy.runtimeMode === "full-access" &&
+-              context.input.runtimePolicy.approvalPolicy === undefined &&
+-              context.input.runtimePolicy.sandboxPolicy === undefined &&
+-              payload.networkApprovalContext == null &&
+-              (payload.proposedNetworkPolicyAmendments ?? []).length === 0
+-            ) {
 +            if (context.input.runtimePolicy.runtimeMode === "full-access") {
-+              return {
-+                decision: "accept",
-+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
-+            }
-             const allowance = sessionAllowance(payload.threadId, context);
-             if (allowance.has("command")) {
                return {
-@@ -6127,6 +6132,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 decision: "accept",
+               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+@@ -7119,6 +7111,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  payload,
                );
              }
@@ -26,7 +31,7 @@ index 181ed17fd5..dd1a1c5c0e 100644
              const allowance = sessionAllowance(payload.threadId, context);
              if (allowance.has("file-change")) {
                return {
-@@ -6200,6 +6210,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -7193,6 +7190,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                );
              }
  
@@ -39,7 +44,7 @@ index 181ed17fd5..dd1a1c5c0e 100644
              const requestKind = providerRequestKindFromPermissions(payload.permissions);
              const artifacts = yield* buildApprovalRequestArtifacts({
                context,
-@@ -6344,6 +6360,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -7415,6 +7418,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  payload,
                );
              }
@@ -51,7 +56,7 @@ index 181ed17fd5..dd1a1c5c0e 100644
              const allowance = sessionAllowance(payload.conversationId, context);
              if (allowance.has("command")) {
                return {
-@@ -6413,6 +6434,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+@@ -7489,6 +7497,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                  payload,
                );
              }

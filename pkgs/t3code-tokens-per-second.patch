@@ -1,38 +1,28 @@
-diff --git a/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts b/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
-index 7815f8d9..8e24c487 100644
---- a/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts
-@@ -3505,6 +3505,45 @@ describe("AcpAdapterV2", () => {
+diff --git a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
+index 00663ae50c..3f1e958fe3 100644
+--- a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
+@@ -1567,6 +1567,35 @@ describe("AcpAdapter", () => {
      }).pipe(Effect.provide(layerTest)),
    );
  
 +  it.effect("completes an ACP text item when its text last changed, not when it closed", () =>
 +    Effect.gen(function* () {
-+      const command = (status: "in_progress" | "completed") => ({
-+        sessionUpdate: "tool_call" as const,
-+        toolCallId: "background",
-+        kind: "execute" as const,
-+        title: "Run command",
-+        status,
-+        rawInput: { command: "sleep 240" },
-+      });
-+      const events = yield* runScriptedTextTurn([
-+        command("in_progress"),
-+        answer("answer", "Waiting "),
++      const items = yield* runScriptedTextTurn([
++        u.tc("background", "Run command", "execute", "in_progress", {
++          rawInput: { command: "sleep 240" },
++        }),
++        u.msg("Waiting ", "answer"),
 +        { advance: "2 seconds" },
-+        answer("answer", "for the command."),
++        u.msg("for the command.", "answer"),
 +        { advance: "4 minutes" },
-+        agentMessage("answer", "Waiting for the command."),
-+        command("completed"),
-+        thought("thought", "Done"),
++        u.msgAuth("answer", "Waiting for the command."),
++        u.done("background"),
++        u.thought("Done", "thought"),
 +        { advance: "1 minute" },
 +      ]);
-+      const last = new Map<string, OrchestrationV2TurnItem>();
-+      for (const event of events) {
-+        if (event.type === "turn_item.updated") last.set(event.turnItem.type, event.turnItem);
-+      }
 +      const times = (type: "assistant_message" | "reasoning") => {
-+        const item = last.get(type);
++        const item = items.findLast((candidate) => candidate.type === type);
 +        assert.equal(item?.status, "completed");
 +        const startedAt = DateTime.toEpochMillis(item!.startedAt!);
 +        return {
@@ -45,18 +35,25 @@ index 7815f8d9..8e24c487 100644
 +    }).pipe(Effect.provide(layerTest)),
 +  );
 +
-   it.effect("ignores a text flush scheduled before an ACP segment resumed", () =>
-     Effect.gen(function* () {
-       const events = yield* runScriptedTextTurn([
-diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts
-index c0733af9..73f7efd3 100644
---- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts
-@@ -21330,7 +21330,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
-     ),
-   );
+   it.effect.each([
+     {
+       label: "a brand-new interleaved tool call arrives mid-inline-code token",
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+index cef04c3e76..000ea3d8ec 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+@@ -59,6 +59,7 @@ import {
+ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
++import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+ import { mcpAppFromToolItem, toolOutputImages } from "@t3tools/shared/toolOutput";
+ import { Tool } from "effect/ai";
+@@ -9064,6 +9065,85 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
+     return { childThreadId, toolThreadIds, assistantTexts };
+   };
  
--  it.effect("records explicit effort, else the effort a subagent's transcript reports", () => {
 +  it.effect.each([
 +    { flushed: "nothing", lines: "", usage: { outputTokens: 240, durationMs: 2_000 } },
 +    {
@@ -65,51 +62,88 @@ index c0733af9..73f7efd3 100644
 +      usage: { outputTokens: 300, durationMs: 3_000 },
 +    },
 +  ])("records a subagent's effort and output with $flushed in its transcript yet", (transcript) => {
-     const UNSPECIFIED_TOOL_USE_ID = "toolu-effort-nested-unspecified";
-     const firstRead = Deferred.makeUnsafe<void>();
-     return Effect.gen(function* () {
-@@ -21355,7 +21362,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
-       );
-       yield* fileSystem.writeFileString(
-         transcriptPath,
--        `{"type":"user","uuid":"effort-line-0","message":{"role":"user","content":"Check one thing."}}\n`,
-+        `{"type":"user","uuid":"effort-line-0","timestamp":"2025-12-31T23:59:58.000Z","message":{"role":"user","content":"Check one thing."}}\n${transcript.lines}`,
-       );
-       const harness = yield* makeWakeHarnessWithOptions({
-         environment: { CLAUDE_CONFIG_DIR: configDir },
-@@ -21452,11 +21459,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
-       ]) {
-         yield* Queue.offer(harness.sdkMessages, frame);
-       }
--      // The settled subagent's reply lands after the first lookup, beyond one read's cap.
-+      // The settled subagent's last reply lands after the first lookup, beyond one read's cap.
-       yield* Deferred.await(firstRead);
-       NodeFS.appendFileSync(
-         transcriptPath,
--        `${"x".repeat(512 * 1024 + 1)}\n{"type":"assistant","effort":"low","uuid":"effort-line-1","message":{"role":"assistant","id":"msg_effort_child","content":[{"type":"text","text":"OK"}]}}\n`,
-+        `${"x".repeat(512 * 1024 + 1)}\n{"type":"user","uuid":"effort-line-2","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"Go on."}}\n{"type":"assistant","effort":"low","uuid":"effort-line-1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","id":"msg_effort_child","stop_reason":"end_turn","usage":{"output_tokens":240},"content":[{"type":"text","text":"OK"}]}}\n`,
-       );
-       yield* TestClock.adjust(500);
-       yield* Queue.take(harness.terminalReceipts);
-@@ -21473,6 +21480,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
-           : null,
-         "low",
-       );
-+      assert.deepEqual(
-+        settle?.type === "subagent.updated" ? settle.subagent.usage : undefined,
-+        transcript.usage,
++    const TASK_ID = "task-effort";
++    const TOOL_USE_ID = "toolu-effort";
++    const settling = Deferred.makeUnsafe<void>();
++    let settled = false;
++    return Effect.gen(function* () {
++      const fileSystem = yield* FileSystem.FileSystem;
++      const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-effort-" });
++      // Claude names the folder after the resolved cwd, here as if /workspace were a symlink.
++      const subagentsDir = NodePath.join(
++        configDir,
++        "projects",
++        "-private-workspace",
++        NATIVE_SESSION,
++        "subagents",
 +      );
- 
-       const efforts = new Map(
-         harness.events.flatMap((event) =>
-diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-index 1fcc1c51..153251ff 100644
---- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
-@@ -12,7 +12,14 @@ import {
-   formatSearchToolLabel,
++      yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
++      const transcriptPath = NodePath.join(subagentsDir, `agent-${TASK_ID}.jsonl`);
++      yield* fileSystem.writeFileString(
++        transcriptPath,
++        `{"type":"user","uuid":"effort-line-0","timestamp":"2025-12-31T23:59:58.000Z","message":{"role":"user","content":"Check one thing."}}\n${transcript.lines}`,
++      );
++      const h = yield* makeClaudeHarness({ environment: { CLAUDE_CONFIG_DIR: configDir } });
++      yield* h.startTurn("Spawn a subagent.");
++      yield* h.claude.emitAndWait(
++        F.assistantToolUse({
++          id: TOOL_USE_ID,
++          name: "Agent",
++          input: {
++            description: "Check",
++            subagent_type: "general-purpose",
++            prompt: "Check one thing.",
++          },
++        }),
++      );
++      yield* h.claude.emitAndWait(subagentStarted({ taskId: TASK_ID, toolUseId: TOOL_USE_ID }));
++      settled = true;
++      yield* h.claude.emit(
++        F.taskNotification({
++          taskId: TASK_ID,
++          toolUseId: TOOL_USE_ID,
++          status: "completed",
++          summary: "OK",
++        }),
++      );
++      // The settled subagent's last reply lands after the first lookup, beyond one read's cap.
++      yield* Deferred.await(settling);
++      yield* fileSystem.writeFileString(
++        transcriptPath,
++        `${"x".repeat(512 * 1024 + 1)}\n{"type":"user","uuid":"effort-line-2","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"Go on."}}\n{"type":"assistant","effort":"low","uuid":"effort-line-1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","id":"msg_effort_child","stop_reason":"end_turn","usage":{"output_tokens":240},"content":[{"type":"text","text":"OK"}]}}\n`,
++        { flag: "a" },
++      );
++      yield* TestClock.adjust(500);
++      const settle = yield* h.harness.awaitMatchingEvent(
++        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
++      );
++      assert(settle.type === "subagent.updated");
++      assert.equal(
++        getModelSelectionStringOptionValue(settle.subagent.modelSelection, "effort"),
++        "low",
++      );
++      assert.deepEqual(settle.subagent.usage, transcript.usage);
++    }).pipe(
++      Effect.provideService(WorkflowAgentTranscriptReadObserver, (read) =>
++        settled && read.agentId === TASK_ID
++          ? Deferred.succeed(settling, undefined).pipe(Effect.asVoid)
++          : Effect.void,
++      ),
++      Effect.provide(layerAdapterTest),
++    );
++  });
++
+   // regression: #28331 a subagent whose process is gone must not stay running forever
+   it.effect("ends a subagent whose process a Stop closed while a new turn replaced it", () =>
+     Effect.gen(function* () {
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+index b67e4c6b49..07d5e845fc 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
+@@ -16,7 +16,14 @@ import {
  } from "@t3tools/shared/toolActivity";
  import { field, text } from "../unknownField.ts";
+ import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 -import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 +import {
 +  addTranscriptOutput,
@@ -122,65 +156,66 @@ index 1fcc1c51..153251ff 100644
  import {
    initialWorkflowAgentTranscriptCursor,
    readWorkflowAgentTranscript,
-@@ -8071,11 +8078,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
-               : new Map(current).set(nativeThreadId, { ...entry, messages });
-           });
+@@ -9435,25 +9442,46 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
+           return { cursor, metadata };
+         });
  
--        // Claude Code records the effort a subagent ran at only in its transcript.
 -        const readSubagentTranscriptEffort = Effect.fnUntraced(function* (
-+        // Claude Code records the effort a subagent ran at and its output tokens only in its
-+        // transcript. The tool result's usage covers just the last reply, and streamed frames carry
-+        // placeholder counts.
++        // Its output tokens are only there too: the tool result's usage covers just the last reply,
++        // and streamed frames carry placeholder counts.
 +        const readSubagentTranscript = Effect.fnUntraced(function* (
            context: ActiveClaudeTurnContext,
            taskId: string,
            completed: boolean,
 +          startedAt: DateTime.Utc | null,
          ) {
-           const cwd = context.input.runtimePolicy.cwd;
-           if (cwd === null) return undefined;
-@@ -8103,9 +8113,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
-           if (found === undefined) return undefined;
-           const transcriptDir = found;
-           let metadata: WorkflowAgentMetadata = {};
+           const located = yield* findSubagentTranscriptDir(context, taskId);
+           if (located === undefined) return undefined;
+-          const first = yield* readSubagentTranscriptMetadata(located, taskId, {
+-            cursor: initialWorkflowAgentTranscriptCursor,
+-            metadata: {},
++          let metadata: WorkflowAgentMetadata = {};
 +          let output = EMPTY_TRANSCRIPT_OUTPUT;
 +          const startedAtMs = startedAt === null ? 0 : DateTime.toEpochMillis(startedAt);
-           let cursor = initialWorkflowAgentTranscriptCursor;
-           const read = Effect.fnUntraced(function* () {
--            while (metadata.messageId === undefined) {
++          let cursor = initialWorkflowAgentTranscriptCursor;
++          const read = Effect.fnUntraced(function* () {
 +            while (true) {
-               const next = yield* readWorkflowAgentTranscript({
-                 transcriptDir,
-                 agentId: taskId,
-@@ -8113,19 +8125,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
-                 ...(configDir === undefined ? {} : { configDir }),
-               }).pipe(Effect.option);
-               if (Option.isNone(next)) return false;
--              metadata = mergeWorkflowAgentMetadata(next.value.lines, metadata);
++              const next = yield* readWorkflowAgentTranscript({
++                transcriptDir: located.transcriptDir,
++                agentId: taskId,
++                cursor,
++                ...(located.configDir === undefined ? {} : { configDir: located.configDir }),
++              }).pipe(Effect.option);
++              if (Option.isNone(next)) return false;
 +              // The first replies carry the effort; later reads only add output.
 +              if (metadata.messageId === undefined) {
 +                metadata = mergeWorkflowAgentMetadata(next.value.lines, metadata);
 +              }
 +              output = addTranscriptOutput(next.value.lines, startedAtMs, output);
-               const advanced = next.value.cursor.offset !== cursor.offset;
-               cursor = next.value.cursor;
-               if (!next.value.truncated || !advanced) break;
-             }
-             return true;
++              const advanced = next.value.cursor.offset !== cursor.offset;
++              cursor = next.value.cursor;
++              if (!next.value.truncated || !advanced) break;
++            }
++            return true;
            });
+-          if (first === undefined) return undefined;
 -          // A completed subagent can settle before its first reply is flushed; wait out the flush once.
--          if ((yield* read()) && completed && metadata.messageId === undefined) {
+-          if (!completed || first.metadata.messageId !== undefined) return first.metadata.effort;
+-          yield* Effect.sleep(WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS);
+-          return (
+-            (yield* readSubagentTranscriptMetadata(located, taskId, first))?.metadata.effort ??
+-            first.metadata.effort
+-          );
 +          // A completed subagent can settle before its last reply is flushed; wait out the flush once.
 +          if ((yield* read()) && completed && !transcriptEndsOnAnswer(output)) {
-             yield* Effect.sleep(WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS);
-             yield* read();
-           }
--          return metadata.effort;
++            yield* Effect.sleep(WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS);
++            yield* read();
++          }
 +          return { effort: metadata.effort, usage: transcriptOutputUsage(output) };
          });
  
          const updateClaudeSubagentNode = Effect.fnUntraced(function* (input: {
-@@ -8216,9 +8232,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+@@ -9544,9 +9572,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
              existingSubagent === undefined
                ? undefined
                : isReopen
@@ -194,7 +229,7 @@ index 1fcc1c51..153251ff 100644
                  : existingSubagent.task;
            const workflow = mergeClaudeWorkflowProgress({
              previous: priorTask?.workflow,
-@@ -8234,21 +8251,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+@@ -9566,22 +9595,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                : withWorkflowMemberThreadIds(workflow, childThreadId);
            // Unstated effort stays unknown until the transcript reports it: a custom agent definition may override the owner's.
            // Read it before the settle: a run stops consuming events once its subagents settle.
@@ -215,6 +250,7 @@ index 1fcc1c51..153251ff 100644
              existingSubagent === undefined
                ? input.effort
 -              : (existingSubagent.effort ??
+-                input.effort ??
 -                (lifecycleChanged &&
 -                input.status !== "running" &&
 -                existingSubagent.task.modelSelection !== undefined &&
@@ -226,11 +262,11 @@ index 1fcc1c51..153251ff 100644
 -                      input.status === "completed",
 -                    )
 -                  : undefined));
-+              : (existingSubagent.effort ?? transcript?.effort);
++              : (existingSubagent.effort ?? input.effort ?? transcript?.effort);
            const model = input.model ?? priorTask?.model ?? null;
-           const task = {
-             ...(priorTask ?? {
-@@ -8293,6 +8312,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+           const movesToCurrentRun =
+             input.reopen === true && input.status === "running" && existingSubagent !== undefined;
+@@ -9624,6 +9654,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                  }
                : {}),
              ...(input.progress === undefined ? {} : { progress: input.progress }),
@@ -238,9 +274,9 @@ index 1fcc1c51..153251ff 100644
              ...(workflowWithThreads === undefined ? {} : { workflow: workflowWithThreads }),
              ...(input.result === undefined ? {} : { result: input.result }),
              ...(isReopen ? { startedAt: now } : {}),
-@@ -10238,7 +10258,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+@@ -11849,7 +11880,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                  if (registered === undefined || registered.task.status === "running") {
-                   return [false, current] as const;
+                   return [undefined, current] as const;
                  }
 -                const { progress: _staleProgress, ...priorTask } = registered.task;
 +                const {
@@ -249,23 +285,38 @@ index 1fcc1c51..153251ff 100644
 +                  ...priorTask
 +                } = registered.task;
                  return [
-                   registered.runToolUseId === message.tool_use_id,
+                   registered,
                    new Map(current).set(message.task_id, {
+diff --git a/apps/server/src/orchestration-v2/EventSink.ts b/apps/server/src/orchestration-v2/EventSink.ts
+index 9651fd59a0..266375c9a9 100644
+--- a/apps/server/src/orchestration-v2/EventSink.ts
++++ b/apps/server/src/orchestration-v2/EventSink.ts
+@@ -753,7 +753,10 @@ const layerBase: Layer.Layer<
+           event.type === "node.updated" ||
+           event.type === "message.updated" ||
+           event.type === "plan.updated" ||
+-          (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined)
++          // A turn that ends again without its speed keeps the stored one, which takes a read.
++          (event.type === "provider-turn.updated" &&
++            event.payload.tokenUsage !== undefined &&
++            (event.payload.throughput !== undefined || event.payload.completedAt === null))
+         ) {
+           const insert = yield* prepareInsert(event, position?.ordinal, input.skipUnchangedNode);
+           const projections = yield* projectionStore.prepareProgress(
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
-index 19334606..28bafc43 100644
+index c833ce5e8b..6b706a5f8a 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
-@@ -12,7 +12,9 @@ import {
-   ContextHandoffId,
-   MessageId,
+@@ -15,6 +15,8 @@ import {
    type ModelSelection,
-+  type OrchestrationV2DomainEvent,
-   type OrchestrationV2ProviderThread,
+   type OrchestrationV2DelegatedFrom,
+   type OrchestrationV2DomainEvent,
++  type OrchestrationV2ProviderThread,
 +  type OrchestrationV2ProviderTurn,
    type OrchestrationV2TurnItem,
    type OrchestrationV2ThreadHistoryPage,
    type OrchestrationV2ThreadShellSnapshot,
-@@ -4085,6 +4087,168 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
+@@ -5389,6 +5391,168 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
      }),
    );
  
@@ -435,20 +486,20 @@ index 19334606..28bafc43 100644
      Effect.gen(function* () {
        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 2c46c353..310baac0 100644
+index a916055d9e..a563f907b5 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -44,6 +44,7 @@ import type {
-   OrchestrationV2Run,
+@@ -57,6 +57,7 @@ import type {
+   OrchestrationV2RunAttempt,
    OrchestrationV2RuntimeRequest,
    OrchestrationV2Subagent,
 +  OrchestrationV2TokenThroughput,
    OrchestrationV2ThreadShellSnapshot,
    OrchestrationV2ShellThreadStatus,
    OrchestrationV2ThreadShell,
-@@ -103,6 +104,14 @@ import type * as Statement from "effect/sql/Statement";
- 
- import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
+@@ -127,6 +128,14 @@ import {
+   sentMessageFromToolItem,
+ } from "@t3tools/shared/toolOutput";
  import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 +import {
 +  aggregateTokenThroughput,
@@ -458,10 +509,10 @@ index 2c46c353..310baac0 100644
 +  turnItemTimings,
 +  type TurnItemTiming,
 +} from "@t3tools/shared/tokenThroughput";
+ import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
  import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
  import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
- import {
-@@ -592,6 +601,10 @@ export interface ProjectionStoreV2Shape {
+@@ -806,6 +815,10 @@ export interface ProjectionStoreV2Shape {
      readonly threadId: ThreadId;
      readonly itemId: TurnItemId;
    }) => Effect.Effect<OrchestrationV2TurnItem | null, ProjectionStoreV2Error>;
@@ -472,25 +523,7 @@ index 2c46c353..310baac0 100644
    readonly getMessagesById: (
      threadId: ThreadId,
      messageIds: ReadonlyArray<MessageId>,
-@@ -975,11 +988,14 @@ function upsertProviderTurn(
-   next: OrchestrationV2ProviderTurn,
- ): Array<OrchestrationV2ProviderTurn> {
-   const current = turns.find((turn) => turn.id === next.id);
-+  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
-+  const turnTokenUsage = next.turnTokenUsage ?? current?.turnTokenUsage;
-+  const throughput = next.throughput ?? current?.throughput;
-   return upsertById(turns, {
-     ...next,
--    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
--      ? {}
--      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
-+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
-+    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
-+    ...(throughput === undefined ? {} : { throughput }),
-   });
- }
- 
-@@ -2021,6 +2037,22 @@ export function threadShellFromProjection(
+@@ -2498,6 +2511,22 @@ export function threadShellFromProjection(
        projection.providerThreads,
        projection.thread.activeProviderThreadId,
      ),
@@ -513,7 +546,7 @@ index 2c46c353..310baac0 100644
      itemCount: activeLocalTurnItems(projection).length,
      visibleItemCount: projection.visibleTurnItems.length,
      createdAt: projection.thread.createdAt,
-@@ -2045,6 +2077,9 @@ export function threadShellFromProjection(
+@@ -2526,6 +2555,9 @@ export function threadShellFromProjection(
    };
  }
  
@@ -523,23 +556,23 @@ index 2c46c353..310baac0 100644
  function providerInstanceHistoryForShell(input: {
    readonly threadId: ThreadId;
    readonly providerThreads: ReadonlyArray<
-@@ -2145,6 +2180,7 @@ type ShellThreadState = {
-   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
+@@ -2681,6 +2713,7 @@ type ShellThreadState = {
+   readonly runningSubagentCount: number;
    readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
    readonly goal: OrchestrationV2ThreadShell["goal"];
 +  readonly tokenThroughput: OrchestrationV2ThreadShell["tokenThroughput"];
    readonly itemCount: number;
-   readonly runlessItemCount: number;
    readonly updatedAt: OrchestrationV2ThreadProjection["updatedAt"];
-@@ -2335,6 +2371,7 @@ function shellFromState(input: {
-     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+ };
+@@ -2797,6 +2830,7 @@ function shellFromState(input: {
+       : {}),
      providerInstanceHistory: input.state.providerInstanceHistory,
      goal: input.state.goal,
 +    ...tokenThroughputField(input.state.tokenThroughput),
      itemCount: input.state.itemCount,
      visibleItemCount: input.visibleItemCount,
      createdAt: input.state.thread.createdAt,
-@@ -3008,7 +3045,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -3640,7 +3674,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
              }
              case "provider-turn.updated": {
                const existingRows =
@@ -547,39 +580,40 @@ index 2c46c353..310baac0 100644
 +                event.payload.tokenUsage === undefined ||
 +                event.payload.turnTokenUsage === undefined ||
 +                event.payload.throughput === undefined
-                   ? yield* sql<PayloadRow>`
-                     SELECT payload_json
-                     FROM orchestration_v2_projection_provider_turns
-@@ -9112,6 +9151,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+                   ? yield* readProjectionRow(
+                       writes,
+                       sql<PayloadRow>`
+@@ -12642,8 +12678,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
            ThreadId,
-           ReadonlyArray<OrchestrationV2TurnItem>
+           ReadonlyArray<ShellPendingTurnItem>
          >;
 +        readonly tokenThroughputByThreadId: ReadonlyMap<
 +          ThreadId,
 +          OrchestrationV2ThreadShell["tokenThroughput"]
 +        >;
        }) {
-         const {
-           row,
-@@ -9120,6 +9163,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-           shellItemCountsByThreadId,
-           providerThreadsByThreadId,
-           pendingTurnItemsByThreadId,
+-        const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
++        const {
++          row,
++          itemCount,
++          providerThreadsByThreadId,
++          pendingTurnItemsByThreadId,
 +          tokenThroughputByThreadId,
-         } = input;
++        } = input;
          const thread = yield* decodeThreadPayload(row.payload_json);
          const latestUserAuthoredMessageAt =
-@@ -9278,6 +9322,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+           row.latest_user_authored_message_at === null
+@@ -12805,6 +12851,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
              providerThreadsByThreadId.get(thread.id) ?? [],
              thread.activeProviderThreadId,
            ),
 +          tokenThroughput: tokenThroughputByThreadId.get(thread.id),
-           itemCount: shellItemCountsByThreadId.get(thread.id)?.itemCount ?? 0,
-           runlessItemCount: shellItemCountsByThreadId.get(thread.id)?.runlessItemCount ?? 0,
+           itemCount,
            updatedAt: thread.updatedAt,
-@@ -9286,6 +9331,147 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
          } satisfies ShellThreadState;
-       });
+@@ -12828,6 +12875,147 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+       };
+     };
  
 +    const selectTurnItemTimings = (providerTurnIds: ReadonlyArray<string>) =>
 +      sql<{
@@ -725,138 +759,123 @@ index 2c46c353..310baac0 100644
      const shellSnapshotReadError = (cause: unknown) =>
        new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
  
-@@ -9335,6 +9521,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-         sequenceRows,
-         providerThreadRows,
-         pendingTurnItemRows,
-+        tokenThroughputByThreadId,
-       ] = yield* Effect.all([
-         readForThreadIds(selectShellRunRows, forkSourceIds),
-         readForThreadIds(selectShellRunItemCounts, forkSourceIds),
-@@ -9356,6 +9543,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-             ),
-           ),
-         ),
-+        readTokenThroughput(
-+          [...targetThreadIds],
-+          options?.familyOf === undefined ? undefined : UNSTORED_THROUGHPUT_TURNS_PER_FAMILY_READ,
-+        ),
-       ]);
-       return {
-         targetThreadIds,
-@@ -9366,6 +9557,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-         sequenceRows,
-         providerThreadRows,
-         pendingTurnItemRows,
-+        tokenThroughputByThreadId,
+@@ -12850,6 +13038,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+ 
+     const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
+       threadRows: ReadonlyArray<ShellThreadRow>,
++      unstoredTurnLimit?: number,
+     ) {
+       if (threadRows.length === 0) return null;
+       const threadIds: Array<ThreadId> = [];
+@@ -12871,6 +13060,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+         shellItemCountRows: yield* selectShellItemCounts(threadIds),
+         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
+         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
++        tokenThroughputByThreadId: yield* readTokenThroughput(threadIds, unstoredTurnLimit),
        };
      });
  
-@@ -9378,6 +9570,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-       sequenceRows,
-       providerThreadRows,
-       pendingTurnItemRows,
-+      tokenThroughputByThreadId,
-     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
-       const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
-         runRows,
-@@ -9394,6 +9587,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-           shellItemCountsByThreadId,
-           providerThreadsByThreadId,
-           pendingTurnItemsByThreadId,
-+          tokenThroughputByThreadId,
-         }),
+@@ -12888,6 +13078,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+         const state = yield* shellThreadStateFromRow({
+           row,
+           itemCount: itemCounts.get(row.thread_id) ?? 0,
++          tokenThroughputByThreadId: rows.tokenThroughputByThreadId,
+           ...background,
+         });
+         let visibleItemCount = state.itemCount;
+@@ -12919,7 +13110,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+           (row.worktree_path !== null &&
+             normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
        );
-       const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
-@@ -9494,10 +9688,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+-      const rows = yield* readShellRows(targetThreadRows);
++      const rows = yield* readShellRows(
++        targetThreadRows,
++        options?.familyOf === undefined ? undefined : UNSTORED_THROUGHPUT_TURNS_PER_FAMILY_READ,
++      );
+       const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
+         SELECT MAX(sequence) AS snapshot_sequence
+         FROM orchestration_events
+@@ -13162,8 +13356,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
          const threads = yield* Effect.forEach(threadRows, (row) =>
            shellThreadStateFromRow({
              row,
 -            // Awareness never consumes timeline counts or inherited fork history.
 +            // Awareness never consumes timeline counts, throughput or inherited fork history.
-             runsByThreadId: new Map(),
-             itemCountsByThreadId: new Map(),
-             shellItemCountsByThreadId: new Map(),
+             itemCount: 0,
 +            tokenThroughputByThreadId: new Map(),
              providerThreadsByThreadId,
              pendingTurnItemsByThreadId,
            }).pipe(
-@@ -9854,6 +10049,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-               shellItemCountRows,
-               providerThreadRows,
-               pendingTurnItemRows,
-+              tokenThroughputByThreadId,
-             ] = yield* Effect.all([
-               forkSourceIds.length === 0
-                 ? Effect.succeed([] as ReadonlyArray<ShellRunRow>)
-@@ -9871,6 +10067,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-                     : [],
-                 ),
-               ),
-+              readTokenThroughput([threadId]),
-             ]);
-             const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
-               runRows,
-@@ -9888,6 +10085,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
-                 shellItemCountsByThreadId,
-                 providerThreadsByThreadId,
-                 pendingTurnItemsByThreadId,
-+                tokenThroughputByThreadId,
-               }),
-             );
-             const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
-@@ -9960,6 +10158,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+@@ -13544,7 +13739,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+     }, Effect.mapError(shellSnapshotReadError));
+ 
+     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
+-      sql.withTransaction(selectShellThreadRows(threadId).pipe(Effect.flatMap(readShellRows))).pipe(
++      sql.withTransaction(selectShellThreadRows(threadId).pipe(Effect.flatMap((rows) => readShellRows(rows)))).pipe(
+         Effect.flatMap(decodeShells),
+         Effect.map((shells) => shells[0] ?? null),
+         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+@@ -13637,6 +13832,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
        hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
        getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
        getTurnItem: readOnReader(getTurnItem),
 +      getTurnItemTimings: readOnReader(getTurnItemTimings),
        getMessagesById: readOnReader(getMessagesById),
+       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
        getMessagesBefore: (threadId, messageId, limit) =>
-         getMessagesBefore(threadId, messageId, limit).pipe(NodeSqliteClient.readOnly),
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
-index 67f7bf51..08afd5f3 100644
+index 8f949fcb34..fbfdbdd226 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
-@@ -440,6 +440,14 @@ it.effect("records accepted billed turn usage once without billing the context w
-       },
-     });
-     assert.isEmpty(ignored);
-+    const projection = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
-+      threadEvent.threadId,
-+    );
-+    assert.deepEqual(projection.providerTurns[0]?.throughput, {
-+      outputTokens: 10,
-+      effectiveDurationMs: 120,
-+      totalDurationMs: 120,
-+    });
-     assert.lengthOf(recorded, 1);
-     assert.deepEqual(recorded[0], {
-       driver: CODEX_DRIVER,
-@@ -449,6 +457,154 @@ it.effect("records accepted billed turn usage once without billing the context w
-   }).pipe(Effect.provide(layerTest.pipe(Layer.provide(layerAnalytics))));
- });
+@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+ import { assert, describe, it } from "@effect/vitest";
+ import {
++  MessageId,
+   NodeId,
+   PlanId,
+   ProjectId,
+@@ -10,7 +11,9 @@ import {
+   ProviderSessionId,
+   RunId,
+   ThreadId,
++  TurnItemId,
+   type OrchestrationV2PlanArtifact,
++  type OrchestrationV2TurnItem,
+ } from "@t3tools/contracts";
+ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+ import * as DateTime from "effect/DateTime";
+@@ -28,6 +31,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
  
+ const threadId = ThreadId.make("thread:ingest-plan");
++const CODEX_DRIVER = ProviderDriverKind.make("codex");
+ const instanceId = ProviderInstanceId.make("acp");
+ const originRunId = RunId.make("run:ingest-plan:origin");
+ const laterRunId = RunId.make("run:ingest-plan:later");
+@@ -130,3 +134,148 @@ describe("ProviderEventIngestor plan updates", () => {
+     }).pipe(Effect.provide(layer)),
+   );
+ });
++
 +it.effect("rates a turn without the wait behind a message its provider closed late", () =>
 +  Effect.gen(function* () {
 +    const start = yield* DateTime.now;
 +    const at = (seconds: number) => DateTime.add(start, { seconds });
-+    const eventSink = yield* EventSink.EventSinkV2;
 +    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
 +    const projections = yield* ProjectionStore.ProjectionStoreV2;
 +    const idAllocator = yield* IdAllocator.IdAllocatorV2;
-+    const threadEvent = yield* threadCreatedEvent(start);
-+    const { threadId } = threadEvent;
-+    yield* eventSink.write({ events: [threadEvent] });
++    yield* createThread;
 +    const providerThreadId = idAllocator.derive.providerThread({
 +      driver: CODEX_DRIVER,
 +      nativeThreadId: "late-close-thread",
 +    });
 +    const input = {
 +      providerSessionId: yield* idAllocator.allocate.providerSession({
-+        providerInstanceId: modelSelection.instanceId,
++        providerInstanceId: instanceId,
 +        threadId,
 +      }),
-+      providerInstanceId: modelSelection.instanceId,
++      providerInstanceId: instanceId,
 +      threadId,
 +    };
 +    const makeTurn = (name: string, ordinal: number) => {
@@ -981,29 +1000,21 @@ index 67f7bf51..08afd5f3 100644
 +    yield* hidden.output("reasoning", "", 241, 241);
 +    yield* hidden.command(1, 259);
 +    assert.deepEqual(yield* hidden.end, rated(251, 239));
-+  }).pipe(Effect.provide(layerTest)),
++  }).pipe(Effect.provide(layer)),
 +);
-+
- it.effect(
-   "reports invalid provider questions as typed errors and still ingests valid questions",
-   () =>
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
-index 118a13a3..345f41f6 100644
+index a6715f834e..67416b5545 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
-@@ -4,9 +4,11 @@ import {
-   OrchestrationV2DomainEvent,
-   OrchestrationV2StoredEvent,
-   type OrchestrationV2PlanArtifact,
-+  type OrchestrationV2ProviderTurn,
+@@ -8,6 +8,7 @@ import {
    type OrchestrationV2Run,
    type OrchestrationV2Subagent,
    type OrchestrationV2ThreadProjection,
 +  type OrchestrationV2TurnItem,
    type ModelSelection,
+   OrchestrationV2ProviderTurn,
    ProviderInstanceId,
-   ProviderSessionId,
-@@ -17,6 +19,7 @@ import {
+@@ -19,6 +20,7 @@ import {
    RunId,
    type RuntimeRequestId,
    ThreadId,
@@ -1011,7 +1022,7 @@ index 118a13a3..345f41f6 100644
  } from "@t3tools/contracts";
  import * as Context from "effect/Context";
  import * as DateTime from "effect/DateTime";
-@@ -27,6 +30,11 @@ import * as SqlError from "effect/sql/SqlError";
+@@ -29,6 +31,11 @@ import * as SqlError from "effect/sql/SqlError";
  
  import { AgentScope } from "@t3tools/shared/AgentScope";
  import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -1023,23 +1034,17 @@ index 118a13a3..345f41f6 100644
  import {
    ProviderTurnAnalytics,
    type ProviderTurnAnalyticsContext,
-@@ -237,6 +245,15 @@ function compactUndefined<T extends Record<string, unknown>>(record: T): T {
- 
- const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent);
+@@ -276,6 +283,9 @@ const opensLiveTurnQuestion = (
+   event.runtimeRequest.responseCapability.type === "live" &&
+   event.runtimeRequest.providerTurnId !== null;
  
 +// Turns leave the output tracker when they end. The cap covers turns whose end never arrives.
 +const TRACKED_OUTPUT_TURNS = 1024;
 +
-+const isTerminalTurnStatus = (status: OrchestrationV2ProviderTurn["status"]) =>
-+  status === "completed" ||
-+  status === "interrupted" ||
-+  status === "failed" ||
-+  status === "cancelled";
-+
  export const layer: Layer.Layer<
    ProviderEventIngestorV2,
    never,
-@@ -259,7 +276,44 @@ export const layer: Layer.Layer<
+@@ -298,7 +308,44 @@ export const layer: Layer.Layer<
      const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
      const usageLimitResets = yield* UsageLimitResetFallback;
      const scope = yield* Effect.scope;
@@ -1084,12 +1089,31 @@ index 118a13a3..345f41f6 100644
  
      const makeDomainEvent =
        /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-@@ -553,11 +607,34 @@ export const layer: Layer.Layer<
+@@ -432,10 +479,16 @@ export const layer: Layer.Layer<
+       return sameProviderTurn(stored, {
+         ...incoming,
+         completedAt: stored.completedAt,
+-        // The projection keeps stored usage when an update omits it.
++        // The projection keeps stored usage and speed when an update omits them.
+         ...(incoming.tokenUsage === undefined && stored.tokenUsage !== undefined
+           ? { tokenUsage: stored.tokenUsage }
+           : {}),
++        ...(incoming.turnTokenUsage === undefined && stored.turnTokenUsage !== undefined
++          ? { turnTokenUsage: stored.turnTokenUsage }
++          : {}),
++        ...(incoming.throughput === undefined && stored.throughput !== undefined
++          ? { throughput: stored.throughput }
++          : {}),
+       });
+     });
+ 
+@@ -700,10 +753,35 @@ export const layer: Layer.Layer<
                      })),
                    ];
              }
 -            case "provider_turn.updated":
 +            case "provider_turn.updated": {
+               if (yield* repeatsEndedRootTurn(input, input.event)) return [];
 +              const { providerTurn } = input.event;
 +              // The turn's items are stored before its end. Clients get this with the event because
 +              // they can lack folded items, and thread shells sum it without reading items. A failed
@@ -1099,7 +1123,7 @@ index 118a13a3..345f41f6 100644
 +              const lastTextChangeMs = new Map(
 +                Array.from(outputText.get(key) ?? [], ([id, text]) => [id, text.lastChangeMs]),
 +              );
-+              const isTerminal = isTerminalTurnStatus(providerTurn.status);
++              const isTerminal = isEndedProviderTurn(providerTurn.status);
 +              if (isTerminal) outputText.delete(key);
 +              const throughput =
 +                providerTurn.status === "completed" &&
@@ -1116,14 +1140,12 @@ index 118a13a3..345f41f6 100644
 +                    )
 +                  : null;
                return [
--                ...(["completed", "interrupted", "failed", "cancelled"].includes(
--                  input.event.providerTurn.status,
--                )
+-                ...(isEndedProviderTurn(input.event.providerTurn.status)
 +                ...(isTerminal
-                   ? yield* dismissNativeUserInputs(
+                   ? yield* dismissNativeRequests(
                        input,
                        input.event.providerTurn.id,
-@@ -568,10 +645,11 @@ export const layer: Layer.Layer<
+@@ -714,10 +792,11 @@ export const layer: Layer.Layer<
                  yield* makeDomainEvent(input, {
                    type: "provider-turn.updated",
                    ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
@@ -1137,7 +1159,7 @@ index 118a13a3..345f41f6 100644
              case "node.updated":
                // Adapters send an unchanged node again with each text delta. Compare with the
                // stored node, not the last one sent, because the server also writes nodes.
-@@ -606,6 +684,7 @@ export const layer: Layer.Layer<
+@@ -753,6 +832,7 @@ export const layer: Layer.Layer<
                  }),
                ];
              case "turn_item.updated":
@@ -1145,40 +1167,20 @@ index 118a13a3..345f41f6 100644
                return [
                  yield* makeDomainEvent(input, {
                    type: "turn-item.updated",
-@@ -890,14 +969,8 @@ export const layer: Layer.Layer<
-                   if (storedEvents.length === 0 || input.event.type !== "provider_turn.updated")
-                     return;
-                   const providerTurn = input.event.providerTurn;
--                  if (
--                    providerTurn.status !== "completed" &&
--                    providerTurn.status !== "failed" &&
--                    providerTurn.status !== "interrupted" &&
--                    providerTurn.status !== "cancelled"
--                  )
--                    return;
+@@ -1090,7 +1170,7 @@ export const layer: Layer.Layer<
+                       providerTurn = event.payload;
+                   }
+                   if (providerTurn === undefined) return;
 -                  const key = `${input.providerInstanceId}:${providerTurn.id}`;
-+                  if (!isTerminalTurnStatus(providerTurn.status)) return;
 +                  const key = turnKey(input, providerTurn.id);
                    if (completedTurnAnalytics.has(key)) return;
                    completedTurnAnalytics.add(key);
                    if (completedTurnAnalytics.size > 4096) {
-diff --git a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
-index 36eed4b1..e78ade88 100644
---- a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
-+++ b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
-@@ -175,6 +175,7 @@ function layerProjectionStore(
-       listAppOwnedChildThreadIds: () => Effect.die("unused listAppOwnedChildThreadIds"),
-       getNextTurnItemOrdinal: () => Effect.die("unused ordinal read"),
-       getTurnItem: () => Effect.die("unused turn item read"),
-+      getTurnItemTimings: () => Effect.die("unused turn item timings read"),
-       getMessagesById: () => Effect.die("unused getMessagesById"),
-       getMessagesBefore: () => Effect.die("unused getMessagesBefore"),
-       getThreadRecords: () => Effect.die("unused record read"),
 diff --git a/apps/server/src/orchestration-v2/WireProjection.test.ts b/apps/server/src/orchestration-v2/WireProjection.test.ts
-index 805d5e2e..27f235e8 100644
+index de90aeb345..24a929eab3 100644
 --- a/apps/server/src/orchestration-v2/WireProjection.test.ts
 +++ b/apps/server/src/orchestration-v2/WireProjection.test.ts
-@@ -147,6 +147,7 @@ describe("orchestration V2 wire projection", () => {
+@@ -131,6 +131,7 @@ describe("orchestration V2 wire projection", () => {
        ],
        providerSessions: [],
        providerThreads: [],
@@ -1187,27 +1189,19 @@ index 805d5e2e..27f235e8 100644
        visibleTurnItems: [],
        plans: [],
 diff --git a/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts b/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts
-index 8a24b950..95a26b79 100644
---- a/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts
+new file mode 100644
+index 0000000000..2c949ef605
+--- /dev/null
 +++ b/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts
-@@ -1,6 +1,12 @@
+@@ -0,0 +1,70 @@
 +import * as DateTime from "effect/DateTime";
- import { describe, expect, it } from "vite-plus/test";
- 
--import { mergeWorkflowAgentMetadata } from "./workflowAgentAnswers.ts";
++import { describe, expect, it } from "vite-plus/test";
++
 +import {
 +  addTranscriptOutput,
-+  mergeWorkflowAgentMetadata,
 +  transcriptEndsOnAnswer,
 +  transcriptOutputUsage,
 +} from "./workflowAgentAnswers.ts";
- 
- describe("mergeWorkflowAgentMetadata", () => {
-   it("keeps effort and speed across reads of a split assistant message", () => {
-@@ -46,3 +52,65 @@ describe("mergeWorkflowAgentMetadata", () => {
-     ).toEqual(id === undefined ? {} : { messageId: id });
-   });
- });
 +
 +describe("addTranscriptOutput", () => {
 +  const start = Date.parse("2026-01-01T00:00:00.000Z");
@@ -1271,7 +1265,7 @@ index 8a24b950..95a26b79 100644
 +  });
 +});
 diff --git a/apps/server/src/orchestration-v2/workflowAgentAnswers.ts b/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
-index d96f3684..459bef5a 100644
+index d96f3684a4..459bef5a1b 100644
 --- a/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
 +++ b/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
 @@ -1,4 +1,4 @@
@@ -1372,13 +1366,13 @@ index d96f3684..459bef5a 100644
 +  return usage.outputTokens > 0 && usage.durationMs > 0 ? usage : undefined;
 +}
 diff --git a/apps/web/src/components/chat/SubagentTooltipContent.tsx b/apps/web/src/components/chat/SubagentTooltipContent.tsx
-index 722968fb..2529bfc0 100644
+index d3a9ea4403..f1ddd4f16f 100644
 --- a/apps/web/src/components/chat/SubagentTooltipContent.tsx
 +++ b/apps/web/src/components/chat/SubagentTooltipContent.tsx
 @@ -12,7 +12,9 @@ import {
    subagentDetailPreview,
  } from "@t3tools/client-runtime/state/subagent-display";
- import { readSelectedEffortValue } from "@t3tools/client-runtime/state/thread-execution";
+ import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 +import type { SubagentUsage } from "@t3tools/client-runtime/state/subagentRuntime";
  import { resolveSelectableModel } from "@t3tools/shared/model";
 +import { formatTokenThroughputSummary } from "@t3tools/shared/tokenThroughput";
@@ -1416,7 +1410,7 @@ index 722968fb..2529bfc0 100644
    const failed = ["failed", "error"].includes(props.status);
    const StatusIcon = working
 @@ -195,7 +209,10 @@ export function SubagentTooltipContent(props: {
-                           ? gt("interrupted", { $context: "subagent status" })
+                           ? gt({ context: "subagent status" })`interrupted`
                            : (props.status as string).replaceAll("_", " ")}
          </span>
 -        {props.elapsed}
@@ -1428,65 +1422,70 @@ index 722968fb..2529bfc0 100644
        {metadata.map(({ label, value }, index) => {
          const Icon =
 diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
-index 085815be..314dae9b 100644
+index d26e4a1bc0..8dbdbf2266 100644
 --- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
-@@ -36,7 +36,7 @@ import {
- import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
- import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
+@@ -43,7 +43,7 @@ import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
+ import { useAtomValue } from "@effect/atom-react";
+ import { Atom } from "effect/reactivity";
  import { useClientSettings } from "../../hooks/useSettings";
--import { useProject, useServerConfigs } from "../../state/entities";
-+import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+-import { useProject } from "../../state/entities";
++import { useProject, useQuietThreadShellSelector } from "../../state/entities";
+ import { serverEnvironment } from "../../state/server";
  import { filesystemEnvironment } from "../../state/filesystem";
  import { useEnvironmentQuery } from "../../state/query";
- import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
-@@ -104,6 +104,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+@@ -122,6 +122,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
      props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
    );
    const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
-+  const activeThread = useQuietThreadShell(activeThreadRef);
++  const tokenThroughput = useQuietThreadShellSelector(
++    activeThreadRef,
++    (shell) => shell?.source.tokenThroughput,
++  );
    const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
-   const serverConfig = useServerConfigs().get(props.environmentId);
+   const scratchWorkspaceRoot = useAtomValue(scratchWorkspaceRootAtomFamily(props.environmentId));
    const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
-@@ -325,7 +326,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
-               {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
- 
-               {visible.context && props.usage.contextWindow ? (
--                <ThreadDetailsContext usage={props.usage.contextWindow} />
-+                <ThreadDetailsContext
-+                  usage={props.usage.contextWindow}
-+                  throughput={activeThread?.source.tokenThroughput}
-+                />
-               ) : null}
- 
-               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
+@@ -351,7 +355,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+           ) : null,
+           context:
+             visible.context && props.usage.contextWindow ? (
+-              <ThreadDetailsContext usage={props.usage.contextWindow} />
++              <ThreadDetailsContext
++                usage={props.usage.contextWindow}
++                throughput={tokenThroughput}
++              />
+             ) : null,
+           machineLoad: visible.machineLoad ? (
+             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
 diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
-index d1975ef8..5d4377ce 100644
+index fba8123878..d07d9bb6b2 100644
 --- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
-@@ -1,4 +1,5 @@
- import type {
-+  OrchestrationV2ThreadTokenThroughput,
-   ProviderInstanceId,
-   ServerProvider,
-   ServerProviderUsageLimits,
-@@ -13,6 +14,7 @@ import {
-   remainingPercent,
+@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
+ import {
+   AuthProvidersManageScope,
+   type EnvironmentId,
++  type OrchestrationV2ThreadTokenThroughput,
+   type ProviderInstanceId,
+   type ServerProvider,
+   type ServerProviderUsageWindow,
+@@ -17,6 +18,7 @@ import {
+   usageLimitDisplayPercent,
  } from "@t3tools/shared/usageLimits";
  import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 +import { formatTokenThroughputSummary } from "@t3tools/shared/tokenThroughput";
  import { Link } from "@tanstack/react-router";
- import { msg, useGT, useLocale, useMessages } from "gt-react";
- import type { ReactNode } from "react";
-@@ -26,6 +28,7 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
- import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
- import { formatContextWindowCompactionMessage } from "./compaction.logic";
+ import { groupBy } from "effect/Array";
+ import * as Schema from "effect/Schema";
+@@ -47,6 +49,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
  import { ThreadDetailsSection } from "./ThreadDetailsSection";
 +import { TokenThroughputBreakdown } from "./TokenThroughput";
- import { nextPoolReset, poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
- 
- const PACE_LABEL: Record<LimitPace, string> = {
-@@ -106,7 +109,14 @@ function InstanceRows({
+ import {
+   nextPoolReset,
+   poolSources,
+@@ -346,7 +349,14 @@ function UsageAccessRow({
  }
  
  /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
@@ -1502,13 +1501,13 @@ index d1975ef8..5d4377ce 100644
    const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
    const used =
      maxTokens !== null && usage.usedPercentage !== null
-@@ -167,6 +177,16 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+@@ -414,6 +424,16 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
              </>
            }
          />
 +        {throughput !== undefined && speed !== null ? (
 +          <UsageRow
-+            label={gt("Average speed")}
++            label={gt`Average speed`}
 +            fill={null}
 +            tone={null}
 +            value={speed}
@@ -1520,42 +1519,62 @@ index d1975ef8..5d4377ce 100644
      </ThreadDetailsSection>
    );
 diff --git a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
-index 5f47073b..c7d80157 100644
+index 4264fba3d1..f415f1b825 100644
 --- a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
 +++ b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
-@@ -120,6 +120,7 @@ function WorkflowMemberRow({
+@@ -124,6 +124,7 @@ function WorkflowMemberRow({
              providers={providers}
              driver={driver}
-             elapsed={<AgentElapsed agent={member} />}
+             elapsed={<WorkflowMemberElapsed member={member} />}
 +            usage={member.usage}
              status={member.status}
              result={member.result ?? member.error}
              progress={member.progress}
 diff --git a/apps/web/src/components/chat/ThreadRelationshipsControl.tsx b/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
-index b005fa87..7f38f7fa 100644
+index e19563e803..d78ce0a795 100644
 --- a/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
 +++ b/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
-@@ -867,6 +867,7 @@ export function ThreadRelationshipsPanel(props: {
+@@ -1012,6 +1012,7 @@ export function ThreadRelationshipsPanel(props: {
          providers={providers}
          driver={providerDriver}
          elapsed={<AgentElapsed agent={agent} />}
 +        usage={agent.usage}
-         status={agent.status}
+         status={parked ? "waiting" : agent.status}
          result={agent.result}
          progress={agent.progress}
+diff --git a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
+index a8fc8e8792..309426f0a3 100644
+--- a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
+@@ -596,6 +596,7 @@ function SubagentRowItem(props: {
+                         providers={ctx.providers}
+                         driver={driver}
+                         elapsed={<WorkflowMemberElapsed member={member} />}
++                        usage={member.usage}
+                         status={member.status}
+                         result={member.result ?? member.error}
+                         progress={member.progress}
+@@ -702,6 +703,7 @@ function SubagentRowItem(props: {
+                 providers={ctx.providers}
+                 driver={driver}
+                 elapsed={hasElapsed ? <AgentElapsed agent={timing} /> : null}
++                usage={subagent.usage}
+                 status={shownStatus}
+                 result={subagent.result}
+                 progress={subagent.progress}
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-index dc6c0693..f6420d66 100644
+index ab2bd01cb6..865a4299e8 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
 +++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-@@ -28,6 +28,7 @@ import {
-   useQuietThreadShell,
- } from "../../state/entities";
+@@ -25,6 +25,7 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
+ import { McpAppFrame } from "./McpAppFrame";
+ import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
  import { MessageCopyButton } from "./MessageCopyButton";
 +import { TurnThroughputLabel } from "./TokenThroughput";
  import { AssistantCitationSource } from "./AssistantCitationSource";
  import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
- import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-@@ -111,6 +112,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+ import { cn } from "~/lib/utils";
+@@ -127,6 +128,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
              projectedItem={row.projectedItem}
              message={row.message}
              showCopyButton={row.showAssistantCopyButton || Boolean(canShowOriginal)}
@@ -1563,7 +1582,7 @@ index dc6c0693..f6420d66 100644
              copyStreaming={row.assistantCopyStreaming}
              {...(canShowOriginal
                ? {
-@@ -225,6 +227,7 @@ export function AssistantMetaTimelineRow({
+@@ -262,6 +264,7 @@ export function AssistantMetaTimelineRow({
          message={row.message}
          showCopyButton={row.showAssistantCopyButton}
          copyStreaming={row.assistantCopyStreaming}
@@ -1571,7 +1590,7 @@ index dc6c0693..f6420d66 100644
          alwaysVisible
        />
      </div>
-@@ -237,6 +240,7 @@ function AssistantMessageMeta({
+@@ -274,6 +277,7 @@ function AssistantMessageMeta({
    message,
    showCopyButton,
    copyStreaming,
@@ -1579,7 +1598,7 @@ index dc6c0693..f6420d66 100644
    alwaysVisible = false,
    displayedText,
    showOriginal,
-@@ -247,6 +251,8 @@ function AssistantMessageMeta({
+@@ -284,6 +288,8 @@ function AssistantMessageMeta({
    message: ChatMessage;
    showCopyButton: boolean;
    copyStreaming: boolean;
@@ -1588,9 +1607,9 @@ index dc6c0693..f6420d66 100644
    alwaysVisible?: boolean;
    displayedText?: string;
    showOriginal?: boolean;
-@@ -301,6 +307,12 @@ function AssistantMessageMeta({
-           </TooltipPopup>
-         </Tooltip>
+@@ -336,6 +342,12 @@ function AssistantMessageMeta({
+           {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
+         </SharedTooltipTrigger>
        )}
 +      {showThroughput && !message.streaming && projectedItem ? (
 +        <TurnThroughputLabel
@@ -1603,10 +1622,10 @@ index dc6c0693..f6420d66 100644
  }
 diff --git a/apps/web/src/components/chat/TokenThroughput.tsx b/apps/web/src/components/chat/TokenThroughput.tsx
 new file mode 100644
-index 00000000..05507636
+index 0000000000..a6c39037c1
 --- /dev/null
 +++ b/apps/web/src/components/chat/TokenThroughput.tsx
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,96 @@
 +import type {
 +  EnvironmentId,
 +  OrchestrationV2ThreadTokenThroughput,
@@ -1618,8 +1637,9 @@ index 00000000..05507636
 +  formatTokenThroughputSummary,
 +  splitTokenThroughput,
 +} from "@t3tools/shared/tokenThroughput";
-+import { useGT, useLocale, useMessages } from "gt-react";
++import { useGT, useMessages } from "gt-react";
 +
++import { useFormattingLocale } from "../../i18n/I18nProvider";
 +import { useItemTurnThroughput } from "../../state/v2ItemSupport";
 +import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 +import type { TimelineRow } from "./timelineRowContext";
@@ -1633,7 +1653,7 @@ index 00000000..05507636
 +  readonly reasoningTokens?: number;
 +}) {
 +  const gt = useGT();
-+  const locale = useLocale();
++  const locale = useFormattingLocale();
 +  const m = useMessages();
 +  const { outputTokens, effectiveDurationMs, totalDurationMs } = throughput;
 +  const split = splitTokenThroughput(throughput);
@@ -1643,34 +1663,31 @@ index 00000000..05507636
 +      {split === null ? null : (
 +        <span>
 +          {"ttftTurnCount" in throughput
-+            ? gt("Average TTFT: {duration}", { duration: split.ttft })
-+            : gt("TTFT: {duration}", { duration: split.ttft })}
++            ? gt`Average TTFT: ${{ duration: split.ttft }}`
++            : gt`TTFT: ${{ duration: split.ttft }}`}
 +        </span>
 +      )}
-+      <span>{gt("Output: {count} tokens", { count: outputTokens.toLocaleString(locale) })}</span>
++      <span>{gt`Output: ${{ count: outputTokens.toLocaleString(locale) }} tokens`}</span>
 +      {reasoningTokens > 0 ? (
 +        <span>
-+          {gt("Reasoning: {count} tokens", { count: reasoningTokens.toLocaleString(locale) })}
++          {gt`Reasoning: ${{ count: reasoningTokens.toLocaleString(locale) }} tokens`}
 +        </span>
 +      ) : null}
 +      {split === null ? null : (
 +        <span>
-+          {gt("After first token: {count} tokens in {duration}", {
-+            count: (throughput.decodeOutputTokens ?? 0).toLocaleString(locale),
-+            duration: formatDuration(throughput.decodeDurationMs ?? 0, m),
-+          })}
++          {gt`After first token: ${{ count: (throughput.decodeOutputTokens ?? 0).toLocaleString(locale) }} tokens in ${{ duration: formatDuration(throughput.decodeDurationMs ?? 0, m) }}`}
 +        </span>
 +      )}
 +      <span>
-+        {gt("Generating: {duration}", { duration: formatDuration(effectiveDurationMs, m) })}
++        {gt`Generating: ${{ duration: formatDuration(effectiveDurationMs, m) }}`}
 +      </span>
 +      {effectiveDurationMs < totalDurationMs ? (
 +        <span>
-+          {gt("With tools and waits: {duration}", { duration: formatDuration(totalDurationMs, m) })}
++          {gt`With tools and waits: ${{ duration: formatDuration(totalDurationMs, m) }}`}
 +        </span>
 +      ) : null}
 +      {overallSpeed === null ? null : (
-+        <span>{gt("Overall, with TTFT: {speed}", { speed: overallSpeed })}</span>
++        <span>{gt`Overall, with TTFT: ${{ speed: overallSpeed }}`}</span>
 +      )}
 +    </div>
 +  );
@@ -1706,18 +1723,18 @@ index 00000000..05507636
 +  );
 +}
 diff --git a/apps/web/src/components/chat/V2LifecycleRow.tsx b/apps/web/src/components/chat/V2LifecycleRow.tsx
-index 44d578ee..d4cbc848 100644
+index f028df5782..8b0f9810d0 100644
 --- a/apps/web/src/components/chat/V2LifecycleRow.tsx
 +++ b/apps/web/src/components/chat/V2LifecycleRow.tsx
-@@ -576,6 +576,7 @@ function SubagentTimelineLink(props: {
-         <SubagentTimelineTooltip
-           {...props}
-           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
-+          usage={agent?.usage}
-           model={agent?.model ?? null}
-           modelSelection={agent?.modelSelection}
-           status={liveStatus}
-@@ -591,6 +592,7 @@ function SubagentTimelineTooltip(
+@@ -568,6 +568,7 @@ function SubagentTimelineLink(props: {
+       threadId={threadId}
+       remote={remote}
+       elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
++      usage={agent?.usage}
+       model={agent?.executedModel ?? agent?.model ?? null}
+       modelSelection={agent?.modelSelection}
+       status={liveStatus}
+@@ -733,6 +734,7 @@ function SubagentTimelineTooltip(
    props: Parameters<typeof SubagentTimelineLink>[0] & {
      model: string | null;
      modelSelection: OrchestrationV2Subagent["modelSelection"];
@@ -1725,228 +1742,248 @@ index 44d578ee..d4cbc848 100644
      elapsed: ReactNode;
    },
  ) {
-@@ -617,6 +619,7 @@ function SubagentTimelineTooltip(
+@@ -768,6 +770,7 @@ function SubagentTimelineTooltip(
        providers={providers}
-       driver={props.driver}
+       driver={props.remote === undefined ? props.driver : undefined}
        elapsed={props.elapsed}
 +      usage={props.usage}
        status={props.status}
        result={props.result}
        progress={props.progress}
 diff --git a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
-index 19b0a97d..f15dedf8 100644
+index 985b569492..2462051e57 100644
 --- a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
 +++ b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
 @@ -200,6 +200,7 @@ function WorkflowMemberRow(props: {
              providers={props.providers}
              driver={props.driver}
-             elapsed={<AgentElapsed agent={member} />}
+             elapsed={<WorkflowMemberElapsed member={member} />}
 +            usage={member.usage}
              status={member.status}
              result={member.result ?? member.error}
              progress={member.progress}
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 273cef1e..e3223d5c 100644
+index 357990dcfd..a7e0bc1de8 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -4350,6 +4350,15 @@
-   "de053a3466b634e3": "Gefilterten Text anzeigen",
-   "14dcb154bb508a28": "Original anzeigen",
-   "c92a0bab54261695": "Auf diese Antwort antworten",
-+  "db43dc1aee362c47": "Durchschnittliche Geschwindigkeit",
-+  "27e746a7c92bac16": "Ausgabe: {count} Token",
-+  "f5fcf088023d80c6": "Reasoning: {count} Token",
-+  "89678704c8be4c09": "Generierung: {duration}",
-+  "52d4a2227288ad51": "Mit Tools und Wartezeit: {duration}",
-+  "7155c2fb2b9dcb87": "Durchschnittliche TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "Nach dem ersten Token: {count} Token in {duration}",
-+  "8679b20b841d4184": "Gesamt, mit TTFT: {speed}",
-   "405a3e88ee6e62b3": "Die Änderungen dieser Runde in diesem Repository können nicht aufgelistet werden.",
-   "f6958f38dc87c712": "Ab dieser Antwort forken",
-   "72f8e14b1246d224": "Auf diese Antwort antworten",
+@@ -81,6 +81,15 @@
+     " werden Änderungen beim nächsten Start des Servers durch T3 Code wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug."
+   ],
+   "5d32a2f2dc3fa825": "Standard verwenden",
++  "ff0801541980a57b": ["Durchschnittliche TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Ausgabe: ", ["count"], " Token"],
++  "1d5ebce7c138b9e9": ["Reasoning: ", ["count"], " Token"],
++  "a045c800094ba36d": ["Nach dem ersten Token: ", ["count"], " Token in ", ["duration"]],
++  "1177bc30d11f6f68": ["Generierung: ", ["duration"]],
++  "03facedd4dc55e82": ["Mit Tools und Wartezeit: ", ["duration"]],
++  "84e5e54461d44154": ["Gesamt, mit TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Durchschnittliche Geschwindigkeit",
+   "9166fb07e13f1ba7": "Wenn du zurückkommst",
+   "6df173423afc9e8e": "Bevor der Cache abläuft (Beta)",
+   "1606ea78606fccb5": "Nie",
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index ad456d2e..c031bda4 100644
+index 99b7ae8a4c..86acaec86a 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -4349,6 +4349,15 @@
-   "de053a3466b634e3": "Show filtered",
-   "14dcb154bb508a28": "Show original",
-   "c92a0bab54261695": "Reply to this response",
-+  "db43dc1aee362c47": "Average speed",
-+  "27e746a7c92bac16": "Output: {count} tokens",
-+  "f5fcf088023d80c6": "Reasoning: {count} tokens",
-+  "89678704c8be4c09": "Generating: {duration}",
-+  "52d4a2227288ad51": "With tools and waits: {duration}",
-+  "7155c2fb2b9dcb87": "Average TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "After first token: {count} tokens in {duration}",
-+  "8679b20b841d4184": "Overall, with TTFT: {speed}",
-   "405a3e88ee6e62b3": "This turn's changes in this repository cannot be listed.",
-   "f6958f38dc87c712": "Fork from this response",
-   "72f8e14b1246d224": "Reply to this response",
+@@ -68,6 +68,15 @@
+     ", changes apply the next time T3 Code starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn."
+   ],
+   "5d32a2f2dc3fa825": "Use default",
++  "ff0801541980a57b": ["Average TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Output: ", ["count"], " tokens"],
++  "1d5ebce7c138b9e9": ["Reasoning: ", ["count"], " tokens"],
++  "a045c800094ba36d": ["After first token: ", ["count"], " tokens in ", ["duration"]],
++  "1177bc30d11f6f68": ["Generating: ", ["duration"]],
++  "03facedd4dc55e82": ["With tools and waits: ", ["duration"]],
++  "84e5e54461d44154": ["Overall, with TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Average speed",
+   "9166fb07e13f1ba7": "When you return",
+   "6df173423afc9e8e": "Before the cache expires (beta)",
+   "1606ea78606fccb5": "Never",
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 525c242b..8c59755d 100644
+index 56a7174ac9..0884fcbcb7 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -4347,6 +4347,15 @@
-   "de053a3466b634e3": "Mostrar texto filtrado",
-   "14dcb154bb508a28": "Mostrar original",
-   "c92a0bab54261695": "Responder a esta respuesta",
-+  "db43dc1aee362c47": "Velocidad media",
-+  "27e746a7c92bac16": "Salida: {count} tokens",
-+  "f5fcf088023d80c6": "Razonamiento: {count} tokens",
-+  "89678704c8be4c09": "Generación: {duration}",
-+  "52d4a2227288ad51": "Con herramientas y esperas: {duration}",
-+  "7155c2fb2b9dcb87": "TTFT medio: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "Tras el primer token: {count} tokens en {duration}",
-+  "8679b20b841d4184": "Total, con TTFT: {speed}",
-   "405a3e88ee6e62b3": "No se pueden listar los cambios de este turno en este repositorio.",
-   "f6958f38dc87c712": "Bifurcar desde esta respuesta",
-   "72f8e14b1246d224": "Responder a esta respuesta",
+@@ -78,6 +78,15 @@
+     ", los cambios se aplican la próxima vez que T3 Code inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno."
+   ],
+   "5d32a2f2dc3fa825": "Usar valor predeterminado",
++  "ff0801541980a57b": ["TTFT medio: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Salida: ", ["count"], " tokens"],
++  "1d5ebce7c138b9e9": ["Razonamiento: ", ["count"], " tokens"],
++  "a045c800094ba36d": ["Tras el primer token: ", ["count"], " tokens en ", ["duration"]],
++  "1177bc30d11f6f68": ["Generación: ", ["duration"]],
++  "03facedd4dc55e82": ["Con herramientas y esperas: ", ["duration"]],
++  "84e5e54461d44154": ["Total, con TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Velocidad media",
+   "9166fb07e13f1ba7": "Cuando vuelvas",
+   "6df173423afc9e8e": "Antes de que caduque la caché (beta)",
+   "1606ea78606fccb5": "Nunca",
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index 53674f8a..b1224f95 100644
+index 7490f342de..cb3f9d69ee 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -4348,6 +4348,15 @@
-   "de053a3466b634e3": "Afficher le texte filtré",
-   "14dcb154bb508a28": "Afficher l’original",
-   "c92a0bab54261695": "Répondre à cette réponse",
-+  "db43dc1aee362c47": "Vitesse moyenne",
-+  "27e746a7c92bac16": "Sortie : {count} tokens",
-+  "f5fcf088023d80c6": "Raisonnement : {count} tokens",
-+  "89678704c8be4c09": "Génération : {duration}",
-+  "52d4a2227288ad51": "Avec outils et attentes : {duration}",
-+  "7155c2fb2b9dcb87": "TTFT moyen : {duration}",
-+  "5da854f41e8a4577": "TTFT : {duration}",
-+  "040f51f5f2ca43b3": "Après le premier token : {count} tokens en {duration}",
-+  "8679b20b841d4184": "Global, avec TTFT : {speed}",
-   "405a3e88ee6e62b3": "Impossible de lister les modifications de ce tour dans ce dépôt.",
-   "f6958f38dc87c712": "Créer un fork depuis cette réponse",
-   "72f8e14b1246d224": "Répondre à cette réponse",
+@@ -81,6 +81,15 @@
+     ", les changements prennent effet au prochain démarrage du serveur par T3 Code. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant."
+   ],
+   "5d32a2f2dc3fa825": "Utiliser la valeur par défaut",
++  "ff0801541980a57b": ["TTFT moyen : ", ["duration"]],
++  "46816c146a04c72f": ["TTFT : ", ["duration"]],
++  "a9e5ad92a05831fb": ["Sortie : ", ["count"], " tokens"],
++  "1d5ebce7c138b9e9": ["Raisonnement : ", ["count"], " tokens"],
++  "a045c800094ba36d": ["Après le premier token : ", ["count"], " tokens en ", ["duration"]],
++  "1177bc30d11f6f68": ["Génération : ", ["duration"]],
++  "03facedd4dc55e82": ["Avec outils et attentes : ", ["duration"]],
++  "84e5e54461d44154": ["Global, avec TTFT : ", ["speed"]],
++  "7dc6934fdcb7d41e": "Vitesse moyenne",
+   "9166fb07e13f1ba7": "À votre retour",
+   "6df173423afc9e8e": "Avant l’expiration du cache (bêta)",
+   "1606ea78606fccb5": "Jamais",
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index 6db66ebf..591a078a 100644
+index 2c7d860b77..f132114955 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -4338,6 +4338,15 @@
-   "de053a3466b634e3": "フィルター後を表示",
-   "14dcb154bb508a28": "原文を表示",
-   "c92a0bab54261695": "この応答に返信",
-+  "db43dc1aee362c47": "平均速度",
-+  "27e746a7c92bac16": "出力: {count} トークン",
-+  "f5fcf088023d80c6": "推論: {count} トークン",
-+  "89678704c8be4c09": "生成時間: {duration}",
-+  "52d4a2227288ad51": "ツールと待機を含む時間: {duration}",
-+  "7155c2fb2b9dcb87": "平均 TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "最初のトークン以降: {duration} で {count} トークン",
-+  "8679b20b841d4184": "TTFT を含む全体: {speed}",
-   "405a3e88ee6e62b3": "このリポジトリでのこのターンの変更は一覧表示できません。",
-   "f6958f38dc87c712": "この応答からフォーク",
-   "72f8e14b1246d224": "この応答に返信",
+@@ -78,6 +78,15 @@
+     " では、次に T3 Code がサーバーを起動したときに変更が反映されます。Codex のテストでは待ち時間が 7～8 秒から 約 20 ミリ秒に短縮されました。Codex にはリモート圧縮 v2 が必要で、変更は次のターンで反映されます。"
+   ],
+   "5d32a2f2dc3fa825": "デフォルトを使用",
++  "ff0801541980a57b": ["平均 TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["出力: ", ["count"], " トークン"],
++  "1d5ebce7c138b9e9": ["推論: ", ["count"], " トークン"],
++  "a045c800094ba36d": ["最初のトークン以降: ", ["duration"], " で ", ["count"], " トークン"],
++  "1177bc30d11f6f68": ["生成時間: ", ["duration"]],
++  "03facedd4dc55e82": ["ツールと待機を含む時間: ", ["duration"]],
++  "84e5e54461d44154": ["TTFT を含む全体: ", ["speed"]],
++  "7dc6934fdcb7d41e": "平均速度",
+   "9166fb07e13f1ba7": "戻ってきたとき",
+   "6df173423afc9e8e": "キャッシュの期限切れ前 (ベータ)",
+   "1606ea78606fccb5": "しない",
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index db29b9b4..74c72d0c 100644
+index c5e674c3f8..47a96403a2 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -4335,6 +4335,15 @@
-   "de053a3466b634e3": "필터링된 텍스트 보기",
-   "14dcb154bb508a28": "원문 보기",
-   "c92a0bab54261695": "이 응답에 답장",
-+  "db43dc1aee362c47": "평균 속도",
-+  "27e746a7c92bac16": "출력: {count} 토큰",
-+  "f5fcf088023d80c6": "추론: {count} 토큰",
-+  "89678704c8be4c09": "생성 시간: {duration}",
-+  "52d4a2227288ad51": "도구 및 대기 포함: {duration}",
-+  "7155c2fb2b9dcb87": "평균 TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "첫 토큰 이후: {duration} 동안 {count} 토큰",
-+  "8679b20b841d4184": "TTFT 포함 전체: {speed}",
-   "405a3e88ee6e62b3": "이 저장소에서 이 턴의 변경 사항을 나열할 수 없습니다.",
-   "f6958f38dc87c712": "이 응답에서 포크",
-   "72f8e14b1246d224": "이 응답에 답장",
+@@ -68,6 +68,15 @@
+     "에서는 다음에 T3 Code가 서버를 시작할 때 변경 사항이 적용됩니다. Codex 테스트에서 대기 시간이 7~8초에서 약 20ms으로 줄었습니다. Codex는 원격 압축 v2가 필요하며 다음 턴에 변경 사항을 적용합니다."
+   ],
+   "5d32a2f2dc3fa825": "기본값 사용",
++  "ff0801541980a57b": ["평균 TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["출력: ", ["count"], " 토큰"],
++  "1d5ebce7c138b9e9": ["추론: ", ["count"], " 토큰"],
++  "a045c800094ba36d": ["첫 토큰 이후: ", ["duration"], " 동안 ", ["count"], " 토큰"],
++  "1177bc30d11f6f68": ["생성 시간: ", ["duration"]],
++  "03facedd4dc55e82": ["도구 및 대기 포함: ", ["duration"]],
++  "84e5e54461d44154": ["TTFT 포함 전체: ", ["speed"]],
++  "7dc6934fdcb7d41e": "평균 속도",
+   "9166fb07e13f1ba7": "돌아왔을 때",
+   "6df173423afc9e8e": "캐시가 만료되기 전(베타)",
+   "1606ea78606fccb5": "안 함",
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 53857c5268..492a4dc411 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -81,6 +81,15 @@
+     " zmiany zaczną obowiązywać przy następnym uruchomieniu serwera przez T3 Code. W testach Codex przerwy skróciły się z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompakcji v2 i stosuje zmiany od następnej tury."
+   ],
+   "5d32a2f2dc3fa825": "Użyj domyślnej",
++  "ff0801541980a57b": ["Average TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Output: ", ["count"], " tokens"],
++  "1d5ebce7c138b9e9": ["Reasoning: ", ["count"], " tokens"],
++  "a045c800094ba36d": ["After first token: ", ["count"], " tokens in ", ["duration"]],
++  "1177bc30d11f6f68": ["Generating: ", ["duration"]],
++  "03facedd4dc55e82": ["With tools and waits: ", ["duration"]],
++  "84e5e54461d44154": ["Overall, with TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Average speed",
+   "9166fb07e13f1ba7": "Gdy wrócisz",
+   "6df173423afc9e8e": "Zanim wygaśnie pamięć podręczna (beta)",
+   "1606ea78606fccb5": "Nigdy",
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index b3810a18..f82956d4 100644
+index f5e77013b5..e42655cc36 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -4347,6 +4347,15 @@
-   "de053a3466b634e3": "Mostrar texto filtrado",
-   "14dcb154bb508a28": "Mostrar original",
-   "c92a0bab54261695": "Responder a esta resposta",
-+  "db43dc1aee362c47": "Velocidade média",
-+  "27e746a7c92bac16": "Saída: {count} tokens",
-+  "f5fcf088023d80c6": "Raciocínio: {count} tokens",
-+  "89678704c8be4c09": "Geração: {duration}",
-+  "52d4a2227288ad51": "Com ferramentas e esperas: {duration}",
-+  "7155c2fb2b9dcb87": "TTFT médio: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "Após o primeiro token: {count} tokens em {duration}",
-+  "8679b20b841d4184": "Geral, com TTFT: {speed}",
-   "405a3e88ee6e62b3": "Não é possível listar as alterações deste turno neste repositório.",
-   "f6958f38dc87c712": "Criar fork a partir desta resposta",
-   "72f8e14b1246d224": "Responder a esta resposta",
+@@ -78,6 +78,15 @@
+     ", as alterações entram em vigor na próxima vez que o T3 Code iniciar o servidor. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno."
+   ],
+   "5d32a2f2dc3fa825": "Usar padrão",
++  "ff0801541980a57b": ["TTFT médio: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Saída: ", ["count"], " tokens"],
++  "1d5ebce7c138b9e9": ["Raciocínio: ", ["count"], " tokens"],
++  "a045c800094ba36d": ["Após o primeiro token: ", ["count"], " tokens em ", ["duration"]],
++  "1177bc30d11f6f68": ["Geração: ", ["duration"]],
++  "03facedd4dc55e82": ["Com ferramentas e esperas: ", ["duration"]],
++  "84e5e54461d44154": ["Geral, com TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Velocidade média",
+   "9166fb07e13f1ba7": "Quando você voltar",
+   "6df173423afc9e8e": "Antes de o cache expirar (beta)",
+   "1606ea78606fccb5": "Nunca",
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 8577c774..5e8a5101 100644
+index 24b8f04340..5c478f5dba 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -4347,6 +4347,15 @@
-   "de053a3466b634e3": "Показать отфильтрованный текст",
-   "14dcb154bb508a28": "Показать оригинал",
-   "c92a0bab54261695": "Ответить на этот ответ",
-+  "db43dc1aee362c47": "Средняя скорость",
-+  "27e746a7c92bac16": "Вывод: {count} токенов",
-+  "f5fcf088023d80c6": "Рассуждения: {count} токенов",
-+  "89678704c8be4c09": "Генерация: {duration}",
-+  "52d4a2227288ad51": "С инструментами и ожиданием: {duration}",
-+  "7155c2fb2b9dcb87": "Среднее TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "После первого токена: {count} токенов за {duration}",
-+  "8679b20b841d4184": "В целом, с TTFT: {speed}",
-   "405a3e88ee6e62b3": "Не удаётся показать изменения этого хода в этом репозитории.",
-   "f6958f38dc87c712": "Ответвить от этого ответа",
-   "72f8e14b1246d224": "Ответить на этот ответ",
+@@ -70,6 +70,15 @@
+     " изменения вступят в силу при следующем запуске сервера через T3 Code. В тестах Codex паузы сократились с 7–8 секунд до примерно 20 мс. Codex требует удалённого сжатия v2 и применяет изменения со следующего хода."
+   ],
+   "5d32a2f2dc3fa825": "По умолчанию",
++  "ff0801541980a57b": ["Среднее TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Вывод: ", ["count"], " токенов"],
++  "1d5ebce7c138b9e9": ["Рассуждения: ", ["count"], " токенов"],
++  "a045c800094ba36d": ["После первого токена: ", ["count"], " токенов за ", ["duration"]],
++  "1177bc30d11f6f68": ["Генерация: ", ["duration"]],
++  "03facedd4dc55e82": ["С инструментами и ожиданием: ", ["duration"]],
++  "84e5e54461d44154": ["В целом, с TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Средняя скорость",
+   "9166fb07e13f1ba7": "Когда вы вернётесь",
+   "6df173423afc9e8e": "До истечения кеша (бета)",
+   "1606ea78606fccb5": "Никогда",
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index bdc0873d..b866a945 100644
+index 8cf2aa7e13..d079fc1e7e 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -4348,6 +4348,15 @@
-   "de053a3466b634e3": "Visa filtrerad text",
-   "14dcb154bb508a28": "Visa original",
-   "c92a0bab54261695": "Svara på det här svaret",
-+  "db43dc1aee362c47": "Genomsnittlig hastighet",
-+  "27e746a7c92bac16": "Utdata: {count} token",
-+  "f5fcf088023d80c6": "Resonemang: {count} token",
-+  "89678704c8be4c09": "Generering: {duration}",
-+  "52d4a2227288ad51": "Med verktyg och väntan: {duration}",
-+  "7155c2fb2b9dcb87": "Genomsnittlig TTFT: {duration}",
-+  "5da854f41e8a4577": "TTFT: {duration}",
-+  "040f51f5f2ca43b3": "Efter första token: {count} token på {duration}",
-+  "8679b20b841d4184": "Totalt, med TTFT: {speed}",
-   "405a3e88ee6e62b3": "Den här omgångens ändringar i det här repot kan inte listas.",
-   "f6958f38dc87c712": "Forka från det här svaret",
-   "72f8e14b1246d224": "Svara på det här svaret",
+@@ -77,6 +77,15 @@
+     " börjar ändringarna gälla nästa gång T3 Code startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur."
+   ],
+   "5d32a2f2dc3fa825": "Använd standard",
++  "ff0801541980a57b": ["Genomsnittlig TTFT: ", ["duration"]],
++  "46816c146a04c72f": ["TTFT: ", ["duration"]],
++  "a9e5ad92a05831fb": ["Utdata: ", ["count"], " token"],
++  "1d5ebce7c138b9e9": ["Resonemang: ", ["count"], " token"],
++  "a045c800094ba36d": ["Efter första token: ", ["count"], " token på ", ["duration"]],
++  "1177bc30d11f6f68": ["Generering: ", ["duration"]],
++  "03facedd4dc55e82": ["Med verktyg och väntan: ", ["duration"]],
++  "84e5e54461d44154": ["Totalt, med TTFT: ", ["speed"]],
++  "7dc6934fdcb7d41e": "Genomsnittlig hastighet",
+   "9166fb07e13f1ba7": "När du kommer tillbaka",
+   "6df173423afc9e8e": "Innan cachen går ut (beta)",
+   "1606ea78606fccb5": "Aldrig",
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index a75e3be7..ca0db4e5 100644
+index f5fea93f62..5ea8ac2134 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -4354,6 +4354,15 @@
-   "de053a3466b634e3": "显示过滤后的文本",
-   "14dcb154bb508a28": "显示原文",
-   "c92a0bab54261695": "回复这条回答",
-+  "db43dc1aee362c47": "平均速度",
-+  "27e746a7c92bac16": "输出：{count} 个 token",
-+  "f5fcf088023d80c6": "推理：{count} 个 token",
-+  "89678704c8be4c09": "生成：{duration}",
-+  "52d4a2227288ad51": "含工具和等待：{duration}",
-+  "7155c2fb2b9dcb87": "平均 TTFT：{duration}",
-+  "5da854f41e8a4577": "TTFT：{duration}",
-+  "040f51f5f2ca43b3": "首个 token 之后：{duration} 内 {count} 个 token",
-+  "8679b20b841d4184": "总体（含 TTFT）：{speed}",
-   "405a3e88ee6e62b3": "无法列出此轮次在该仓库中的改动。",
-   "f6958f38dc87c712": "从这条回复分叉",
-   "72f8e14b1246d224": "回复这条回答",
+@@ -59,6 +59,15 @@
+     "，更改将在 T3 Code 下次启动服务器时生效。在 Codex 测试中，暂停时间从 7–8 秒缩短至约 20 毫秒。Codex 需要远程压缩 v2，更改从下一轮生效。"
+   ],
+   "5d32a2f2dc3fa825": "使用默认值",
++  "ff0801541980a57b": ["平均 TTFT：", ["duration"]],
++  "46816c146a04c72f": ["TTFT：", ["duration"]],
++  "a9e5ad92a05831fb": ["输出：", ["count"], " 个 token"],
++  "1d5ebce7c138b9e9": ["推理：", ["count"], " 个 token"],
++  "a045c800094ba36d": ["首个 token 之后：", ["duration"], " 内 ", ["count"], " 个 token"],
++  "1177bc30d11f6f68": ["生成：", ["duration"]],
++  "03facedd4dc55e82": ["含工具和等待：", ["duration"]],
++  "84e5e54461d44154": ["总体（含 TTFT）：", ["speed"]],
++  "7dc6934fdcb7d41e": "平均速度",
+   "9166fb07e13f1ba7": "在你回来后",
+   "6df173423afc9e8e": "缓存过期前（测试版）",
+   "1606ea78606fccb5": "从不",
 diff --git a/apps/web/src/state/v2ItemSupport.ts b/apps/web/src/state/v2ItemSupport.ts
-index e7fec112..277efd92 100644
+index bcd3025bcf..64be55a507 100644
 --- a/apps/web/src/state/v2ItemSupport.ts
 +++ b/apps/web/src/state/v2ItemSupport.ts
 @@ -1,11 +1,18 @@
@@ -1985,7 +2022,7 @@ index e7fec112..277efd92 100644
 +  let turn: OrchestrationV2ProviderTurn | null = null;
 +  let previous: ItemTurnThroughput | null = null;
 +  return Atom.make((get): ItemTurnThroughput | null => {
-+    const projection = get(environmentThreadDetails.threadAtom(ref))?.projection;
++    const projection = get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
 +    const next = projection && resolveV2ItemSupport(projection, target.itemId).providerTurn;
 +    if (!projection || !next) return null;
 +    // A completed turn keeps its speed, so later streaming does not work it out again.
@@ -2021,22 +2058,50 @@ index e7fec112..277efd92 100644
 +  );
 +}
 diff --git a/packages/client-runtime/src/state/itemSupport.test.ts b/packages/client-runtime/src/state/itemSupport.test.ts
-index 5075ca24..0af7d20b 100644
---- a/packages/client-runtime/src/state/itemSupport.test.ts
+new file mode 100644
+index 0000000000..2b2660c505
+--- /dev/null
 +++ b/packages/client-runtime/src/state/itemSupport.test.ts
-@@ -15,7 +15,7 @@ import * as DateTime from "effect/DateTime";
- import { describe, expect, it } from "vite-plus/test";
- 
- import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
--import { resolveV2ItemSupport } from "./itemSupport.ts";
-+import { resolveTurnThroughput, resolveV2ItemSupport } from "./itemSupport.ts";
- 
- const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
- const runId = RunId.make("run-1");
-@@ -189,3 +189,68 @@ describe("resolveV2ItemSupport", () => {
-     expect(resolveV2ItemSupport(projection, itemId).item).toBe(commandItem);
-   });
- });
+@@ -0,0 +1,104 @@
++import {
++  NodeId,
++  ProviderThreadId,
++  ProviderTurnId,
++  RunId,
++  TurnItemId,
++  type OrchestrationV2TurnItem,
++} from "@t3tools/contracts";
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it } from "vite-plus/test";
++
++import { v2ThreadId } from "./orchestrationV2TestFixtures.ts";
++import { resolveTurnThroughput } from "./itemSupport.ts";
++
++const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
++const runId = RunId.make("run-1");
++const nodeId = NodeId.make("node-1");
++const itemId = TurnItemId.make("item-1");
++const providerThreadId = ProviderThreadId.make("provider-thread-1");
++const providerTurnId = ProviderTurnId.make("provider-turn-1");
++
++const commandItem: OrchestrationV2TurnItem = {
++  id: itemId,
++  threadId: v2ThreadId,
++  runId,
++  nodeId,
++  providerThreadId,
++  providerTurnId,
++  nativeItemRef: null,
++  parentItemId: null,
++  ordinal: 0,
++  status: "running",
++  title: null,
++  startedAt: now,
++  completedAt: null,
++  updatedAt: now,
++  type: "command_execution",
++  input: "vp check",
++};
 +
 +describe("resolveTurnThroughput", () => {
 +  const at = (seconds: number) => DateTime.add(now, { seconds });
@@ -2103,22 +2168,21 @@ index 5075ca24..0af7d20b 100644
 +  });
 +});
 diff --git a/packages/client-runtime/src/state/itemSupport.ts b/packages/client-runtime/src/state/itemSupport.ts
-index 6d5b22ac..863f785c 100644
+index 901d86bfed..f82161d055 100644
 --- a/packages/client-runtime/src/state/itemSupport.ts
 +++ b/packages/client-runtime/src/state/itemSupport.ts
-@@ -1,4 +1,10 @@
--import type { OrchestrationV2ThreadProjection, TurnItemId } from "@t3tools/contracts";
+@@ -1,4 +1,9 @@
+-import type { TurnItemId } from "@t3tools/contracts";
 +import type {
 +  OrchestrationV2ProviderTurn,
-+  OrchestrationV2ThreadProjection,
 +  OrchestrationV2TokenThroughput,
 +  TurnItemId,
 +} from "@t3tools/contracts";
 +import { providerTurnThroughput, turnItemTimings } from "@t3tools/shared/tokenThroughput";
+ import type { ThreadStructure } from "./models.ts";
  
- type Projection = OrchestrationV2ThreadProjection;
- 
-@@ -111,6 +117,22 @@ export function resolveV2ItemSupport(projection: Projection, itemId: TurnItemId)
+ // Support never needs streamed text, so the structure that holds through it is enough.
+@@ -113,6 +118,22 @@ export function resolveV2ItemSupport(projection: Projection, itemId: TurnItemId)
    };
  }
  
@@ -2142,22 +2206,38 @@ index 6d5b22ac..863f785c 100644
    return left.length === right.length && left.every((value, index) => value === right[index]);
  }
 diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
-index 16301157..38eddf62 100644
+index 3a1fa5f00b..3dcd8960eb 100644
 --- a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
 +++ b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
-@@ -135,7 +135,7 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
-     expect(next?.thread.pullRequests?.[0]).toBe(links[0]);
+@@ -16,6 +16,7 @@ import {
+   ProviderInstanceId,
+   NodeId,
+   ProviderThreadId,
++  ProviderTurnId,
+   RunId,
+   ThreadId,
+   TurnItemId,
+@@ -174,6 +175,57 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
+     expect(next?.updatedAt).toEqual(emptyProjection.updatedAt);
    });
  
--  it("keeps live token usage when the terminal provider turn omits it", () => {
 +  it("keeps reported usage and speed when a later provider turn update omits them", () => {
-     const providerTurnId = ProviderTurnId.make("provider-turn-reducer");
-     const running = {
-       id: providerTurnId,
-@@ -152,6 +152,14 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
-         maxTokens: 200_000,
-         updatedAt: "2026-08-29T00:00:00.000Z",
-       },
++    const providerTurnId = ProviderTurnId.make("provider-turn-reducer");
++    const running = {
++      id: providerTurnId,
++      providerThreadId: ProviderThreadId.make("provider-thread-reducer"),
++      nodeId: NodeId.make("provider-node-reducer"),
++      runAttemptId: null,
++      nativeTurnRef: null,
++      ordinal: 1,
++      status: "running" as const,
++      startedAt: now,
++      completedAt: null,
++      tokenUsage: {
++        usedTokens: 50_000,
++        maxTokens: 200_000,
++        updatedAt: "2026-08-29T00:00:00.000Z",
++      },
 +      turnTokenUsage: {
 +        usageStatus: "complete" as const,
 +        usageScope: "main_agent" as const,
@@ -2166,89 +2246,57 @@ index 16301157..38eddf62 100644
 +        outputTokens: 20,
 +      },
 +      throughput: { outputTokens: 20, effectiveDurationMs: 400, totalDurationMs: 900 },
-     };
-     const projection = { ...emptyProjection, providerTurns: [running] };
-     const event = {
-@@ -165,6 +173,8 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
-         status: "completed",
-         completedAt: now,
-         tokenUsage: undefined,
++    };
++    const projection = { ...emptyProjection, providerTurns: [running] };
++    const event = {
++      id: "event-provider-turn-terminal",
++      type: "provider-turn.updated",
++      threadId,
++      driver: "codex",
++      occurredAt: now,
++      payload: {
++        ...running,
++        status: "completed",
++        completedAt: now,
++        tokenUsage: undefined,
 +        turnTokenUsage: undefined,
 +        throughput: undefined,
-       },
-     } as OrchestrationV2DomainEvent;
- 
-@@ -172,6 +182,8 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
- 
-     expect(next?.providerTurns[0]?.status).toBe("completed");
-     expect(next?.providerTurns[0]?.tokenUsage).toEqual(running.tokenUsage);
++      },
++    } as OrchestrationV2DomainEvent;
++
++    const next = applyOrchestrationV2ProjectionEvent(projection, event);
++
++    expect(next?.providerTurns[0]?.status).toBe("completed");
++    expect(next?.providerTurns[0]?.tokenUsage).toEqual(running.tokenUsage);
 +    expect(next?.providerTurns[0]?.turnTokenUsage).toEqual(running.turnTokenUsage);
 +    expect(next?.providerTurns[0]?.throughput).toEqual(running.throughput);
-   });
- 
++  });
++
    it("applies thread lifecycle payloads instead of leaving stale metadata", () => {
-diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.ts b/packages/client-runtime/src/state/orchestrationV2Projection.ts
-index d936fa77..c9ee7831 100644
---- a/packages/client-runtime/src/state/orchestrationV2Projection.ts
-+++ b/packages/client-runtime/src/state/orchestrationV2Projection.ts
-@@ -407,22 +407,21 @@ export function applyOrchestrationV2ProjectionEvent(
-             : base.thread,
-         providerThreads: upsertEntity(base.providerThreads, event.payload),
-       };
--    case "provider-turn.updated":
-+    case "provider-turn.updated": {
-+      const current = base.providerTurns.find((turn) => turn.id === event.payload.id);
-+      const tokenUsage = event.payload.tokenUsage ?? current?.tokenUsage;
-+      const turnTokenUsage = event.payload.turnTokenUsage ?? current?.turnTokenUsage;
-+      const throughput = event.payload.throughput ?? current?.throughput;
-       return {
-         ...base,
-         providerTurns: upsertEntity(base.providerTurns, {
-           ...event.payload,
--          ...((event.payload.tokenUsage ??
--            base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage) ===
--          undefined
--            ? {}
--            : {
--                tokenUsage:
--                  event.payload.tokenUsage ??
--                  base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage,
--              }),
-+          ...(tokenUsage === undefined ? {} : { tokenUsage }),
-+          ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
-+          ...(throughput === undefined ? {} : { throughput }),
-         }),
-       };
-+    }
-     case "runtime-request.updated":
-       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
-     case "message.updated":
+     const archivedAt = DateTime.makeUnsafe("2026-06-20T01:00:00.000Z");
+     const event = {
 diff --git a/packages/client-runtime/src/state/subagentRuntime.test.ts b/packages/client-runtime/src/state/subagentRuntime.test.ts
-index 3512956a..cdfdd5bd 100644
+index 9ab5bb39aa..4490e804c2 100644
 --- a/packages/client-runtime/src/state/subagentRuntime.test.ts
 +++ b/packages/client-runtime/src/state/subagentRuntime.test.ts
-@@ -114,6 +114,7 @@ describe("projectedSubagentsToRuntime workflow expansion", () => {
+@@ -119,6 +119,12 @@ describe("projectedSubagentsToRuntime workflow expansion", () => {
+     expect(formatSubagentEffort({ modelSlug, modelSelection, provider })).toBe("xhigh");
+   });
  
-   it("names a workflow by the model it runs on when the provider reports none", () => {
-     const [workflow] = projectedSubagentsToRuntime([subagent({ model: null })]);
-+    expect(workflow?.usage).toBeNull();
-     expect(
-       resolveSubagentMetadata({
-         model: workflow!.model,
-@@ -160,6 +161,8 @@ describe("projectedSubagentsToRuntime workflow expansion", () => {
-   );
- 
-   it("titles an untitled subagent from its prompt without splitting an emoji", () => {
++  it("carries a subagent's own output, and none for a workflow without any", () => {
 +    const usage = { outputTokens: 240, durationMs: 2_000 };
 +    expect(projectedSubagentsToRuntime([subagent({ usage })])[0]?.usage).toEqual(usage);
-     const [untitled] = projectedSubagentsToRuntime([
-       subagent({ title: null, prompt: `${"a".repeat(76)}😀 and more work.` }),
-     ]);
++    expect(projectedSubagentsToRuntime([subagent({ model: null })])[0]?.usage).toBeNull();
++  });
++
+   it.each(["completed"] as const)(
+     "settles unfinished members when the coordinator is %s",
+     (status) => {
 diff --git a/packages/client-runtime/src/state/subagentRuntime.ts b/packages/client-runtime/src/state/subagentRuntime.ts
-index 44c1ea98..66554593 100644
+index ab0b07d73a..526f73483b 100644
 --- a/packages/client-runtime/src/state/subagentRuntime.ts
 +++ b/packages/client-runtime/src/state/subagentRuntime.ts
-@@ -22,7 +22,7 @@ export type RuntimeSubagentStatus =
+@@ -26,7 +26,7 @@ export type RuntimeSubagentStatus =
    | "interrupted";
  
  export interface SubagentUsage {
@@ -2257,7 +2305,7 @@ index 44c1ea98..66554593 100644
    readonly inputTokens?: number;
    readonly cachedInputTokens?: number;
    readonly outputTokens?: number;
-@@ -221,6 +221,7 @@ export function projectedSubagentsToRuntime(
+@@ -287,6 +287,7 @@ export function projectedSubagentsToRuntime(
      readonly status: OrchestrationV2Subagent["status"];
      readonly progress?: string | undefined;
      readonly childThreadId?: string | null | undefined;
@@ -2265,7 +2313,7 @@ index 44c1ea98..66554593 100644
      readonly workflow?: OrchestrationV2SubagentWorkflow | undefined;
      readonly result: string | null;
      readonly startedAt: DateTime.Utc | null;
-@@ -243,7 +244,7 @@ export function projectedSubagentsToRuntime(
+@@ -309,7 +310,7 @@ export function projectedSubagentsToRuntime(
        effort: null,
        status: subagent.status,
        activationCount: 1,
@@ -2275,10 +2323,10 @@ index 44c1ea98..66554593 100644
        lastToolName: null,
        result: subagent.result,
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index 545f0258..b9ad2f6d 100644
+index 8e4166ef12..f08210775a 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -252,6 +252,30 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
+@@ -334,6 +334,30 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
  export type OrchestrationV2ProviderTurnTokenUsage =
    typeof OrchestrationV2ProviderTurnTokenUsage.Type;
  
@@ -2309,9 +2357,9 @@ index 545f0258..b9ad2f6d 100644
  export const OrchestrationV2ContextTransfer = Schema.Struct({
    id: ContextTransferId,
    type: OrchestrationV2ContextTransferType,
-@@ -1046,6 +1070,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
-     "interrupted",
-   ]),
+@@ -1217,6 +1241,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
+    */
+   parked: Schema.optional(Schema.Literal(true)),
    progress: Schema.optional(Schema.String),
 +  /** Output of a native subagent whose thread has no provider turns, and the time spent on it. */
 +  usage: Schema.optional(
@@ -2320,7 +2368,7 @@ index 545f0258..b9ad2f6d 100644
    workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
    result: Schema.NullOr(Schema.String),
    startedAt: Schema.NullOr(Schema.DateTimeUtc),
-@@ -1345,6 +1373,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
+@@ -1545,6 +1573,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
    completedAt: Schema.NullOr(Schema.DateTimeUtc),
    tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
    turnTokenUsage: Schema.optional(TurnTokenUsage),
@@ -2329,7 +2377,7 @@ index 545f0258..b9ad2f6d 100644
    /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
    model: Schema.optional(TrimmedNonEmptyString),
    /** True when the provider dropped this turn's request before persisting it to native history. */
-@@ -2420,6 +2450,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+@@ -2796,6 +2826,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
      Schema.withDecodingDefault(Effect.succeed([])),
    ),
    goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)),
@@ -2338,11 +2386,31 @@ index 545f0258..b9ad2f6d 100644
    itemCount: NonNegativeInt,
    visibleItemCount: NonNegativeInt,
    createdAt: Schema.DateTimeUtc,
+@@ -2894,6 +2926,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+   runningSubagentCount: OrchestrationV2ThreadShell.fields.runningSubagentCount,
+   providerInstanceHistory: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+   goal: OrchestrationV2ThreadShell.fields.goal,
++  tokenThroughput: OrchestrationV2ThreadShell.fields.tokenThroughput,
+   itemCount: Schema.optionalKey(OrchestrationV2ThreadShell.fields.itemCount),
+   visibleItemCount: Schema.optionalKey(OrchestrationV2ThreadShell.fields.visibleItemCount),
+   createdAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdAt),
+diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
+index 4184d8dd7e..c7d5012411 100644
+--- a/packages/contracts/src/orchestrationV2ShellWire.ts
++++ b/packages/contracts/src/orchestrationV2ShellWire.ts
+@@ -108,6 +108,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
+   runningSubagentCount: "keep",
+   providerInstanceHistory: "empty-array",
+   goal: "null",
++  tokenThroughput: "keep",
+   itemCount: { default: 0 },
+   visibleItemCount: "derived",
+   createdAt: "keep",
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index fb57edd9..f782705f 100644
+index 2ac76b4774..27b9d6403c 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -1639,6 +1639,9 @@ interface ActiveTextSegment {
+@@ -2014,6 +2014,9 @@ interface ActiveTextSegment {
    readonly startedAt: DateTime.Utc;
    sourceMessageId: string | null;
    text: string;
@@ -2352,7 +2420,7 @@ index fb57edd9..f782705f 100644
    // The running node and first text have been emitted.
    emitted: boolean;
    // Text changed since the last emission; a delayed flush is scheduled.
-@@ -3184,6 +3187,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4409,6 +4412,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            // appending while this emission yields; each one marks the segment
            // dirty again and reaches the next flush or the close.
            const text = segment.text;
@@ -2360,7 +2428,7 @@ index fb57edd9..f782705f 100644
            const now = yield* DateTime.now;
            const ordinal = yield* resolveItemOrdinal(context, segment.nativeItemId);
            const nodeId = providerNodeId(segment.nativeItemId);
-@@ -3212,7 +3216,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4437,7 +4441,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  runtimeRequestId: null,
                  checkpointScopeId: null,
                  startedAt: segment.startedAt,
@@ -2369,7 +2437,7 @@ index fb57edd9..f782705f 100644
                },
              });
            }
-@@ -3279,7 +3283,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4504,7 +4508,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                        status: completed ? "completed" : "running",
                        title: null,
                        startedAt: segment.startedAt,
@@ -2377,8 +2445,8 @@ index fb57edd9..f782705f 100644
 +                      completedAt: outputCompletedAt,
                        updatedAt: now,
                        type: "assistant_message",
-                       messageId,
-@@ -3307,7 +3311,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                       ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+@@ -4533,7 +4537,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                status: completed ? "completed" : "running",
                title: null,
                startedAt: segment.startedAt,
@@ -2387,7 +2455,7 @@ index fb57edd9..f782705f 100644
                updatedAt: now,
                type: "reasoning",
                text,
-@@ -3366,6 +3370,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4796,6 +4800,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            const closed =
              sourceMessageId === null ? undefined : stream.closedNamedSegments.get(sourceMessageId);
            // A new object, so a flush scheduled before the close stays a no-op.
@@ -2395,7 +2463,7 @@ index fb57edd9..f782705f 100644
            const segment: ActiveTextSegment =
              closed === undefined
                ? {
-@@ -3373,9 +3378,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4803,9 +4808,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                      sourceMessageId === null
                        ? `${context.nativeTurnId}:${kind}:${stream.nextSegment}`
                        : `${context.nativeTurnId}:${kind}:message:${sourceMessageId}`,
@@ -2407,7 +2475,7 @@ index fb57edd9..f782705f 100644
                    emitted: false,
                    dirty: false,
                  }
-@@ -3412,7 +3418,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4842,7 +4848,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              // Agents may omit the first messageId; retain projected identity until the first later id.
              segment.sourceMessageId = sourceMessageId;
            }
@@ -2417,7 +2485,7 @@ index fb57edd9..f782705f 100644
            yield* publishTextSegment(context, kind);
          });
  
-@@ -3430,6 +3438,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4860,6 +4868,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              yield* closeTextStream(context, kind);
              segment = yield* openTextSegment(context, kind, messageId);
            }
@@ -2427,10 +2495,10 @@ index fb57edd9..f782705f 100644
            yield* publishTextSegment(context, kind);
          });
 diff --git a/packages/shared/package.json b/packages/shared/package.json
-index b1ffa038..66d84d44 100644
+index 5d605bbd65..2c4f41de9d 100644
 --- a/packages/shared/package.json
 +++ b/packages/shared/package.json
-@@ -631,6 +631,10 @@
+@@ -762,6 +762,10 @@
        "types": "./src/projectScriptsCopy.ts",
        "import": "./src/projectScriptsCopy.ts"
      },
@@ -2441,9 +2509,49 @@ index b1ffa038..66d84d44 100644
      "./orchestrationTimingCopy": {
        "types": "./src/orchestrationTimingCopy.ts",
        "import": "./src/orchestrationTimingCopy.ts"
+diff --git a/packages/shared/src/orchestrationV2Timeline.ts b/packages/shared/src/orchestrationV2Timeline.ts
+index 19907b38e0..c4f536227d 100644
+--- a/packages/shared/src/orchestrationV2Timeline.ts
++++ b/packages/shared/src/orchestrationV2Timeline.ts
+@@ -6,20 +6,28 @@ import type {
+   OrchestrationV2UserMessageInputIntent,
+ } from "@t3tools/contracts";
+ 
++/** Keeps usage and speed a provider turn reported earlier when a later update omits them. */
+ export function withPreviousProviderTurnUsage(
+   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+   next: OrchestrationV2ProviderTurn,
+ ): OrchestrationV2ProviderTurn {
+-  if (next.tokenUsage !== undefined) return next;
++  const current = turns.find((turn) => turn.id === next.id);
++  if (current === undefined) return next;
+   // OpenCode's final step report omits the context size if the session compacted after that step.
+-  if (
++  const omitsContextSize =
+     next.nativeTurnRef?.driver === "opencode" &&
+     next.completedAt !== null &&
+-    next.turnTokenUsage !== undefined
+-  )
+-    return next;
+-  const tokenUsage = turns.find((turn) => turn.id === next.id)?.tokenUsage;
+-  return tokenUsage === undefined ? next : { ...next, tokenUsage };
++    next.turnTokenUsage !== undefined;
++  const tokenUsage =
++    next.tokenUsage ?? (omitsContextSize ? undefined : current.tokenUsage);
++  const turnTokenUsage = next.turnTokenUsage ?? current.turnTokenUsage;
++  const throughput = next.throughput ?? current.throughput;
++  return {
++    ...next,
++    ...(tokenUsage === undefined ? {} : { tokenUsage }),
++    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
++    ...(throughput === undefined ? {} : { throughput }),
++  };
+ }
+ 
+ type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
 diff --git a/packages/shared/src/tokenThroughput.test.ts b/packages/shared/src/tokenThroughput.test.ts
 new file mode 100644
-index 00000000..bbe1a15a
+index 0000000000..bbe1a15adc
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.test.ts
 @@ -0,0 +1,338 @@
@@ -2787,7 +2895,7 @@ index 00000000..bbe1a15a
 +});
 diff --git a/packages/shared/src/tokenThroughput.ts b/packages/shared/src/tokenThroughput.ts
 new file mode 100644
-index 00000000..5c42f18d
+index 0000000000..5c42f18d47
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.ts
 @@ -0,0 +1,425 @@

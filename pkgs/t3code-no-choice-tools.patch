@@ -1,8 +1,8 @@
-diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-index 8804a1b..4449a15 100644
---- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-+++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
-@@ -1593,6 +1593,8 @@ export class CodexAppServerClientFactory extends Context.Service<
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 97cb3f5eb7..e69a94eb7f 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -1748,6 +1748,8 @@ type CodexSubAgentActivityItem = Extract<
  /** MCP startup grace in milliseconds; the 1 s default excludes cold npx/uvx servers from the first model request. */
  export const CODEX_THREAD_CONFIG = {
    "tools.update_plan.enabled": true,
@@ -11,24 +11,121 @@ index 8804a1b..4449a15 100644
    mcp_optional_startup_grace_ms: 10_000,
    // Tool calls stop waiting on the detailed reasoning summary. Codex applies it only to its
    // built-in OpenAI provider and sends each summary section whole, not as token deltas.
+diff --git a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+index 69603383ad..a69391eb96 100644
+--- a/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts
+@@ -116,7 +116,9 @@ const mcpRules = [
+   rule("t3-code-c26f2f1fb6fbbcc2_*", "*", "allow"),
+   rule("t3u-*", "*", "deny"),
+ ];
+-const t3Rules = [rule("*", "*", "allow"), ...mcpRules];
++const noQuestions = rule("question", "*", "deny");
++const openRules = [rule("*", "*", "allow"), ...mcpRules];
++const t3Rules = [...openRules, noQuestions];
+ const buildPaths = [
+   rule("external_directory", "/home/.local/share/opencode/tool-output/*", "allow"),
+ ];
+@@ -126,6 +128,7 @@ const supervisedRules = [
+   rule("external_directory", "*", "ask"),
+   ...buildPaths,
+   ...mcpRules,
++  noQuestions,
+ ];
+ const sessionInfo = (ov: Record<string, unknown> = {}) => ({
+   id: SESSION,
+@@ -770,6 +773,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+         rule("edit", "*", "deny"),
+         ...planPaths,
+         ...mcpRules,
++        noQuestions,
+       ];
+       const planAgents = {
+         ...agentList,
+@@ -1479,7 +1483,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+         ...req("session.update", { sessionID: SESSION, permissions: supervisedRules }),
+         ...req("session.update", {
+           sessionID: CHILD,
+-          permissions: [...supervisedRules.slice(0, 3), ...mcpRules],
++          permissions: [...supervisedRules.slice(0, 3), ...mcpRules, noQuestions],
+         }),
+         ...promptSeq(),
+         execOk(),
+@@ -2911,6 +2915,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+             rule("t3-code_*", "*", "deny"),
+             rule("t3-code-*", "*", "deny"),
+             rule("t3u-*", "*", "deny"),
++            noQuestions,
+           ],
+         }),
+         ...promptSeq(),
+@@ -3013,12 +3018,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+         req("session.update", {
+           sessionID: SESSION,
+           permissions: [
+-            ...t3Rules,
++            ...openRules,
+             ...[
+               ...servers.map((s) => rule(`${uMcp(s)}_*`, "*", "allow")),
+               ...stale.map((s) => rule(`${uMcp(s)}_*`, "*", "deny")),
+             ].toSorted((x, y) => x.action.length - y.action.length),
+             ...disabled.map((s) => rule("skill", s, "deny")),
++            noQuestions,
+           ],
+         });
+       const addMcp = (s: string) =>
+@@ -3096,10 +3102,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+             ...req("session.update", {
+               sessionID: SESSION,
+               permissions: [
+-                ...t3Rules,
++                ...openRules,
+                 ...servers
+                   .map((s) => rule(`${uMcp(s)}_*`, "*", "allow"))
+                   .toSorted((x, y) => x.action.length - y.action.length),
++                noQuestions,
+               ],
+             }),
+             ...servers.flatMap((s) =>
+@@ -3846,6 +3853,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
+               rule("t3-code-*", "*", "deny"),
+               rule("t3-code-7c81f4ba96860743_*", "*", "allow"),
+               rule("t3u-*", "*", "deny"),
++              noQuestions,
+             ],
+           }),
+           ...req("session.move", { sessionID: FORK, directory: target }),
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index a738747..fb57edd 100644
+index d2ccb2c5ce..2ac76b4774 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -2871,7 +2871,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -4083,7 +4083,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
                },
                terminal: clientTerminals !== undefined,
 -              elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
 +              ...(flavor.onUrlElicitation ? { elicitation: { url: {} } } : {}),
+               ...(advertisePromptSuggestions ? { session: { promptSuggestions: {} } } : {}),
                ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
              },
-             clientInfo: { name: "t3-code", version: "0.0.0" },
+diff --git a/packages/provider-opencode/src/server/adapter.test.ts b/packages/provider-opencode/src/server/adapter.test.ts
+index 83251c7580..f9f11ebac6 100644
+--- a/packages/provider-opencode/src/server/adapter.test.ts
++++ b/packages/provider-opencode/src/server/adapter.test.ts
+@@ -2970,7 +2970,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
+       bash: "ask",
+       doom_loop: "ask",
+       unknown_plugin_tool: "ask",
+-      question: "allow",
++      question: "deny",
+     });
+     checkPerms(rOf("auto-accept-edits"), { edit: "allow", bash: "ask" });
+     checkPerms(full, { bash: "allow", edit: "allow" });
 diff --git a/packages/provider-opencode/src/server/adapter.ts b/packages/provider-opencode/src/server/adapter.ts
-index 18d9ae8..d20b8d4 100644
+index 8bb2e0bf85..adc731075e 100644
 --- a/packages/provider-opencode/src/server/adapter.ts
 +++ b/packages/provider-opencode/src/server/adapter.ts
-@@ -627,7 +627,6 @@ export function openCodePermissionRequestKind(
+@@ -703,7 +703,6 @@ export function openCodePermissionRequestKind(
  }
  
  const OPENCODE_ALWAYS_ALLOWED_PERMISSIONS = [
@@ -36,7 +133,7 @@ index 18d9ae8..d20b8d4 100644
    "read",
    "glob",
    "grep",
-@@ -670,6 +669,7 @@ export function openCodePermissionRules(
+@@ -760,6 +759,7 @@ function openCodeRuntimePermissionRules(
      return [
        { permission: "*", pattern: "*", action: "allow" },
        { permission: "external_directory", pattern: "*", action: "allow" },
@@ -44,7 +141,7 @@ index 18d9ae8..d20b8d4 100644
      ];
    }
  
-@@ -750,6 +750,7 @@ export function openCodePermissionRules(
+@@ -840,6 +840,7 @@ function openCodeRuntimePermissionRules(
      });
    }
  
@@ -53,13 +150,13 @@ index 18d9ae8..d20b8d4 100644
  }
  
 diff --git a/packages/provider-opencode/src/server/v2/adapter.ts b/packages/provider-opencode/src/server/v2/adapter.ts
-index 3769555..bd53ae8 100644
+index d96fa6a643..2a52c2f407 100644
 --- a/packages/provider-opencode/src/server/v2/adapter.ts
 +++ b/packages/provider-opencode/src/server/v2/adapter.ts
-@@ -477,6 +477,7 @@ const sessionRules = (
-   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
-   ...paths,
-   ...(disableT3SystemPrompt ? denyT3McpRules : mcpRules(mcpServerName)),
+@@ -463,6 +463,7 @@ const sessionRules = (
+     resource: name,
+     effect: "deny",
+   })),
 +  rule("question", "deny"),
  ];
  

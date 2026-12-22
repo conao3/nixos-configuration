@@ -1,16 +1,28 @@
 diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
-index 49109eb4..394b2bcb 100644
+index 7dfdd7df04..a364af4492 100644
 --- a/apps/web/src/components/Sidebar.logic.ts
 +++ b/apps/web/src/components/Sidebar.logic.ts
-@@ -916,6 +916,37 @@ export function resolveAdjacentThreadId<T>(input: {
-   return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
+@@ -10,6 +10,7 @@ import {
+   hasUnseenCompletion,
+   resolveThreadListStatus,
+   type ThreadListStatusInput,
++  type ThreadUnseenCompletionInput,
+   waitsOnlyOnUserAction,
+ } from "@t3tools/client-runtime/state/thread-status";
+ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+@@ -1135,6 +1136,41 @@ export function resolveAdjacentThreadId<T>(input: {
+   return threadIds[(currentIndex + step + threadIds.length) % threadIds.length] ?? null;
  }
  
 +export function isSidebarThreadAwaitingUser(
-+  thread: ThreadStatusInput & SidebarThreadStatusInput,
++  thread: ThreadListStatusInput & ThreadUnseenCompletionInput,
 +): boolean {
-+  const status = resolveSidebarThreadStatus(thread);
-+  return status === "input" || (status === "ready" && hasUnseenCompletion(thread));
++  const status = resolveThreadListStatus(thread);
++  return (
++    status === "input" ||
++    status === "action" ||
++    (status === "ready" && hasUnseenCompletion(thread))
++  );
 +}
 +
 +export function resolveAdjacentDoneThreadId<T>(input: {
@@ -37,25 +49,25 @@ index 49109eb4..394b2bcb 100644
 +  return null;
 +}
 +
- export type SidebarThreadStatus =
-   | "approval"
-   | "input"
+ /** What the window title says the open thread is doing, in the words its announcer uses. */
+ export function resolveWindowTitleThreadStatus(
+   thread: ThreadListStatusInput,
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index f8527d0d..d5ae0db1 100644
+index 00df0acc59..92420ce90f 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -97,6 +97,7 @@ import {
- } from "@t3tools/client-runtime/state/runtime";
+@@ -103,6 +103,7 @@ import {
  import { isElectron } from "../env";
+ import { groupIconColor } from "../projectIconColors";
  import {
 +  doneThreadTraversalDirectionFromCommand,
    resolveShortcutCommand,
    shortcutLabelForCommand,
    threadJumpCommandForIndex,
-@@ -194,7 +195,10 @@ import {
-   orderItemsByPreferredIds,
+@@ -214,7 +215,10 @@ import {
+   planSidebarGroupMove,
+   threadGroupDestinations,
    planSidebarThreadDrop,
-   reduceSidebarProjectScopeMenuState,
 +  isSidebarThreadAwaitingUser,
 +  resolveAdjacentDoneThreadId,
    resolveAdjacentThreadId,
@@ -63,11 +75,34 @@ index f8527d0d..d5ae0db1 100644
    resolveSidebarSweepKeys,
    resolveSidebarDropTarget,
    resolveSidebarDropVerb,
-@@ -2980,6 +2984,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -3621,7 +3625,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         platform: navigator.platform,
+         matchCommand: (candidate) =>
+           capture
+-            ? threadTraversalDirectionFromCommand(candidate) !== null
++            ? threadTraversalDirectionFromCommand(candidate) !== null ||
++              doneThreadTraversalDirectionFromCommand(candidate) !== null
+             : threadJumpIndexFromCommand(candidate) !== null,
+         readContext: () => threadShortcutContext(routeThreadRef),
+       });
+@@ -3641,7 +3646,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
+       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
+       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
+-      if (traversalDirection === null && jumpIndex === null) return;
++      const doneTraversalDirection = capture
++        ? doneThreadTraversalDirectionFromCommand(command)
++        : null;
++      if (traversalDirection === null && doneTraversalDirection === null && jumpIndex === null) {
++        return;
++      }
+       if (blockConfirmationShortcut(event)) return;
+       if (traversalDirection !== null) {
+         navigateToRowKey(
+@@ -3653,6 +3663,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
          );
          return;
        }
-+      const doneTraversalDirection = doneThreadTraversalDirectionFromCommand(command);
 +      if (doneTraversalDirection !== null) {
 +        const localLastVisitedAtById = useUiStateStore.getState().threadLastVisitedAtById;
 +        const composerDrafts = useComposerDraftStore.getState();
@@ -98,14 +133,14 @@ index f8527d0d..d5ae0db1 100644
 +        );
 +        return;
 +      }
-       const jumpIndex = threadJumpIndexFromCommand(command ?? "");
        if (jumpIndex === null) return;
        navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
+     };
 diff --git a/apps/web/src/components/files/BrowserDocumentFrame.tsx b/apps/web/src/components/files/BrowserDocumentFrame.tsx
-index 3270556f..b8fab7e4 100644
+index 2f09975708..7985c0b86e 100644
 --- a/apps/web/src/components/files/BrowserDocumentFrame.tsx
 +++ b/apps/web/src/components/files/BrowserDocumentFrame.tsx
-@@ -71,6 +71,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
+@@ -77,6 +77,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
    "navigation.forward",
    "thread.previous",
    "thread.next",
@@ -115,10 +150,10 @@ index 3270556f..b8fab7e4 100644
    ...MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
  ]);
 diff --git a/apps/web/src/keybindings.ts b/apps/web/src/keybindings.ts
-index f05067a2..cf07c941 100644
+index 869c08e87f..266d994c4f 100644
 --- a/apps/web/src/keybindings.ts
 +++ b/apps/web/src/keybindings.ts
-@@ -298,6 +298,14 @@ export function isThreadNavigationShortcut(
+@@ -470,6 +470,14 @@ export function isThreadNavigationShortcut(
    );
  }
  
@@ -134,26 +169,26 @@ index f05067a2..cf07c941 100644
    modifiers: ShortcutModifierStateLike,
    keybindings: ResolvedKeybindingsConfig,
 diff --git a/packages/contracts/src/keybindings.ts b/packages/contracts/src/keybindings.ts
-index eda5138b..1b26083d 100644
+index 1b5636653f..e06fe25098 100644
 --- a/packages/contracts/src/keybindings.ts
 +++ b/packages/contracts/src/keybindings.ts
-@@ -40,6 +40,8 @@ const THREAD_KEYBINDING_COMMANDS = [
-   "thread.editQueuedMessage",
-   "thread.previous",
-   "thread.next",
+@@ -44,6 +44,8 @@ const THREAD_KEYBINDING_COMMANDS = [
+   "thread.nextTurn",
+   "thread.recent.next",
+   "thread.recent.previous",
 +  "thread.previousDone",
 +  "thread.nextDone",
    "thread.copyReference",
+   "thread.toggleRead",
    "thread.settle",
-   "thread.pin",
 diff --git a/packages/shared/src/keybindings.ts b/packages/shared/src/keybindings.ts
-index 9a67264d..56a424d5 100644
+index 093c9ea23a..f8b5592bed 100644
 --- a/packages/shared/src/keybindings.ts
 +++ b/packages/shared/src/keybindings.ts
-@@ -127,6 +127,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
-   { key: "mod+o", command: "editor.openFavorite" },
-   { key: "mod+shift+[", command: "thread.previous" },
-   { key: "mod+shift+]", command: "thread.next" },
+@@ -165,6 +165,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
+   { key: "cmd+shift+]", command: "terminal.next", when: "terminalFocus && isMac" },
+   { key: "ctrl+tab", command: "thread.next", when: "isDesktop" },
+   { key: "ctrl+shift+tab", command: "thread.previous", when: "isDesktop" },
 +  { key: "alt+p", command: "thread.previousDone", when: "!terminalFocus" },
 +  { key: "alt+n", command: "thread.nextDone", when: "!terminalFocus" },
    { key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus" },
