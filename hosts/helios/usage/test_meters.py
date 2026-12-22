@@ -676,8 +676,25 @@ class ApiTests(unittest.TestCase):
                      boardHistory=[[collect.ms(self.stamp), 4, 1]])
         t3 = dict(time=self.stamp, period=86400000, running=1, done=2,
                   t3History=[[collect.ms(self.stamp), 1, 2]])
+        pick = {
+            "pickModelProvider": dict(
+                time=self.stamp, period=86400000, total=1, recentTotal=1, fallback=0,
+                keys=list(collect.PICK_PROVIDER_KEYS), totals=[0, 0, 1, 0, 0, 0],
+                recentTotals=[0, 0, 1, 0, 0, 0], topRoutes=[["opus-codex", 1]],
+                recentRoutes=[["opus-codex", 1]],
+                pickHistory=[[collect.ms(self.stamp), 0, 0, 1, 0, 0, 0]],
+            ),
+            "pickModelClass": dict(
+                time=self.stamp, period=86400000, total=1, recentTotal=1, fallback=0,
+                keys=list(collect.PICK_CLASS_KEYS), totals=[0, 1, 0, 0, 0, 0],
+                recentTotals=[0, 1, 0, 0, 0, 0], topRoutes=[["opus-codex", 1]],
+                recentRoutes=[["opus-codex", 1]],
+                pickHistory=[[collect.ms(self.stamp), 0, 1, 0, 0, 0, 0]],
+            ),
+        }
         with (patch("collect.fetch_board", side_effect=[{"board": board}, OSError(), OSError(), OSError()]),
               patch("collect.fetch_t3_threads", return_value={"t3Threads": t3}),
+              patch("collect.fetch_pick_model", return_value=pick),
               patch("collect.fetch_sysmon", side_effect=[online, offline, online, online]),
               patch("collect.read", return_value=dict(time=self.stamp, period=1, left=50)),
               patch("collect.update_browsers"), patch("collect.update_duet"),
@@ -1500,6 +1517,209 @@ class T3ThreadsTests(unittest.TestCase):
         self.assertEqual(eos_flip["eos"], [1, 0])
 
 
+class PickModelTests(unittest.TestCase):
+    stamp = "2026-12-22T12:30:00+00:00"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "pick-model"
+        (self.state / "peers").mkdir(parents=True)
+        self.provider_keys = ["nexus", "claude", "codex", "boundless", "gemini", "other"]
+        self.class_keys = ["fable", "opus", "sonnet", "haiku", "write", "other"]
+
+    @staticmethod
+    def event(timestamp, route, cls, fallback=None, ok=True):
+        entry = {
+            "timestamp": timestamp,
+            "result": {"ok": ok, "route": route, "class": cls},
+        }
+        if fallback is not None:
+            entry["decision"] = {"fallback": fallback}
+        return json.dumps(entry)
+
+    def write_history(self):
+        lines = [
+            "",
+            '{"timestamp": "2026-12-22T12:00:00+00:00", "result": {"ok": true, "rou',  # mid-append
+            self.event("2026-12-22T12:10:00+00:00", "sonnet-nexus", "sonnet", False),
+            self.event("2026-12-22T12:20:00+00:00", "opus-claude", "opus", True),
+            self.event("2026-12-22T11:20:00+00:00", "write-gemini", "write", False),
+            self.event("2026-12-21T15:05:00+00:00", "fable-codex", "fable", True),
+            self.event("2026-12-21T14:10:00+00:00", "haiku-boundless", "haiku", False),
+            self.event("2026-12-21T13:00:00+00:00", "proofread-gemini", "proofread", False),
+            self.event("2026-12-22T12:00:00+00:00", "custom", "weird", False),
+            # Outside the 24h window, failed, or malformed entries are ignored.
+            self.event("2026-12-21T12:59:59+00:00", "sonnet-nexus", "sonnet", False),
+            self.event("2026-12-22T12:30:01+00:00", "sonnet-nexus", "sonnet", False),
+            self.event("2026-12-22T12:15:00+00:00", "opus-codex", "opus", False, ok=False),
+            json.dumps({"timestamp": "2026-12-22T12:15:00+00:00", "result": {"ok": True, "route": "", "class": "opus"}}),
+            json.dumps({"timestamp": "2026-12-22T12:15:00+00:00", "result": {"ok": True, "route": "opus-codex", "class": ""}}),
+            json.dumps({"timestamp": "not-a-time", "result": {"ok": True, "route": "opus-codex", "class": "opus"}}),
+            json.dumps({"result": {"ok": True, "route": "opus-codex", "class": "opus"}}),
+            json.dumps(["not", "an", "object"]),
+        ]
+        (self.state / "route-history.jsonl").write_text("\n".join(lines) + "\n")
+        peers = [
+            self.event("2026-12-22T12:05:00+00:00", "haiku-gemini", "haiku", False),
+            self.event("2026-12-21T20:00:00+00:00", "sonnet-nexus", "sonnet"),
+        ]
+        (self.state / "peers" / "conao-nixos-eos.jsonl").write_text("\n".join(peers) + "\n")
+
+    def test_hourly_bins_provider_and_class_mapping(self):
+        self.write_history()
+        result = collect.fetch_pick_model(self.state, now_iso=self.stamp)
+        self.assertEqual(set(result), {"pickModelProvider", "pickModelClass"})
+        end_hour = collect.ms("2026-12-22T12:00:00+00:00")
+        start_hour = end_hour - 23 * 3600000
+
+        for key, keys, totals, recent, bins in (
+            ("pickModelProvider", self.provider_keys, [2, 1, 1, 1, 3, 1], [1, 1, 0, 0, 1, 1], {
+                0: [0, 0, 0, 0, 1, 0],
+                1: [0, 0, 0, 1, 0, 0],
+                2: [0, 0, 1, 0, 0, 0],
+                7: [1, 0, 0, 0, 0, 0],
+                22: [0, 0, 0, 0, 1, 0],
+                23: [1, 1, 0, 0, 1, 1],
+            }),
+            ("pickModelClass", self.class_keys, [1, 1, 2, 2, 2, 1], [0, 1, 1, 1, 0, 1], {
+                0: [0, 0, 0, 0, 1, 0],
+                1: [0, 0, 0, 1, 0, 0],
+                2: [1, 0, 0, 0, 0, 0],
+                7: [0, 0, 1, 0, 0, 0],
+                22: [0, 0, 0, 0, 1, 0],
+                23: [0, 1, 1, 1, 0, 1],
+            }),
+        ):
+            item = result[key]
+            self.assertEqual(item["time"], self.stamp)
+            self.assertEqual(item["period"], 86400000)
+            self.assertEqual(item["keys"], keys)
+            self.assertEqual(item["total"], 9)
+            self.assertEqual(item["recentTotal"], 4)
+            self.assertEqual(item["fallback"], 2)
+            self.assertEqual(item["totals"], totals)
+            self.assertEqual(item["recentTotals"], recent)
+            self.assertEqual(item["topRoutes"], [
+                ["sonnet-nexus", 2], ["custom", 1], ["fable-codex", 1], ["haiku-boundless", 1],
+            ])
+            self.assertEqual(item["recentRoutes"], [
+                ["custom", 1], ["haiku-gemini", 1], ["opus-claude", 1],
+            ])
+            history = item["pickHistory"]
+            self.assertEqual(len(history), 24)
+            self.assertEqual(history[0][0], start_hour)
+            self.assertEqual(history[-1][0], end_hour)
+            for i, row in enumerate(history):
+                self.assertEqual(len(row), 7)
+                self.assertEqual(row[0], start_hour + i * 3600000)
+                self.assertEqual(row[1:], bins.get(i, [0, 0, 0, 0, 0, 0]), (key, i))
+
+    def test_compaction_preserves_every_hour(self):
+        at = collect.ms(self.stamp)
+        start_hour = (at // 3600000) * 3600000 - 23 * 3600000
+        rows = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
+        rows[0][1] = 1
+        rows[23][6] = 2
+        item = dict(
+            time=self.stamp, period=86400000, total=3, recentTotal=2, fallback=0,
+            keys=self.provider_keys, totals=[1, 0, 0, 0, 0, 2], recentTotals=[0, 0, 0, 0, 0, 2],
+            topRoutes=[["sonnet-nexus", 2]], recentRoutes=[["sonnet-nexus", 2]],
+            pickHistory=rows,
+        )
+        compacted = collect.compact_item(item)
+        self.assertEqual(compacted["pickHistory"], rows)
+        self.assertEqual(len(compacted["pickHistory"]), 24)
+        # Flat non-zero rows would normally collapse; they must survive too.
+        flat = [[start_hour + i * 3600000, 1, 1, 0, 0, 0, 0] for i in range(24)]
+        self.assertEqual(collect.compact_item({**item, "pickHistory": flat})["pickHistory"], flat)
+
+    def test_keys_and_summary_strips_pick_history(self):
+        for key in ("pickModelProvider", "pickModelClass"):
+            self.assertIn(key, collect.ACTIVE_KEYS)
+            self.assertIn(key, collect.DIRECT_KEYS)
+            self.assertEqual(
+                collect.LOCAL_FIELDS[key],
+                ("total", "recentTotal", "fallback", "totals", "recentTotals", "topRoutes", "recentRoutes"),
+            )
+        self.assertIn("pickHistory", collect.HISTORY_KEYS)
+
+        self.write_history()
+        result = collect.fetch_pick_model(self.state, now_iso=self.stamp)
+        directory = self.root / "dashboard"
+        meters = directory / "meters"
+        meters.mkdir(parents=True)
+        for key, item in result.items():
+            (meters / f"{key}.json").write_text(json.dumps(item))
+        server = serve.DashboardServer(("127.0.0.1", 0), directory)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        client = http.client.HTTPConnection(*server.server_address, timeout=3)
+        self.addCleanup(client.close)
+
+        client.request("GET", "/summary.json")
+        summary = json.loads(client.getresponse().read())
+        for key in ("pickModelProvider", "pickModelClass"):
+            self.assertIn(key, summary["items"])
+            self.assertNotIn("pickHistory", summary["items"][key])
+            self.assertEqual(summary["items"][key]["total"], 9)
+        client.request("GET", "/changes?since=0")
+        changes = json.loads(client.getresponse().read())
+        for key in ("pickModelProvider", "pickModelClass"):
+            self.assertEqual(len(changes["items"][key]["pickHistory"]), 24)
+
+    def test_missing_state_dir_and_refresh_local(self):
+        with self.assertRaises(FileNotFoundError):
+            collect.fetch_pick_model(self.root / "missing-state", now_iso=self.stamp)
+        empty = self.root / "empty-state"
+        (empty / "peers").mkdir(parents=True)
+        with self.assertRaises(FileNotFoundError):
+            collect.fetch_pick_model(empty, now_iso=self.stamp)
+        # Peers alone are enough to count.
+        self.write_history()
+        (self.state / "route-history.jsonl").unlink()
+        peer_only = collect.fetch_pick_model(self.state, now_iso=self.stamp)
+        self.assertEqual(peer_only["pickModelProvider"]["total"], 2)
+        self.write_history()
+
+        result = collect.fetch_pick_model(self.state, now_iso=self.stamp)
+        dashboard = self.root / "local"
+        meters = dashboard / "meters"
+        meters.mkdir(parents=True)
+        for key in ("pickModelProvider", "pickModelClass"):
+            collect.refresh_local(dashboard, key, lambda key=key: result[key])
+            self.assertEqual(json.loads((meters / f"{key}.json").read_text())["total"], 9)
+
+        with patch("collect.sys.stderr"):
+            collect.refresh_local(
+                dashboard, "pickModelProvider",
+                lambda: collect.fetch_pick_model(self.root / "missing-state", now_iso=self.stamp)["pickModelProvider"],
+            )
+        errored = json.loads((meters / "pickModelProvider.json").read_text())
+        self.assertTrue(errored["error"])
+        self.assertEqual(errored["total"], 9)
+        self.assertNotIn("error", json.loads((meters / "pickModelClass.json").read_text()))
+
+        actions = collect.local_actions(dashboard)
+        self.assertEqual(len(actions), 4)
+        with patch("collect.sys.stderr"), patch("collect.fetch_pick_model", side_effect=FileNotFoundError("missing")):
+            actions[3]()
+        for key in ("pickModelProvider", "pickModelClass"):
+            self.assertTrue(json.loads((meters / f"{key}.json").read_text())["error"], key)
+        updated = {key: {**item, "total": 10} for key, item in result.items()}
+        with patch("collect.fetch_pick_model", return_value=updated) as fetch:
+            actions[3]()
+        fetch.assert_called_once_with()
+        for key in ("pickModelProvider", "pickModelClass"):
+            item = json.loads((meters / f"{key}.json").read_text())
+            self.assertEqual(item["total"], 10)
+            self.assertNotIn("error", item)
+
+
 class SplitTests(unittest.TestCase):
     def test_anchor_and_flat_runs(self):
         rows = [[t, 5, 10] for t in range(0, 11, 2)]
@@ -1537,7 +1757,11 @@ class SplitTests(unittest.TestCase):
             for field in collect.HISTORY_KEYS:
                 self.assertEqual(summary["items"][field], {"time": stamp, "period": 2})
                 published = json.loads((meters / f"{field}.json").read_text())
-                self.assertEqual(published[field], [rows[3], rows[5]])
+                # pickHistory has 24 fixed hourly rows and never compacts.
+                if field == "pickHistory":
+                    self.assertEqual(published[field], rows)
+                else:
+                    self.assertEqual(published[field], [rows[3], rows[5]])
 
 
 class MeterFileTests(unittest.TestCase):
@@ -1738,47 +1962,78 @@ class MeterFileTests(unittest.TestCase):
         board = dict(time=self.stamp, period=1000, open=1, running=0, blocked=0, boardHistory=[[self.at, 1, 0]])
         t3 = dict(time=self.stamp, period=86400000, running=1, done=2, t3History=[[self.at, 1, 2]])
         dots = dict(time=self.stamp, jobs=0, capacity=6, running=True)
+        pick = {
+            "pickModelProvider": dict(
+                time=self.stamp, period=86400000, total=1, recentTotal=1, fallback=0,
+                keys=list(collect.PICK_PROVIDER_KEYS), totals=[0, 0, 1, 0, 0, 0],
+                recentTotals=[0, 0, 1, 0, 0, 0], topRoutes=[["opus-codex", 1]],
+                recentRoutes=[["opus-codex", 1]],
+                pickHistory=[[self.at, 0, 0, 1, 0, 0, 0]],
+            ),
+            "pickModelClass": dict(
+                time=self.stamp, period=86400000, total=1, recentTotal=1, fallback=0,
+                keys=list(collect.PICK_CLASS_KEYS), totals=[0, 1, 0, 0, 0, 0],
+                recentTotals=[0, 1, 0, 0, 0, 0], topRoutes=[["opus-codex", 1]],
+                recentRoutes=[["opus-codex", 1]],
+                pickHistory=[[self.at, 0, 1, 0, 0, 0, 0]],
+            ),
+        }
 
-        def run(board, t3, dots):
+        def run(board, t3, dots, pick):
             before = self.files()
             with (patch("collect.fetch_board", side_effect=[board]) as fetch,
                   patch("collect.fetch_t3_threads", side_effect=[t3]) as fetch_t3,
-                  patch("collect.read", side_effect=[dots])):
+                  patch("collect.read", side_effect=[dots]),
+                  patch("collect.fetch_pick_model", side_effect=[pick]) as fetch_pick):
                 collect.main(["local-loop", str(self.root), "--once"])
             fetch.assert_called_once_with(meter_path=self.meters / "board.json")
             fetch_t3.assert_called_once_with(meter_path=self.meters / "t3Threads.json")
+            fetch_pick.assert_called_once_with()
             return {name for name, mtime in self.files().items() if before.get(name) != mtime}
 
         later = "2026-12-20T00:00:10+00:00"
-        everything = {"board.json", "t3Threads.json", "dots.json"}
-        self.assertEqual(run({"board": board}, {"t3Threads": t3}, dots), everything)
+        everything = {"board.json", "t3Threads.json", "dots.json",
+                      "pickModelProvider.json", "pickModelClass.json"}
+        self.assertEqual(run({"board": board}, {"t3Threads": t3}, dots, pick), everything)
         next_board = {**board, "time": later}
         next_t3 = {**t3, "time": later}
         next_dots = {**dots, "time": later}
-        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), set())
+        next_pick = {key: {**item, "time": later} for key, item in pick.items()}
+        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), set())
         for field in ("open", "running", "blocked"):
             changed = {**next_board, field: 5}
-            self.assertEqual(run({"board": changed}, {"t3Threads": next_t3}, next_dots), {"board.json"}, field)
-            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"board.json"}, field)
+            self.assertEqual(run({"board": changed}, {"t3Threads": next_t3}, next_dots, next_pick), {"board.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"board.json"}, field)
         for field in ("running", "done"):
             changed = {**next_t3, field: 5}
-            self.assertEqual(run({"board": next_board}, {"t3Threads": changed}, next_dots), {"t3Threads.json"}, field)
-            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"t3Threads.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": changed}, next_dots, next_pick), {"t3Threads.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"t3Threads.json"}, field)
         for field, value in (("jobs", 2), ("capacity", 5), ("running", False)):
-            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, {**next_dots, field: value}), {"dots.json"}, field)
-            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), {"dots.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, {**next_dots, field: value}, next_pick), {"dots.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"dots.json"}, field)
+        for field, value in (("total", 2), ("recentTotal", 2), ("fallback", 1), ("topRoutes", [["write-gemini", 1]])):
+            changed = {"pickModelProvider": {**next_pick["pickModelProvider"], field: value},
+                       "pickModelClass": next_pick["pickModelClass"]}
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, changed), {"pickModelProvider.json"}, field)
+            self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"pickModelProvider.json"}, field)
         self.write("board", next_board, age=59)
         self.write("t3Threads", next_t3, age=59)
         self.write("dots", next_dots, age=61)
+        self.write("pickModelProvider", next_pick["pickModelProvider"], age=59)
+        self.write("pickModelClass", next_pick["pickModelClass"], age=59)
         final = "2026-12-20T00:01:10+00:00"
-        self.assertEqual(run({"board": {**board, "time": final}}, {"t3Threads": {**t3, "time": final}}, {**dots, "time": final}), {"dots.json"})
+        final_pick = {key: {**item, "time": final} for key, item in next_pick.items()}
+        self.assertEqual(run({"board": {**board, "time": final}}, {"t3Threads": {**t3, "time": final}}, {**dots, "time": final}, final_pick), {"dots.json"})
         self.assertEqual(self.read("dots")["time"], final)
-        self.assertEqual(run(OSError(), OSError(), OSError()), everything)
-        self.assertTrue(self.read("board")["error"] and self.read("t3Threads")["error"] and self.read("dots")["error"])
-        self.assertEqual(run(OSError(), OSError(), OSError()), set())
-        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots), everything)
+        self.assertEqual(run(OSError(), OSError(), OSError(), OSError()), everything)
+        for key in ("board", "t3Threads", "dots", "pickModelProvider", "pickModelClass"):
+            self.assertTrue(self.read(key)["error"], key)
+        self.assertEqual(run(OSError(), OSError(), OSError(), OSError()), set())
+        self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), everything)
         self.assertNotIn("error", self.read("board"))
         self.assertNotIn("error", self.read("t3Threads"))
+        self.assertNotIn("error", self.read("pickModelProvider"))
+        self.assertNotIn("error", self.read("pickModelClass"))
 
     def test_board_keeps_recorded_live_points(self):
         history, meter = self.root / "history.json", self.meters / "board.json"
@@ -2132,9 +2387,10 @@ class DashboardTests(unittest.TestCase):
         self.write_meters(**{field: (10 + i, {"time": stamp, field: [[1, 2]]})
                              for i, field in enumerate(collect.HISTORY_KEYS)})
         response, body = self.request("/summary.json")
-        self.assertEqual(json.loads(body), {"ver": "17", "at": stamp,
+        version = str(9 + len(collect.HISTORY_KEYS))  # Meters 10..(9+n) ns are the only versions.
+        self.assertEqual(json.loads(body), {"ver": version, "at": stamp,
                                             "items": {field: {"time": stamp} for field in collect.HISTORY_KEYS}})
-        self.assertEqual(response.headers["ETag"], '"17"')
-        response, body = self.request("/summary.json", **{"If-None-Match": '"17"'})
+        self.assertEqual(response.headers["ETag"], f'"{version}"')
+        response, body = self.request("/summary.json", **{"If-None-Match": f'"{version}"'})
         self.assertEqual((response.status, body), (304, b""))
         self.assertEqual(json.loads(self.request("/meters/history.json")[1])["history"], [[1, 2]])

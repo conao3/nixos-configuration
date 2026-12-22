@@ -326,6 +326,125 @@ def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos
     return {"t3Threads": item}
 
 
+PICK_MODEL_STATE_DIR = Path.home() / ".local/state/pick-model"
+PICK_PROVIDER_KEYS = ("nexus", "claude", "codex", "boundless", "gemini", "other")
+PICK_CLASS_KEYS = ("fable", "opus", "sonnet", "haiku", "write", "other")
+PICK_CLASS_ALIASES = {"proofread": "write"}
+
+
+def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
+    """Count pick-model routing decisions from Helios and its peers, bucketed
+    into the last 24 whole UTC hours."""
+    root = Path(state_dir)
+    paths = []
+    history = root / "route-history.jsonl"
+    if history.is_file():
+        paths.append(history)
+    peers = root / "peers"
+    if peers.is_dir():
+        paths.extend(sorted(peers.glob("*.jsonl")))
+    if not paths:
+        raise FileNotFoundError(root)
+
+    stamp = now_iso if now_iso is not None else now()
+    at = ms(stamp)
+    end_hour = (at // 3600000) * 3600000
+    start_hour = end_hour - 23 * 3600000
+    provider_bins = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
+    class_bins = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
+    total = recent_total = fallback = 0
+    provider_totals = [0] * 6
+    provider_recent = [0] * 6
+    class_totals = [0] * 6
+    class_recent = [0] * 6
+    route_counts = Counter()
+    recent_route_counts = Counter()
+
+    for path in paths:
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            # A live writer can be mid-append, so every line is parsed on its own.
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            result = entry.get("result")
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                continue
+            route = result.get("route")
+            if not isinstance(route, str) or not route:
+                continue
+            if not isinstance(result.get("class"), str) or not result["class"]:
+                continue
+            try:
+                ev_ms = ms(entry["timestamp"])
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                continue
+            if not start_hour <= ev_ms <= at:
+                continue
+            raw_prov = route.split("-", 1)[1].lower() if "-" in route else route.lower()
+            prov = raw_prov if raw_prov in PICK_PROVIDER_KEYS[:-1] else "other"
+            raw_cls = str(result.get("class") or "").lower()
+            cls = PICK_CLASS_ALIASES.get(raw_cls, raw_cls)
+            cls = cls if cls in PICK_CLASS_KEYS[:-1] else "other"
+            p, c = PICK_PROVIDER_KEYS.index(prov), PICK_CLASS_KEYS.index(cls)
+            idx = min(23, (ev_ms - start_hour) // 3600000)
+            provider_bins[idx][p + 1] += 1
+            class_bins[idx][c + 1] += 1
+            provider_totals[p] += 1
+            class_totals[c] += 1
+            route_counts[route] += 1
+            total += 1
+            if (entry.get("decision") or {}).get("fallback"):
+                fallback += 1
+            if at - 3600000 <= ev_ms <= at:
+                recent_total += 1
+                provider_recent[p] += 1
+                class_recent[c] += 1
+                recent_route_counts[route] += 1
+
+    top_routes = [[route, count] for route, count
+                  in sorted(route_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]]
+    recent_routes = [[route, count] for route, count
+                     in sorted(recent_route_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3]]
+    return {
+        "pickModelProvider": {
+            "time": stamp,
+            "period": 86400000,
+            "total": total,
+            "recentTotal": recent_total,
+            "fallback": fallback,
+            "keys": list(PICK_PROVIDER_KEYS),
+            "totals": provider_totals,
+            "recentTotals": provider_recent,
+            "topRoutes": top_routes,
+            "recentRoutes": recent_routes,
+            "pickHistory": provider_bins,
+        },
+        "pickModelClass": {
+            "time": stamp,
+            "period": 86400000,
+            "total": total,
+            "recentTotal": recent_total,
+            "fallback": fallback,
+            "keys": list(PICK_CLASS_KEYS),
+            "totals": class_totals,
+            "recentTotals": class_recent,
+            "topRoutes": top_routes,
+            "recentRoutes": recent_routes,
+            "pickHistory": class_bins,
+        },
+    }
+
+
 SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
 SYSMON_GIST_ID = "f6cf98f8e322b653534ac9af2e1eb38b"
 SYSMON_KEYS = ("eosMem", "eosCpu", "heliosMem", "heliosCpu")
@@ -1160,12 +1279,13 @@ ACTIVE_KEYS = {
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
+    "pickModelProvider", "pickModelClass",
     *CF_KEYS,
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
 }
 
 
-DIRECT_KEYS = {*SYSMON_KEYS, "dots", "board", "t3Threads"}
+DIRECT_KEYS = {*SYSMON_KEYS, "dots", "board", "t3Threads", "pickModelProvider", "pickModelClass"}
 FETCH_ERRORS = (
     OSError,
     HTTPException,
@@ -1228,7 +1348,7 @@ def _update_groups(state, groups, fetch):
                 items[key]["error"] = True
 
 
-HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory", "boardHistory", "t3History")
+HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory", "boardHistory", "t3History", "pickHistory")
 
 
 def compact_history(rows, start, paired=False):
@@ -1271,10 +1391,13 @@ def compact_item(item):
             pass  # Publish legacy readings unchanged if their window is unknown.
         else:
             for field in HISTORY_KEYS:
-                if field in item:
-                    published[field] = compact_history(
-                        item[field], start, paired=field in ("boardHistory", "t3History")
-                    )
+                # pickHistory is 24 fixed hourly rows and is already small; only
+                # HISTORY_KEYS membership makes the server strip it from summaries.
+                if field == "pickHistory" or field not in item:
+                    continue
+                published[field] = compact_history(
+                    item[field], start, paired=field in ("boardHistory", "t3History")
+                )
     return published
 
 
@@ -1396,6 +1519,7 @@ def update(widget, output, script):
     jobs[("dots",)] = lambda: {"dots": read("dots", None)}
     jobs[("board",)] = fetch_board
     jobs[("t3Threads",)] = lambda: fetch_t3_threads(meter_path=output.parent / "meters/t3Threads.json")
+    jobs[("pickModelProvider", "pickModelClass")] = fetch_pick_model
     jobs[SYSMON_KEYS] = fetch_sysmon
     state = json.loads(output.read_text()) if output.exists() else {"items": {}}
     items = state["items"]
@@ -1481,6 +1605,8 @@ LOCAL_FIELDS = {
     "board": ("open", "running", "blocked"),
     "t3Threads": ("running", "done", "helios", "eos", "eosOffline"),
     "dots": ("jobs", "capacity", "running"),
+    "pickModelProvider": ("total", "recentTotal", "fallback", "totals", "recentTotals", "topRoutes", "recentRoutes"),
+    "pickModelClass": ("total", "recentTotal", "fallback", "totals", "recentTotals", "topRoutes", "recentRoutes"),
 }
 LOCAL_HEARTBEAT_SECONDS = 60
 
@@ -1512,9 +1638,23 @@ def local_actions(dashboard):
     def t3():
         return fetch_t3_threads(meter_path=dashboard / "meters/t3Threads.json")["t3Threads"]
 
+    def pick_model():
+        # One read of the shared state serves both meters.
+        try:
+            result = fetch_pick_model()
+        except FETCH_ERRORS as exc:
+            def failed():
+                raise exc
+            for key in ("pickModelProvider", "pickModelClass"):
+                refresh_local(dashboard, key, failed)
+            return
+        for key in ("pickModelProvider", "pickModelClass"):
+            refresh_local(dashboard, key, lambda key=key: result[key])
+
     return [lambda: refresh_local(dashboard, "board", board),
             lambda: refresh_local(dashboard, "t3Threads", t3),
-            lambda: refresh_local(dashboard, "dots", lambda: read("dots", None))]
+            lambda: refresh_local(dashboard, "dots", lambda: read("dots", None)),
+            pick_model]
 
 
 def every(interval, action):
@@ -1752,10 +1892,11 @@ def main(argv=None):
         for action in local_actions(args.dashboard):
             action()
     else:
-        board_action, t3_action, dots_action = local_actions(args.dashboard)
+        board_action, t3_action, dots_action, pick_action = local_actions(args.dashboard)
         run_every(args.interval, [
             (args.interval, board_action),
             (args.interval, t3_action),
+            (args.interval, pick_action),
             (args.dots_interval, dots_action),
         ])
 
