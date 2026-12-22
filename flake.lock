@@ -2008,26 +2008,6 @@
         "type": "github"
       }
     },
-    "nix-claude-code": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797627656,
-        "narHash": "sha256-f1y6h4bf14d5NWDjZH4wmFc3UEvhcX0rBP8GyOKpcFY=",
-        "owner": "ryoppippi",
-        "repo": "nix-claude-code",
-        "rev": "f1f389bd786dd5e2c55a831d2cb5a59bccdf80be",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ryoppippi",
-        "repo": "nix-claude-code",
-        "type": "github"
-      }
-    },
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
@@ -3050,7 +3030,6 @@
         "keg": "keg",
         "llm-agents": "llm-agents",
         "nix-agents": "nix-agents",
-        "nix-claude-code": "nix-claude-code",
         "nix-darwin": "nix-darwin",
         "nix-flakes": "nix-flakes",
         "nix-index-database": "nix-index-database",
