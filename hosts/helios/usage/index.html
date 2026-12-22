@@ -693,9 +693,7 @@
       },
       cfR2Sub: {
         kind: "quota",
-        lowBalance: true,
-        unknownReset: "月間 10 GB 無料 (超過課金)",
-        about: "Cloudflare R2 (Sub) の標準ストレージ無料枠 (10 GB / 月、超過分は自動課金)。残り 20% 未満 (8 GB 超) で赤表示",
+        about: "Cloudflare R2 (Sub) の月間無料枠 (10 GB-月、毎月 UTC 1 日リセット、超過分は自動課金)。均等ペースを下回ると赤表示",
       },
       cfAiMain: {
         kind: "quota",
@@ -1214,8 +1212,11 @@
         const [remaining, limit] = spec.credits.map((field) => d[field]);
         extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} ${spec.creditsUnit || "クレジット"}`);
       } else if (Number.isFinite(d.limitGb) && Number.isFinite(d.usedGb)) {
-        extra.push(`残り ${Math.max(0, d.limitGb - d.usedGb).toFixed(2)} / ${d.limitGb} GB` +
-          (Number.isFinite(d.objects) ? ` (${d.objects.toLocaleString("en-US")} 件)` : ""));
+        const cur = Number.isFinite(d.currentGb)
+          ? ` (現在 ${d.currentGb.toFixed(2)} GB` +
+            (Number.isFinite(d.objects) && d.objects > 0 ? `、${d.objects.toLocaleString("en-US")} 件` : "") + ")"
+          : Number.isFinite(d.objects) ? ` (${d.objects.toLocaleString("en-US")} 件)` : "";
+        extra.push(`残り ${Math.max(0, d.limitGb - d.usedGb).toFixed(2)} / ${d.limitGb} GB-月${cur}`);
       } else if (d.limit) extra.push(`残り ${dollars(d.limit - d.used)} / $${d.limit}`);
       if (Number.isFinite(d.limitHours) && Number.isFinite(d.usedHours)) {
         const runs = Number.isFinite(d.runs) ? ` (当月 ${d.runs} 回)` : "";

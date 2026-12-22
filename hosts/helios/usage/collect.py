@@ -760,9 +760,9 @@ def fetch_cloudflare_account(label, profile, account_id, include_r2=False, confi
         " filter: {datetime_geq: $dayStart, datetime_leq: $dayEnd}) { sum { requests } }"
         " aiInferenceAdaptiveGroups(limit: 1,"
         " filter: {datetime_geq: $dayStart, datetime_leq: $dayEnd}) { sum { totalNeurons } }"
-        + (" r2StorageAdaptiveGroups(limit: 1,"
+        + (" r2StorageAdaptiveGroups(limit: 500, orderBy: [date_ASC],"
            " filter: {datetime_geq: $monthStart, datetime_leq: $dayEnd})"
-           " { max { payloadSize metadataSize objectCount } }" if include_r2 else "")
+           " { dimensions { date bucketName } max { payloadSize metadataSize objectCount } }" if include_r2 else "")
         + " } } }"
     )
     body = {"query": query, "variables": {
@@ -805,15 +805,25 @@ def fetch_cloudflare_account(label, profile, account_id, include_r2=False, confi
         remaining=round(max(0.0, ai_limit - ai_used), 1), limit=ai_limit,
     )
     if include_r2:
-        used_bytes = max(0, int(value("r2StorageAdaptiveGroups", "max", "payloadSize") or 0)
-                         + int(value("r2StorageAdaptiveGroups", "max", "metadataSize") or 0))
-        used_gb = round(used_bytes / 1e9, 2)
+        month_reset, month_period = calendar_month(stamp)
+        days_in_month = max(1, round(month_period / 86400000))
+        daily_bytes, daily_objects = {}, {}
+        for row in accounts[0].get("r2StorageAdaptiveGroups") or []:
+            day = (row.get("dimensions") or {}).get("date") or ""
+            peak = row.get("max") or {}
+            size = max(0, int(peak.get("payloadSize") or 0) + int(peak.get("metadataSize") or 0))
+            objs = max(0, int(peak.get("objectCount") or 0))
+            daily_bytes[day] = daily_bytes.get(day, 0) + size
+            daily_objects[day] = daily_objects.get(day, 0) + objs
+        gb_month = round(sum(daily_bytes.values()) / 1e9 / days_in_month, 2)
+        today_str = current.strftime("%Y-%m-%d")
+        current_gb = round(daily_bytes.get(today_str, 0) / 1e9, 2)
+        objects = daily_objects.get(today_str, 0)
         limit_gb = 10.0
         samples[f"cfR2{label}"] = dict(
-            time=stamp, reset=None, period=30 * 86400000,
-            left=round(max(0.0, min(100.0, 100.0 * (limit_gb - used_gb) / limit_gb)), 2),
-            usedGb=used_gb, limitGb=limit_gb,
-            objects=max(0, int(value("r2StorageAdaptiveGroups", "max", "objectCount") or 0)),
+            time=stamp, reset=month_reset, period=month_period,
+            left=round(max(0.0, min(100.0, 100.0 * (limit_gb - gb_month) / limit_gb)), 2),
+            usedGb=gb_month, limitGb=limit_gb, currentGb=current_gb, objects=objects,
         )
     return samples
 

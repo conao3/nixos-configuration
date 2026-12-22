@@ -785,19 +785,23 @@ test("Cloudflare Workers and AI meters pace daily UTC resets with request and Ne
   }
 });
 
-test("Cloudflare R2 storage reports GB and objects against a fixed 20% threshold", () => {
+test("Cloudflare R2 GB-month uses monthly reset pace and reports current GB", () => {
+  const period = 31 * 24 * hour;
+  const reset = iso(end + period / 2);
   const meter = (left, props = {}) => page.buildMeters({
-    cfR2Sub: { ...sample, period: 30 * 24 * hour, reset: null, left, ...props },
+    cfR2Sub: { ...sample, period, reset, left, ...props },
   }).cfR2Sub;
-  const m = meter(50, { usedGb: 5, limitGb: 10, objects: 2371 });
-  assert.equal(m.value, "50%");
-  assert.equal(m.extra, "残り 5.00 / 10 GB (2,371 件)");
-  assert.equal(m.next, "月間 10 GB 無料 (超過課金)");
-  assert.equal(meter(20).tone, "var(--blue)");
-  assert.equal(meter(19.9).tone, "var(--red)");
-  assert.equal(guide(page.plot(m)), "");
-  assert.match(page.plot(meter(19.9)), /stroke="var\(--red\)"/);
-  assert.match(page.plot(meter(20)), /stroke="var\(--blue\)"/);
+  const m = meter(90.6, { usedGb: 0.94, limitGb: 10, currentGb: 0, objects: 0 });
+  assert.equal(m.value, "91%");
+  assert.equal(m.extra, "残り 9.06 / 10 GB-月 (現在 0.00 GB)");
+  assert.equal(m.next, page.fmt(reset) + " リセット");
+  const active = meter(70, { usedGb: 3, limitGb: 10, currentGb: 5, objects: 2371 });
+  assert.equal(active.extra, "残り 7.00 / 10 GB-月 (現在 5.00 GB、2,371 件)");
+  assert.equal(meter(50).tone, "var(--blue)");
+  assert.equal(meter(49.9).tone, "var(--red)");
+  assert(guide(page.plot(m)));
+  assert.match(page.plot(meter(49.9)), /stroke="var\(--red\)"/);
+  assert.match(page.plot(meter(50)), /stroke="var\(--blue\)"/);
   assert.doesNotMatch(page.cell(m), /<circle/);
 });
 
