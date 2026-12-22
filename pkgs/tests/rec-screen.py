@@ -277,23 +277,34 @@ class ClipboardAndWorkflowTests(unittest.TestCase):
             out_dir = tmp_path / "recs"
             state_path = tmp_path / "rec-screen.json"
 
+            created: list[dict[str, object]] = []
+
             class FakeFfmpeg:
                 pid = 424242
 
-                def __init__(self, cmd: list[str], **_kw: object) -> None:
+                def __init__(self, cmd: list[str], **kw: object) -> None:
                     self.cmd = cmd
                     self.output = pathlib.Path(cmd[-1])
+                    self.signals: list[int] = []
+                    created.append({"kwargs": kw, "proc": self})
 
                 def poll(self) -> int | None:
-                    return 0
+                    return None
+
+                def send_signal(self, sig: int) -> None:
+                    self.signals.append(sig)
 
                 def wait(self) -> int:
+                    # Simulate repeated Ctrl-C signals while finalizing; ffmpeg must get only one.
+                    os.kill(os.getpid(), rs.signal.SIGINT)
+                    os.kill(os.getpid(), rs.signal.SIGINT)
                     self.output.write_bytes(b"fake-mp4-bytes" * 100)
                     return 255
 
             buf = io.StringIO()
             with (
                 mock.patch("subprocess.Popen", side_effect=FakeFfmpeg),
+                mock.patch.object(rs, "verify_recording_playable", return_value=True),
                 mock.patch.object(rs, "copy_to_clipboard") as copy_mock,
                 mock.patch.object(rs, "notify"),
                 mock.patch.object(rs, "state_file_path", return_value=state_path),
@@ -310,11 +321,50 @@ class ClipboardAndWorkflowTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc, 0)
+            self.assertEqual(created[0]["kwargs"].get("start_new_session"), True)  # type: ignore[union-attr]
+            self.assertEqual(created[0]["kwargs"].get("stdin"), rs.subprocess.DEVNULL)  # type: ignore[union-attr]
+            self.assertEqual(created[0]["proc"].signals, [rs.signal.SIGINT])  # type: ignore[union-attr]
             self.assertFalse(state_path.exists())
             saved = rs.find_latest_recording(out_dir)
             self.assertIsNotNone(saved)
             copy_mock.assert_called_once_with(saved, as_path_text=False, display=mock.ANY)
             self.assertIn("copied file to clipboard", buf.getvalue())
+
+    def test_unplayable_recording_is_removed_and_not_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            out_dir = tmp_path / "recs"
+            state_path = tmp_path / "rec-screen.json"
+
+            class BrokenFfmpeg:
+                pid = 424243
+
+                def __init__(self, cmd: list[str], **_kw: object) -> None:
+                    self.output = pathlib.Path(cmd[-1])
+
+                def poll(self) -> int | None:
+                    return 0
+
+                def wait(self) -> int:
+                    # 48-byte truncated ftyp header without moov atom.
+                    self.output.write_bytes(b"\x00" * 48)
+                    return 255
+
+            with (
+                mock.patch("subprocess.Popen", side_effect=BrokenFfmpeg),
+                mock.patch.object(rs, "verify_recording_playable", return_value=False),
+                mock.patch.object(rs, "copy_to_clipboard") as copy_mock,
+                mock.patch.object(rs, "notify"),
+                mock.patch.object(rs, "state_file_path", return_value=state_path),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = rs.main(
+                    ["start", "-o", str(out_dir), "-g", "800x600+0+0", "--no-notify"]
+                )
+            self.assertNotEqual(rc, 0)
+            copy_mock.assert_not_called()
+            self.assertEqual(list(out_dir.glob("*.mp4")), [])
 
     def test_stale_state_file_is_cleaned(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
