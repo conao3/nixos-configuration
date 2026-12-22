@@ -107,10 +107,11 @@ let
       },
       subagents_enabled: false
     }' "${home}/.agents/.devin.conao3/config.json" > "$XDG_CONFIG_HOME/devin/config.json"
+    ${pkgs.coreutils}/bin/cat > "$scratch/prompt.txt"
     cd "$scratch/work"
     ${pkgs.coreutils}/bin/timeout --kill-after=3s 50s ${profileBin}/devin \
       --process-model in-process --permission-mode auto --model swe-2-1-medium \
-      --respect-workspace-trust false --verbosity 0 --prompt-file /dev/stdin --print
+      --respect-workspace-trust false --verbosity 0 --prompt-file "$scratch/prompt.txt" --print
   '';
 
   # The same title instructions as T3 Code's threadTitleInstructions. The

@@ -225,7 +225,7 @@ def again_new_prompt(task, host, harness, earlier):
     return f"{intro(task, host, harness)} The task's earlier thread {earlier} is archived or stopped with an error, and the task has a new reply from its creator or the board owner.{left} Do these steps in order.\n{steps(task, harness, REPLY)}"
 
 
-def route_task_class(task):
+def route_task_class(task, harness="t3"):
     root = task_root(task)
     channel = root.get("channel") or ""
     text = root.get("text") or ""
@@ -242,8 +242,10 @@ def route_task_class(task):
         f"board task {task}",
         "--classes",
         "fable,opus,sonnet,haiku",
-        "-",
     ]
+    if harness == "bb":
+        args += ["--harness", "bb", "--bb", BB]
+    args.append("-")
     routed = subprocess.run(args, input=body, capture_output=True, text=True)
     if routed.returncode != 0:
         raise ValueError(f"Task #{task} auto-routing failed: {(routed.stderr or routed.stdout).strip()}")
@@ -256,7 +258,7 @@ def route_task_class(task):
 
 
 def pick_model(task, labels, harness, skip=()):
-    cls = labels.get("model") or route_task_class(task)
+    cls = labels.get("model") or route_task_class(task, harness)
     args = [sys.executable, str(PICKER), "board", cls, "--harness", harness]
     for provider in skip:
         args += ["--skip-provider", provider]

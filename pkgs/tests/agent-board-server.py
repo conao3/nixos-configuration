@@ -275,6 +275,28 @@ class PickModelAutoRouteTest(unittest.TestCase):
         self.assertEqual(route_call.kwargs["input"], "Channel: work/demo\n\nSearch docs and summarize")
         self.assertEqual(board_call.args[0][2:], ["board", "sonnet", "--harness", "t3"])
 
+    def test_auto_routes_bb_harness_passes_bb_flags(self):
+        route_out = json.dumps({"class": "sonnet", "route": "sonnet-nexus"})
+        board_out = json.dumps({"route": "sonnet-nexus", "provider": "acp-opencode", "model": "nexus-fireworks/auto", "effort": "high"})
+        with (
+            mock.patch.object(self.server, "task_root", return_value={"channel": "work/demo", "text": "Update CI workflow", "labels": {}}),
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(
+                self.server.subprocess,
+                "run",
+                side_effect=[
+                    mock.Mock(returncode=0, stdout=route_out, stderr=""),
+                    mock.Mock(returncode=0, stdout=board_out, stderr=""),
+                ],
+            ) as run,
+        ):
+            result = self.server.pick_model(TASK, {}, "bb")
+        self.assertEqual(result, ["--provider", "acp-opencode", "--model", "nexus-fireworks/auto", "--reasoning-level", "high"])
+        vb.assert_called_once_with("label", TASK, "model=sonnet")
+        route_call, board_call = run.call_args_list
+        self.assertEqual(route_call.args[0][2:], ["route", "--source", "agent-board", "--title", f"board task {TASK}", "--classes", "fable,opus,sonnet,haiku", "--harness", "bb", "--bb", "bb", "-"])
+        self.assertEqual(board_call.args[0][2:], ["board", "sonnet", "--harness", "bb", "--bb", "bb"])
+
     def test_explicit_model_label_skips_auto_routing(self):
         board_out = json.dumps({"route": "opus-codex", "provider": "codex_agent001", "model": "gpt-6.3-astra", "effort": "medium", "option": "reasoningEffort=medium"})
         with (
