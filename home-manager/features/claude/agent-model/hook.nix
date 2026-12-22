@@ -16,6 +16,7 @@ pkgs.writeShellScript "agent-model-hook" ''
     end
     | .command = (.input.command // .input.CommandLine // "" | if type == "array" then join(" ") else tostring end)
   ')"
+  bb_spawn=""
   missing="$(printf '%s' "$normalized" | $jq -r '
     def blank: . == null or . == "";
     .input as $i
@@ -32,21 +33,24 @@ pkgs.writeShellScript "agent-model-hook" ''
   ')"
   if [ -z "$missing" ]; then
     command="$(printf '%s' "$normalized" | $jq -r '.command')"
-    if printf '%s\n' "$command" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[;&|(`[:space:]])bb[[:space:]]+thread[[:space:]]+spawn([[:space:]]|$)' \
+    if printf '%s\n' "$command" | ${pkgs.gnugrep}/bin/grep -Eq '(^|[;&|(`[:space:]])["'"'"']?(\$\{?BB_CLI\}?|[^[:space:]]*/bb|bb)["'"'"']?[[:space:]]+thread[[:space:]]+spawn([[:space:]]|$)' \
       && ! printf '%s\n' "$command" | ${pkgs.gnugrep}/bin/grep -Eq '[[:space:]]--model([[:space:]=]|$)'; then
       missing='bb thread spawn の `--model`'
+      bb_spawn=1
     fi
   fi
   [ -z "$missing" ] && exit 0
   tool_name="$(printf '%s' "$normalized" | $jq -r '.tool')"
   if [ "$tool_name" = "t3_thread_launch" ] || [ "$tool_name" = "create_threads" ]; then
     message="$missing を指定していないため止めた。新規スレッドは、ユーザーが別モデルを指定していない限り現在のスレッドと同じモデルで起動する (t3_thread_configure で確認したモデルを明示して呼び直す。notes/t3-code.md「選び方の規則」)。"
+  elif [ -n "$bb_spawn" ]; then
+    message="$missing を指定していないため止めた。子スレッドへの委任は \`delegate_task\` ツールか \`\"\$BB_CLI\" delegate spawn --prompt '<依頼>'\` を provider とモデルを省略して呼ぶ (\`pick-model route\` がモデルを選ぶ)。ユーザーがモデルを指定した場合は \`--provider\` と \`--model\` を明示して呼び直す。"
   else
     message="$missing を指定していないため止めた。ユーザーがモデルを指定していなければ、作業に合う能力クラスを notes/model-selection.md の表から選び (ブラウザ操作・読み取り・検索・定型作業は sonnet、件数の多い定型変換は haiku、判断・設計・実装は opus)、\`pick-model resolve <クラス>\` で決まるモデルを明示して呼び直す (notes/subagent.md「作業の分担」)。"
   fi
   case "$format" in
     agy)
-      if [ "$tool_name" != "t3_thread_launch" ] && [ "$tool_name" != "create_threads" ]; then
+      if [ "$tool_name" != "t3_thread_launch" ] && [ "$tool_name" != "create_threads" ] && [ -z "$bb_spawn" ]; then
         message="$message invoke_subagent の Model は、件数の多い定型変換なら flash_lite、読み取り・検索・ブラウザ操作なら flash、判断・設計・実装なら pro を選ぶ。"
       fi
       $jq -nc --arg m "$message" '{decision: "deny", reason: $m}'
