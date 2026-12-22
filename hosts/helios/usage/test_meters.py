@@ -451,24 +451,40 @@ class ApiTests(unittest.TestCase):
                          "usedPercent": 0.03729467}, "rollingWindow": rolling},
             {"nexusPlans": plans},
         ]
-        return collect.fetch_nexus()["nexus"]
+        return collect.fetch_nexus()
 
     def test_nexus_windows_and_cancellation(self):
         active = self.nexus(None, [{"state": "ACTIVE", "endTime": None}])
-        self.assertEqual(active, dict(time=self.stamp, left=99.96, period=8 * 86400000,
-                                      reset="2026-12-28T00:00:00Z"))
-        cancel = self.nexus({"usedPercent": 12.34, "endTime": self.stamp}, [
+        self.assertEqual(active["nexus"], dict(time=self.stamp, left=99.96, period=8 * 86400000,
+                                               reset="2026-12-28T00:00:00Z"))
+        self.assertEqual(active["nexusFiveHour"], dict(time=self.stamp, left=100.0,
+                                                       period=5 * 3600000, reset=None))
+        cancel_res = self.nexus({
+            "usedPercent": 12.34,
+            "startTime": "2026-12-21T22:00:00Z",
+            "endTime": "2026-12-22T03:00:00Z",
+        }, [
             {"state": "ENDED"}, {"state": "PENDING"},
             {"state": "CANCELING", "endTime": self.stamp},
         ])
+        cancel = cancel_res["nexus"]
         self.assertEqual(cancel["short"], 87.66)
-        self.assertEqual(cancel["shortReset"], self.stamp)
+        self.assertEqual(cancel["shortReset"], "2026-12-22T03:00:00Z")
         self.assertEqual(cancel["end"], self.stamp)
+        self.assertEqual(cancel_res["nexusFiveHour"], dict(
+            time=self.stamp, left=87.66, period=5 * 3600000,
+            reset="2026-12-22T03:00:00Z", end=self.stamp,
+        ))
         partial = self.nexus({"usedPercent": 102}, [], start=None)
-        self.assertEqual(partial["short"], 0)
-        self.assertNotIn("shortReset", partial)
-        self.assertEqual(partial["period"], 30 * 86400000)
-        self.assertNotIn("short", self.nexus({"usedPercent": float("nan")}, []))
+        self.assertEqual(partial["nexus"]["short"], 0)
+        self.assertNotIn("shortReset", partial["nexus"])
+        self.assertEqual(partial["nexus"]["period"], 30 * 86400000)
+        self.assertEqual(partial["nexusFiveHour"], dict(
+            time=self.stamp, left=0, period=5 * 3600000, reset=None,
+        ))
+        nan_res = self.nexus({"usedPercent": float("nan")}, [])
+        self.assertNotIn("short", nan_res["nexus"])
+        self.assertEqual(nan_res["nexusFiveHour"]["left"], 100.0)
 
     @patch("collect.gcp_access_token", return_value="token")
     def test_gcp_pending_only_for_missing_table(self, token):
@@ -654,7 +670,7 @@ class ApiTests(unittest.TestCase):
             f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
-        keys = ("boundlessRate", "boundlessBucket", "nexus", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
+        keys = ("boundlessRate", "boundlessBucket", "nexus", "nexusFiveHour", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
         keys += ("xcodeCloud", "vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
         retired = ("boundlessDay", "boundlessHour")
@@ -1857,7 +1873,7 @@ class MeterFileTests(unittest.TestCase):
                 return result
             raise OSError("cf" + label)
 
-        fetchers = dict(fetch_nexus="nexus", fetch_vercel_gateway="vercelGateway", fetch_modal="modal",
+        fetchers = dict(fetch_vercel_gateway="vercelGateway", fetch_modal="modal",
                         fetch_elevenlabs="elevenLabs", fetch_fish_audio="fishAudio", fetch_xcode_cloud="xcodeCloud",
                         fetch_kaggle="kaggleGpu", fetch_duet="duet")
         patches = [patch(f"collect.{name}", side_effect=lambda *_, key=key: one(key)) for name, key in fetchers.items()]
@@ -1865,6 +1881,7 @@ class MeterFileTests(unittest.TestCase):
             patch("collect.read", side_effect=lambda name, gist: one(name)[name]),
             patch("collect.fetch_aws_budget", side_effect=lambda path, key: one(key)),
             patch("collect.fetch_boundless", side_effect=lambda output: fetched["boundless"]),
+            patch("collect.fetch_nexus", side_effect=lambda: fetched["nexus"] if isinstance(fetched.get("nexus"), dict) and "nexus" in fetched["nexus"] else {"nexus": one("nexus")["nexus"], "nexusFiveHour": one("nexusFiveHour")["nexusFiveHour"]}),
             patch("collect.fetch_cloudflare_account", side_effect=cloudflare),
         ]
         for item in patches:
