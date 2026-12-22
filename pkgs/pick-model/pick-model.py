@@ -5,8 +5,8 @@
     pick-model.py serve [--bind 127.0.0.1] [--port 18767] [--t3-dir DIR] [--no-sync]
     pick-model.py list
     pick-model.py pick sonnet [--capabilities caps.json] [--skip ROUTE_ID ...]
-    pick-model.py resolve [CLASS] [--effort medium] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
-    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all] [--source SRC] [--parent-thread-id ID] [--title TITLE] [--role ROLE] [--history-file PATH | --no-history]
+    pick-model.py resolve [CLASS] [--effort medium] [--harness t3|bb] [--bb PATH] [--bb-models PATH] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all]
+    pick-model.py route TASK [--effort low|medium|high] [--classes ...] [--default-class opus] [--min-confidence 0.55] [--decision-route ROUTE_ID] [--harness t3|bb] [--bb PATH] [--bb-models PATH] [--t3-dir DIR] [--skip ROUTE_ID ...] [--all] [--source SRC] [--parent-thread-id ID] [--title TITLE] [--role ROLE] [--history-file PATH | --no-history]
     pick-model.py history [--limit 20] [--summary] [--class CLASS] [--source SRC] [--host HOST] [--all-hosts] [--json] [--history-file PATH]
     pick-model.py prefer TARGET [--class CLASS|all] [--effort medium] [--t3-dir DIR] [--no-sync]
     pick-model.py prompt [--class opus] [--effort medium] [--t3-dir DIR]
@@ -42,6 +42,10 @@ Claude Code web (`claudecodeweb`) takes only the Claude routes, with `provider`
 target for a capability class (strictly following model-routes.toml order,
 without round-robin state) and resolves its model and reasoning option from
 local T3 Code caches (`~/.t3/caches/` and `~/.t3/userdata/settings.json`).
+With `--harness bb`, `resolve` and `route` pick from bb delegate routes using the
+models of each route's `bb_provider` from the `--bb-models` JSON catalog or
+`bb provider models` (`--bb` or `BB_CLI`), and return a target with `providerId`,
+`model`, and optional `reasoningLevel`.
 `prefer` reorders routes in model-routes.toml to put matching provider/route
 targets first (by default across `fable`, `opus`, and `sonnet`, keeping `haiku`
 intact unless `--class all` or `--class haiku` is passed) and prints the
@@ -498,6 +502,156 @@ def build_resolve_payload(cls, effort="medium", t3_dir=None, skip=(), include_al
     return payload, True
 
 
+def _bb_models_catalog(bb_models):
+    if isinstance(bb_models, dict):
+        return bb_models, None
+    try:
+        data = json.loads(pathlib.Path(bb_models).expanduser().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return None, f"invalid bb models catalog: {error}"
+    if not isinstance(data, dict):
+        return None, "invalid bb models catalog: expected a JSON object"
+    return data, None
+
+
+def _bb_provider_models(bb, bb_provider, cache):
+    if bb_provider in cache:
+        return cache[bb_provider]
+    try:
+        result = subprocess.run(
+            [bb, "provider", "models", bb_provider, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        outcome = (None, f"bb provider models timed out for {bb_provider}")
+    except OSError as error:
+        outcome = (None, f"bb provider models failed for {bb_provider}: {error}")
+    else:
+        if result.returncode:
+            lines = (result.stderr or result.stdout or "").strip().splitlines()
+            detail = lines[-1] if lines else f"exit {result.returncode}"
+            outcome = (None, f"bb provider models failed for {bb_provider}: {detail}")
+        else:
+            try:
+                data = json.loads(result.stdout)
+            except json.JSONDecodeError as error:
+                outcome = (None, f"invalid bb models JSON for {bb_provider}: {error}")
+            else:
+                if isinstance(data, list):
+                    outcome = (data, None)
+                else:
+                    outcome = (None, f"invalid bb models JSON for {bb_provider}: expected a list")
+    cache[bb_provider] = outcome
+    return outcome
+
+
+def resolve_bb_routes(cls, effort="medium", bb=None, bb_models=None, skip=(), now=None, *, routes=None):
+    current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    skip_set = set(skip)
+    catalog = None
+    catalog_error = None
+    if bb_models is not None:
+        catalog, catalog_error = _bb_models_catalog(bb_models)
+    provider_cache = {}
+
+    usable_entries = []
+    evaluated = []
+    for route in (load() if routes is None else routes):
+        if route["class"] != cls:
+            continue
+        bb_provider = route.get("bb_provider")
+        record = {"route": route["id"], "provider": bb_provider or route.get("provider"), "launch": route["launch"]}
+        if route["launch"] in ("cli", "api", "dots"):
+            evaluated.append({**record, "usable": False, "reason": "not a bb delegate route"})
+            continue
+        if route["id"] in skip_set:
+            evaluated.append({**record, "usable": False, "reason": "skipped"})
+            continue
+        if not usable(route, current_time):
+            until = f" until {route['until']}" if route.get("until") else ""
+            evaluated.append({**record, "usable": False, "reason": f"status={route['status']}{until}"})
+            continue
+        if not bb_provider:
+            evaluated.append({**record, "usable": False, "reason": "no bb_provider configured"})
+            continue
+
+        if bb_models is not None:
+            if catalog_error:
+                evaluated.append({**record, "usable": False, "reason": catalog_error})
+                continue
+            models = catalog.get(bb_provider)
+            if not isinstance(models, list):
+                evaluated.append({**record, "usable": False, "reason": "provider unavailable in bb models catalog"})
+                continue
+        else:
+            if not bb:
+                evaluated.append({**record, "usable": False, "reason": "--bb or --bb-models is required"})
+                continue
+            models, error = _bb_provider_models(bb, bb_provider, provider_cache)
+            if error:
+                evaluated.append({**record, "usable": False, "reason": error})
+                continue
+
+        efforts_by_id = {}
+        for model_entry in models:
+            if not isinstance(model_entry, dict):
+                continue
+            model_id = model_entry.get("id") or model_entry.get("model")
+            if not isinstance(model_id, str):
+                continue
+            efforts = []
+            for item in model_entry.get("supportedReasoningEfforts") or []:
+                if isinstance(item, dict) and isinstance(item.get("reasoningEffort"), str):
+                    efforts.append(item["reasoningEffort"])
+            efforts_by_id[model_id] = efforts
+
+        if "model" in route:
+            resolved_model = route["model"] if route["model"] in efforts_by_id else None
+        else:
+            resolved_model = latest(list(efforts_by_id), route.get("series", ""))
+        if resolved_model is None:
+            wanted = route.get("model") or route.get("series")
+            evaluated.append({**record, "usable": False, "reason": f"no matching model for {wanted} in bb provider {bb_provider}"})
+            continue
+
+        route_effort = route.get("fixed_effort", effort)
+        supported_efforts = efforts_by_id.get(resolved_model, [])
+        if "fixed_effort" in route and route_effort not in supported_efforts:
+            evaluated.append({**record, "usable": False, "reason": f"{resolved_model} does not support fixed effort {route_effort!r}"})
+            continue
+
+        target = {"providerId": bb_provider, "model": resolved_model}
+        if route_effort and route_effort in supported_efforts:
+            target["reasoningLevel"] = route_effort
+        evaluated.append({**record, "usable": True, "reason": "ready", "target": target})
+        usable_entries.append({"route": route["id"], "target": target})
+
+    return usable_entries, evaluated
+
+
+def build_bb_resolve_payload(cls, effort="medium", bb=None, bb_models=None, skip=(), include_all=False, now=None, *, routes=None):
+    usable_entries, evaluated = resolve_bb_routes(
+        cls, effort=effort, bb=bb, bb_models=bb_models, skip=skip, now=now, routes=routes
+    )
+    if not usable_entries:
+        payload = {"class": cls, "route": None, "target": None, "fallbacks": []}
+        if include_all:
+            payload["evaluated"] = evaluated
+        return payload, False
+    primary = usable_entries[0]
+    payload = {
+        "class": cls,
+        "route": primary["route"],
+        "target": primary["target"],
+        "fallbacks": usable_entries[1:],
+    }
+    if include_all:
+        payload["evaluated"] = evaluated
+    return payload, True
+
+
 def _asn1_read(buf, pos):
     tag = buf[pos]
     pos += 1
@@ -840,6 +994,9 @@ def build_route_payload(
     now=None,
     history_path=_DEFAULT_HISTORY,
     context=None,
+    harness="t3",
+    bb=None,
+    bb_models=None,
 ):
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
     if classes:
@@ -956,13 +1113,24 @@ def build_route_payload(
         if decision_errors:
             decision_meta["errors"] = decision_errors
 
-    payload, ok = build_resolve_payload(
-        chosen_class,
-        effort=chosen_effort,
-        t3_dir=t3_dir,
-        skip=skip,
-        include_all=include_all,
-    )
+    if harness == "bb":
+        payload, ok = build_bb_resolve_payload(
+            chosen_class,
+            effort=chosen_effort,
+            bb=bb,
+            bb_models=bb_models,
+            skip=skip,
+            include_all=include_all,
+            now=current_time,
+        )
+    else:
+        payload, ok = build_resolve_payload(
+            chosen_class,
+            effort=chosen_effort,
+            t3_dir=t3_dir,
+            skip=skip,
+            include_all=include_all,
+        )
     payload["decision"] = decision_meta
     record_context = {"host": socket.gethostname(), "source": "cli"}
     if isinstance(context, dict):
@@ -984,6 +1152,7 @@ def build_route_payload(
                 "defaultClass": default_class,
                 "minConfidence": min_confidence,
                 "decisionRoute": decision_route_id,
+                "harness": harness,
             },
             "decision": decision_meta,
             "rawResponse": decision_result,
@@ -1122,19 +1291,39 @@ def cmd_pick(args):
     sys.exit(f"no usable route of the class {args.cls!r}")
 
 
+def _bb_cli_path(args):
+    if args.bb:
+        return args.bb
+    if args.bb_models:
+        return None
+    return os.environ.get("BB_CLI")
+
+
 def cmd_resolve(args):
-    payload, ok = build_resolve_payload(
-        args.cls,
-        effort=args.effort,
-        t3_dir=args.t3_dir,
-        skip=args.skip,
-        include_all=args.all,
-    )
+    bb = _bb_cli_path(args) if args.harness == "bb" else None
+    if args.harness == "bb":
+        payload, ok = build_bb_resolve_payload(
+            args.cls,
+            effort=args.effort,
+            bb=bb,
+            bb_models=args.bb_models,
+            skip=args.skip,
+            include_all=args.all,
+        )
+    else:
+        payload, ok = build_resolve_payload(
+            args.cls,
+            effort=args.effort,
+            t3_dir=args.t3_dir,
+            skip=args.skip,
+            include_all=args.all,
+        )
     if not ok:
         if args.all:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             sys.exit(1)
-        sys.exit(f"no usable T3 route of the class {args.cls!r}")
+        label = "T3" if args.harness == "t3" else args.harness
+        sys.exit(f"no usable {label} route of the class {args.cls!r}")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
@@ -1156,6 +1345,7 @@ def cmd_route(args):
         "title": args.title,
         "role": args.role,
     }
+    bb = _bb_cli_path(args) if args.harness == "bb" else None
     payload, ok = build_route_payload(
         task,
         classes=classes,
@@ -1169,12 +1359,16 @@ def cmd_route(args):
         timeout=args.timeout,
         history_path=history_path,
         context=context,
+        harness=args.harness,
+        bb=bb,
+        bb_models=args.bb_models,
     )
     if not ok:
         if args.all:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             sys.exit(1)
-        sys.exit(f"no usable T3 route of the class {payload['class']!r}")
+        label = "T3" if args.harness == "t3" else args.harness
+        sys.exit(f"no usable {label} route of the class {payload['class']!r}")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
@@ -1506,6 +1700,9 @@ def main():
     resolve_cmd = sub.add_parser("resolve")
     resolve_cmd.add_argument("cls", metavar="CLASS", nargs="?", default="opus")
     resolve_cmd.add_argument("--effort", default="medium")
+    resolve_cmd.add_argument("--harness", choices=("t3", "bb"), default="t3")
+    resolve_cmd.add_argument("--bb", help="path to the bb CLI")
+    resolve_cmd.add_argument("--bb-models", help="path to a bb provider models JSON catalog")
     resolve_cmd.add_argument("--t3-dir")
     resolve_cmd.add_argument("--skip", action="append", default=[])
     resolve_cmd.add_argument("--all", action="store_true")
@@ -1517,6 +1714,9 @@ def main():
     route_cmd.add_argument("--default-class", default="opus")
     route_cmd.add_argument("--min-confidence", type=float, default=0.55)
     route_cmd.add_argument("--decision-route", help="pin a specific decision route id")
+    route_cmd.add_argument("--harness", choices=("t3", "bb"), default="t3")
+    route_cmd.add_argument("--bb", help="path to the bb CLI")
+    route_cmd.add_argument("--bb-models", help="path to a bb provider models JSON catalog")
     route_cmd.add_argument("--t3-dir")
     route_cmd.add_argument("--skip", action="append", default=[])
     route_cmd.add_argument("--all", action="store_true")

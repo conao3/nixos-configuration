@@ -92,6 +92,178 @@ note = ""
 """
 
 
+BB_ROUTES = [
+    {
+        "id": "opus-claude",
+        "class": "opus",
+        "provider": "claude_conao3",
+        "bb_provider": "claude-code",
+        "launch": "agent",
+        "series": "opus",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "opus-codex",
+        "class": "opus",
+        "provider": "codex_agent001",
+        "bb_provider": "codex",
+        "launch": "delegate",
+        "series": "astra",
+        "fixed_effort": "medium",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "opus-antigravity",
+        "class": "opus",
+        "provider": "antigravity_agent001",
+        "bb_provider": "acp-agy-agent001",
+        "launch": "delegate",
+        "model": "gemini-4-neon",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "sonnet-nexus",
+        "class": "sonnet",
+        "provider": "opencode_agent001",
+        "bb_provider": "acp-opencode",
+        "launch": "delegate",
+        "model": "nexus-fireworks/auto",
+        "fixed_effort": "high",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "sonnet-boundless",
+        "class": "sonnet",
+        "provider": "opencode_agent001",
+        "bb_provider": "acp-opencode",
+        "launch": "delegate",
+        "model": "boundless/deepseek/deepseek-v4.1-flash-1214",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "sonnet-codex",
+        "class": "sonnet",
+        "provider": "codex_agent001",
+        "bb_provider": "codex",
+        "launch": "delegate",
+        "series": "astra",
+        "fixed_effort": "medium",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "sonnet-antigravity",
+        "class": "sonnet",
+        "provider": "antigravity_agent001",
+        "bb_provider": "acp-agy-agent001",
+        "launch": "delegate",
+        "model": "gemini-4-hydrogen",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "haiku-boundless",
+        "class": "haiku",
+        "provider": "opencode_agent001",
+        "bb_provider": "acp-opencode",
+        "launch": "delegate",
+        "model": "boundless/deepseek/deepseek-v4.1-flash-1214",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+    {
+        "id": "haiku-antigravity",
+        "class": "haiku",
+        "provider": "antigravity_agent001",
+        "bb_provider": "acp-agy-agent001",
+        "launch": "delegate",
+        "model": "gemini-4-hydrogen",
+        "status": "available",
+        "until": "",
+        "note": "",
+    },
+]
+
+BB_CATALOG = {
+    "acp-opencode": [
+        {
+            "id": "nexus-fireworks/auto",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+                {"reasoningEffort": "high"},
+            ],
+        },
+        {
+            "id": "boundless/deepseek/deepseek-v4.1-flash-1214",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+                {"reasoningEffort": "high"},
+            ],
+        },
+    ],
+    "claude-code": [
+        {
+            "id": "claude-opus-5",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        },
+        {
+            "id": "claude-opus-5-6",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+                {"reasoningEffort": "high"},
+            ],
+        },
+    ],
+    "codex": [
+        {
+            "id": "gpt-6.1-astra",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        },
+        {
+            "id": "gpt-6.2-astra",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+                {"reasoningEffort": "high"},
+            ],
+        },
+    ],
+    "acp-agy-agent001": [
+        {
+            "id": "gemini-4-neon",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+                {"reasoningEffort": "high"},
+            ],
+        },
+        {
+            "id": "gemini-4-hydrogen",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "medium"},
+            ],
+        },
+    ],
+}
+
+
 def write_json(path: pathlib.Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -377,6 +549,17 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(self.git("log", "-1", "--format=%s"), message)
         self.assertEqual(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "pkgs/pick-model/model-routes.toml")
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "unrelated.txt")
+
+    def install_bb_routes(self, ids=None, extra=()):
+        routes = [dict(r) for r in BB_ROUTES if ids is None or r["id"] in ids]
+        routes.extend(dict(r) for r in extra)
+        pick_model.save(routes)
+        return self.write_bb_catalog()
+
+    def write_bb_catalog(self, catalog=None):
+        path = self.root / "bb-models.json"
+        write_json(path, BB_CATALOG if catalog is None else catalog)
+        return path
 
     def test_dots_uses_pinned_settings_outside_t3(self) -> None:
         route = {
@@ -1160,6 +1343,330 @@ class PickModelTest(unittest.TestCase):
             self.assertIn("warning: peer history sync (conao-nixos-eos): offline", stderr)
             self.assertIn("board task 7", stdout)
             self.assertNotIn("Title 2", stdout)
+
+    def test_resolve_bb_with_catalog_for_sonnet_opus_and_haiku(self) -> None:
+        catalog = self.install_bb_routes(ids=("sonnet-nexus", "sonnet-boundless"))
+        stdout, _ = self.run_command(
+            "resolve", "sonnet", "--harness", "bb", "--bb-models", str(catalog)
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "sonnet")
+        self.assertEqual(payload["route"], "sonnet-nexus")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerId": "acp-opencode",
+                "model": "nexus-fireworks/auto",
+                "reasoningLevel": "high",
+            },
+        )
+        self.assertEqual(
+            payload["fallbacks"],
+            [
+                {
+                    "route": "sonnet-boundless",
+                    "target": {
+                        "providerId": "acp-opencode",
+                        "model": "boundless/deepseek/deepseek-v4.1-flash-1214",
+                        "reasoningLevel": "medium",
+                    },
+                }
+            ],
+        )
+
+        catalog = self.install_bb_routes(ids=("opus-claude", "opus-codex", "opus-antigravity"))
+        stdout, _ = self.run_command(
+            "resolve", "opus", "--harness", "bb", "--bb-models", str(catalog)
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "opus")
+        self.assertEqual(payload["route"], "opus-claude")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerId": "claude-code",
+                "model": "claude-opus-5-6",
+                "reasoningLevel": "medium",
+            },
+        )
+        self.assertEqual(
+            payload["fallbacks"],
+            [
+                {
+                    "route": "opus-codex",
+                    "target": {
+                        "providerId": "codex",
+                        "model": "gpt-6.2-astra",
+                        "reasoningLevel": "medium",
+                    },
+                },
+                {
+                    "route": "opus-antigravity",
+                    "target": {
+                        "providerId": "acp-agy-agent001",
+                        "model": "gemini-4-neon",
+                        "reasoningLevel": "medium",
+                    },
+                },
+            ],
+        )
+
+        catalog = self.install_bb_routes(ids=("haiku-boundless", "haiku-antigravity"))
+        stdout, _ = self.run_command(
+            "resolve", "haiku", "--harness", "bb", "--bb-models", str(catalog)
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "haiku")
+        self.assertEqual(payload["route"], "haiku-boundless")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerId": "acp-opencode",
+                "model": "boundless/deepseek/deepseek-v4.1-flash-1214",
+                "reasoningLevel": "medium",
+            },
+        )
+        self.assertEqual(payload["fallbacks"][0]["route"], "haiku-antigravity")
+
+    def test_resolve_bb_with_cli_caches_lazily_and_tolerates_provider_failures(self) -> None:
+        log_path = self.root / "bb-calls.log"
+        stub = self.root / "bb-stub.py"
+        stub.write_text(
+            f"""#!/usr/bin/env python3
+import json
+import pathlib
+import sys
+
+provider = sys.argv[3]
+with pathlib.Path({str(log_path)!r}).open("a", encoding="utf-8") as fp:
+    fp.write(provider + "\\n")
+
+if provider == "acp-opencode":
+    print(json.dumps([
+        {{"id": "nexus-fireworks/auto", "supportedReasoningEfforts": [
+            {{"reasoningEffort": "low"}}, {{"reasoningEffort": "medium"}}, {{"reasoningEffort": "high"}}
+        ]}},
+        {{"id": "boundless/deepseek/deepseek-v4.1-flash-1214", "supportedReasoningEfforts": [
+            {{"reasoningEffort": "low"}}, {{"reasoningEffort": "medium"}}, {{"reasoningEffort": "high"}}
+        ]}},
+    ]))
+elif provider == "codex":
+    sys.stderr.write("provider offline\\n")
+    sys.exit(2)
+else:
+    print("not json")
+""",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        self.install_bb_routes(
+            ids=("sonnet-nexus", "sonnet-boundless", "sonnet-codex", "sonnet-antigravity"),
+            extra=(
+                {
+                    "id": "sonnet-skipped",
+                    "class": "sonnet",
+                    "provider": "opencode_agent001",
+                    "bb_provider": "skipped-provider",
+                    "launch": "delegate",
+                    "model": "nexus-fireworks/auto",
+                    "status": "available",
+                    "until": "",
+                    "note": "",
+                },
+                {
+                    "id": "sonnet-cli",
+                    "class": "sonnet",
+                    "provider": "opencode_agent001",
+                    "bb_provider": "cli-provider",
+                    "launch": "cli",
+                    "model": "nexus-fireworks/auto",
+                    "status": "available",
+                    "until": "",
+                    "note": "",
+                },
+                {
+                    "id": "sonnet-no-bb",
+                    "class": "sonnet",
+                    "provider": "opencode_agent001",
+                    "launch": "delegate",
+                    "model": "nexus-fireworks/auto",
+                    "status": "available",
+                    "until": "",
+                    "note": "",
+                },
+            ),
+        )
+        stdout, _ = self.run_command(
+            "resolve",
+            "sonnet",
+            "--harness",
+            "bb",
+            "--bb",
+            str(stub),
+            "--skip",
+            "sonnet-skipped",
+            "--all",
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["route"], "sonnet-nexus")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerId": "acp-opencode",
+                "model": "nexus-fireworks/auto",
+                "reasoningLevel": "high",
+            },
+        )
+        self.assertEqual([entry["route"] for entry in payload["fallbacks"]], ["sonnet-boundless"])
+        evaluated = {entry["route"]: entry for entry in payload["evaluated"]}
+        self.assertTrue(evaluated["sonnet-nexus"]["usable"])
+        self.assertTrue(evaluated["sonnet-boundless"]["usable"])
+        self.assertFalse(evaluated["sonnet-codex"]["usable"])
+        self.assertIn("provider offline", evaluated["sonnet-codex"]["reason"])
+        self.assertFalse(evaluated["sonnet-antigravity"]["usable"])
+        self.assertIn("invalid bb models JSON", evaluated["sonnet-antigravity"]["reason"])
+        self.assertEqual(evaluated["sonnet-skipped"]["reason"], "skipped")
+        self.assertEqual(evaluated["sonnet-cli"]["reason"], "not a bb delegate route")
+        self.assertEqual(evaluated["sonnet-no-bb"]["reason"], "no bb_provider configured")
+        self.assertEqual(
+            log_path.read_text(encoding="utf-8").splitlines(),
+            ["acp-opencode", "codex", "acp-agy-agent001"],
+        )
+
+    def test_resolve_bb_fixed_effort_unsupported_and_missing_catalog(self) -> None:
+        routes = [dict(r) for r in BB_ROUTES if r["id"] in ("sonnet-nexus", "sonnet-boundless")]
+        routes[0]["fixed_effort"] = "xhigh"
+        pick_model.save(routes)
+        catalog = self.write_bb_catalog()
+        stdout, _ = self.run_command(
+            "resolve",
+            "sonnet",
+            "--harness",
+            "bb",
+            "--bb-models",
+            str(catalog),
+            "--all",
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["route"], "sonnet-boundless")
+        evaluated = {entry["route"]: entry for entry in payload["evaluated"]}
+        self.assertFalse(evaluated["sonnet-nexus"]["usable"])
+        self.assertEqual(
+            evaluated["sonnet-nexus"]["reason"],
+            "nexus-fireworks/auto does not support fixed effort 'xhigh'",
+        )
+
+        usable_entries, evaluated = pick_model.resolve_bb_routes("sonnet")
+        self.assertEqual(usable_entries, [])
+        self.assertEqual(evaluated[0]["reason"], "--bb or --bb-models is required")
+        with mock.patch.object(pick_model.subprocess, "run") as run_mock:
+            usable_entries, evaluated = pick_model.resolve_bb_routes("sonnet", bb_models={})
+            self.assertEqual(usable_entries, [])
+            self.assertEqual(
+                evaluated[0]["reason"], "provider unavailable in bb models catalog"
+            )
+            run_mock.assert_not_called()
+        usable_entries, evaluated = pick_model.resolve_bb_routes(
+            "sonnet",
+            bb_models={"acp-opencode": [{"id": "other/model", "supportedReasoningEfforts": []}]},
+        )
+        self.assertEqual(usable_entries, [])
+        self.assertEqual(
+            evaluated[0]["reason"],
+            "no matching model for nexus-fireworks/auto in bb provider acp-opencode",
+        )
+
+    def test_route_bb_records_target_schema_fallbacks_and_history(self) -> None:
+        decision = {
+            "id": "decision-vertex",
+            "class": "decision",
+            "provider": "vertex-decision",
+            "launch": "api",
+            "model": "gemini-decision-2",
+            "status": "available",
+            "until": "",
+            "note": "",
+        }
+        catalog = self.install_bb_routes(
+            ids=("sonnet-nexus", "sonnet-boundless"), extra=(decision,)
+        )
+        fake_resp = (
+            {
+                "answers": {
+                    "class": {
+                        "type": "choice",
+                        "choice": "sonnet",
+                        "confidence": 0.91,
+                        "probabilities": {"sonnet": 0.91, "opus": 0.09},
+                    },
+                    "effort": {
+                        "type": "choice",
+                        "choice": "high",
+                        "confidence": 0.85,
+                        "probabilities": {"low": 0.05, "medium": 0.10, "high": 0.85},
+                    },
+                },
+                "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
+            },
+            142,
+        )
+        with mock.patch.object(
+            pick_model, "call_decision_api", return_value=fake_resp
+        ) as call_mock:
+            stdout, _ = self.run_command(
+                "route",
+                "Implement bb routing",
+                "--harness",
+                "bb",
+                "--bb-models",
+                str(catalog),
+                "--source",
+                "bb",
+            )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["class"], "sonnet")
+        self.assertEqual(payload["route"], "sonnet-nexus")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerId": "acp-opencode",
+                "model": "nexus-fireworks/auto",
+                "reasoningLevel": "high",
+            },
+        )
+        self.assertEqual(
+            payload["fallbacks"],
+            [
+                {
+                    "route": "sonnet-boundless",
+                    "target": {
+                        "providerId": "acp-opencode",
+                        "model": "boundless/deepseek/deepseek-v4.1-flash-1214",
+                        "reasoningLevel": "high",
+                    },
+                }
+            ],
+        )
+        self.assertEqual(payload["decision"]["decisionRoute"], "decision-vertex")
+        self.assertEqual(payload["decision"]["latencyMs"], 142)
+        self.assertEqual(call_mock.call_count, 1)
+
+        history_lines = self.route_history_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(history_lines), 1)
+        entry = json.loads(history_lines[0])
+        self.assertEqual(entry["task"], "Implement bb routing")
+        self.assertEqual(entry["context"]["source"], "bb")
+        self.assertEqual(entry["request"]["harness"], "bb")
+        self.assertEqual(
+            entry["result"],
+            {
+                "ok": True,
+                "class": "sonnet",
+                "effort": "high",
+                "route": "sonnet-nexus",
+                "target": payload["target"],
+            },
+        )
 
     def test_get_gcp_access_token_uses_valid_cache(self) -> None:
         sa_path = self.root / "sa.json"

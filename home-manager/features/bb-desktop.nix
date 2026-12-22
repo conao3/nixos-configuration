@@ -117,7 +117,9 @@ let
   # plugin pipes its prompt to this command at the end of a thread's first
   # turn and then every tenth user message. tailscaleCommand resolves which
   # tailnet host a browser opens bb from, so a new thread starts on that host.
+  # pickModelCommand selects the model of a delegated child thread.
   tweaksSettings = {
+    pickModelCommand = "${profileBin}/pick-model";
     tailscaleCommand = tailscale;
     titleInstructions = "Write the title in English, and end it with category tags separated by single spaces (e.g. \"Find a home in Toronto #housing #canada\"). Each tag is # followed by one lowercase English word naming the area of the work (e.g. #job #accounting #housing #english #routine #t3code #nixos). Add as many tags as apply. Keep the tags of the previous title when they still fit the current work.";
     titleCommand =
