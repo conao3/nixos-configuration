@@ -181,8 +181,8 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
-    "Cognition", "AWS", "Cloudflare", "Apple", "Vercel", "Exa", "Modal",
-    "ElevenLabs", "Fish Audio",
+    "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub", "Apple", "Vercel",
+    "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
     Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board"],
@@ -197,7 +197,8 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Meta: ["muse"],
     Cognition: ["devin"],
     AWS: ["awsPersonal", "awsCompany"],
-    Cloudflare: ["cfWorkersMain", "cfWorkersSub", "cfR2Sub", "cfAiMain", "cfAiSub"],
+    "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
+    "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
     Apple: ["xcodeCloud"],
     Vercel: ["vercelGateway"],
     Exa: ["exa"],
@@ -211,7 +212,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.doesNotMatch(out, /class="chart"|%/);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 16);
+  assert.equal(columns.flat().length, 17);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
 });
 
@@ -764,10 +765,10 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
 test("Cloudflare Workers and AI meters pace daily UTC resets with request and Neuron credits", () => {
   const period = 24 * hour;
   for (const [key, label, unit, remaining, limit] of [
-    ["cfWorkersMain", "Workers Main", "req", 75000, 100000],
-    ["cfWorkersSub", "Workers Sub", "req", 75000, 100000],
-    ["cfAiMain", "AI Main", "Neurons", 7500, 10000],
-    ["cfAiSub", "AI Sub", "Neurons", 7500, 10000],
+    ["cfWorkersMain", "Workers", "req", 75000, 100000],
+    ["cfWorkersSub", "Workers", "req", 75000, 100000],
+    ["cfAiMain", "AI", "Neurons", 7500, 10000],
+    ["cfAiSub", "AI", "Neurons", 7500, 10000],
   ]) {
     const data = {
       ...sample, period, reset: iso(end + period * 0.75), left: 75, remaining, limit,
@@ -1237,7 +1238,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 16);
+  assert.equal(companies.length, 17);
   assert.equal(rows.length, 37);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {

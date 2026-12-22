@@ -582,12 +582,14 @@
         ["awsPersonal", "Main", "予算"],
         ["awsCompany", "Sub", "予算"],
       ] },
-      { name: "Cloudflare", rows: [
-        ["cfWorkersMain", "Workers Main", "24時間"],
-        ["cfWorkersSub", "Workers Sub", "24時間"],
-        ["cfR2Sub", "R2 Sub", "月間"],
-        ["cfAiMain", "AI Main", "24時間"],
-        ["cfAiSub", "AI Sub", "24時間"],
+      { name: "Cloudflare Main", rows: [
+        ["cfWorkersMain", "Workers", "24時間"],
+        ["cfAiMain", "AI", "24時間"],
+      ] },
+      { name: "Cloudflare Sub", rows: [
+        ["cfWorkersSub", "Workers", "24時間"],
+        ["cfAiSub", "AI", "24時間"],
+        ["cfR2Sub", "R2", "月間"],
       ] },
       { name: "Apple", rows: [["xcodeCloud", "Xcode Cloud", "月間"]] },
       { name: "Vercel", rows: [["vercelGateway", "AI Gateway", "残高"]] },
@@ -1349,7 +1351,7 @@
       ["Host", "AWS"],
       ["Anthropic", "OpenAI", "Boundless"],
       ["Google"],
-      ["Fireworks", "Meta", "Cognition", "Cloudflare"],
+      ["Fireworks", "Meta", "Cognition", "Cloudflare Main", "Cloudflare Sub"],
       ["Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
     ];
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
