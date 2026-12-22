@@ -108,6 +108,7 @@ let
             ./t3code-new-thread-default-host.patch
             ./t3code-delegate-task-auto-route.patch
             ./t3code-opencode2-wait-for-config.patch
+            ./t3code-tokens-per-second.patch
           ];
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \

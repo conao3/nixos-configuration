@@ -1,0 +1,1760 @@
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
+index 19334606..fb26a691 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
+@@ -12,7 +12,9 @@ import {
+   ContextHandoffId,
+   MessageId,
+   type ModelSelection,
++  type OrchestrationV2DomainEvent,
+   type OrchestrationV2ProviderThread,
++  type OrchestrationV2ProviderTurn,
+   type OrchestrationV2TurnItem,
+   type OrchestrationV2ThreadHistoryPage,
+   type OrchestrationV2ThreadShellSnapshot,
+@@ -4085,6 +4087,147 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
+     }),
+   );
+ 
++  it.effect("sums completed turns into the thread shell's token throughput", () =>
++    Effect.gen(function* () {
++      const store = yield* ProjectionStore.ProjectionStoreV2;
++      const now = yield* DateTime.now;
++      const at = (seconds: number) => DateTime.add(now, { seconds });
++      const providerInstanceId = ProviderInstanceId.make("codex");
++      const threadId = ThreadId.make("thread:token-throughput");
++      const providerThreadId = ProviderThreadId.make("provider-thread:token-throughput");
++      const nodeId = NodeId.make("node:token-throughput");
++      yield* store.apply({
++        id: EventId.make("event:token-throughput:thread"),
++        type: "thread.created",
++        threadId,
++        occurredAt: now,
++        payload: {
++          createdBy: "user",
++          creationSource: "web",
++          id: threadId,
++          projectId: ProjectId.make("project:token-throughput"),
++          title: "Token throughput",
++          providerInstanceId,
++          modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
++          runtimeMode: "full-access",
++          interactionMode: "default",
++          branch: null,
++          worktreePath: null,
++          activeProviderThreadId: null,
++          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
++          forkedFrom: null,
++          createdAt: now,
++          updatedAt: now,
++          archivedAt: null,
++          settledOverride: null,
++          settledAt: null,
++          lastVisitedAt: null,
++          deletedAt: null,
++        },
++      });
++      const shells = Effect.gen(function* () {
++        const snapshot = yield* store.getShellSnapshot();
++        return [
++          yield* store.getThreadShell(threadId),
++          snapshot.threads.find((thread) => thread.id === threadId),
++          ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(threadId)),
++        ].map((shell) => shell?.tokenThroughput);
++      });
++      const turn = (
++        ordinal: number,
++        payload: Partial<OrchestrationV2ProviderTurn>,
++      ): OrchestrationV2DomainEvent => ({
++        id: EventId.make(`event:token-throughput:turn:${ordinal}:${payload.status}`),
++        type: "provider-turn.updated",
++        threadId,
++        occurredAt: now,
++        payload: {
++          id: ProviderTurnId.make(`turn:token-throughput:${ordinal}`),
++          providerThreadId,
++          nodeId,
++          runAttemptId: null,
++          nativeTurnRef: null,
++          ordinal,
++          status: "completed",
++          startedAt: now,
++          completedAt: at(10),
++          turnTokenUsage: {
++            usageStatus: "complete",
++            usageScope: "main_agent",
++            hasSubagents: false,
++            inputTokens: 10,
++            outputTokens: 100,
++          },
++          ...payload,
++        },
++      });
++
++      yield* store.apply(turn(1, { status: "running", completedAt: null }));
++      assert.deepEqual(yield* shells, [undefined, undefined, undefined]);
++
++      // A turn from before the server stored throughput is worked out from its items.
++      yield* store.apply({
++        id: EventId.make("event:token-throughput:tool"),
++        type: "turn-item.updated",
++        threadId,
++        occurredAt: now,
++        payload: {
++          id: TurnItemId.make("item:token-throughput:tool"),
++          threadId,
++          runId: null,
++          nodeId,
++          providerThreadId,
++          providerTurnId: ProviderTurnId.make("turn:token-throughput:1"),
++          nativeItemRef: null,
++          parentItemId: null,
++          ordinal: 1,
++          status: "completed",
++          title: null,
++          startedAt: at(2),
++          completedAt: at(8),
++          updatedAt: at(8),
++          type: "command_execution",
++          input: "sleep 6",
++        },
++      });
++      yield* store.apply(turn(1, {}));
++      const first = {
++        outputTokens: 100,
++        effectiveDurationMs: 4_000,
++        totalDurationMs: 10_000,
++        turnCount: 1,
++      };
++      assert.deepEqual(yield* shells, [first, first, first]);
++
++      yield* store.apply(
++        turn(2, {
++          throughput: { outputTokens: 100, effectiveDurationMs: 1_000, totalDurationMs: 10_000 },
++        }),
++      );
++      yield* store.apply(turn(3, { status: "interrupted" }));
++      const both = {
++        outputTokens: 200,
++        effectiveDurationMs: 5_000,
++        totalDurationMs: 20_000,
++        turnCount: 2,
++      };
++      assert.deepEqual(yield* shells, [both, both, both]);
++
++      // Reads work out a few old turns at a time and report no average over only some of them.
++      for (let ordinal = 4; ordinal < 14; ordinal += 1) yield* store.apply(turn(ordinal, {}));
++      const readShell = store
++        .getThreadShell(threadId)
++        .pipe(Effect.map((shell) => shell?.tokenThroughput));
++      assert.isUndefined(yield* readShell);
++      assert.deepEqual(yield* readShell, {
++        outputTokens: 1_200,
++        effectiveDurationMs: 105_000,
++        totalDurationMs: 120_000,
++        turnCount: 12,
++      });
++    }),
++  );
++
+   it.effect("reads a fixed SQL turn-item window for long histories and repeated clients", () =>
+     Effect.gen(function* () {
+       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 2c46c353..262c1430 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -44,6 +44,7 @@ import type {
+   OrchestrationV2Run,
+   OrchestrationV2RuntimeRequest,
+   OrchestrationV2Subagent,
++  OrchestrationV2TokenThroughput,
+   OrchestrationV2ThreadShellSnapshot,
+   OrchestrationV2ShellThreadStatus,
+   OrchestrationV2ThreadShell,
+@@ -103,6 +104,14 @@ import type * as Statement from "effect/sql/Statement";
+ 
+ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
+ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
++import {
++  aggregateTokenThroughput,
++  computeTokenThroughput,
++  providerTurnThroughput,
++  TOKEN_THROUGHPUT_ITEM_TYPES,
++  turnItemTimings,
++  type TurnItemTiming,
++} from "@t3tools/shared/tokenThroughput";
+ import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+ import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
+ import {
+@@ -592,6 +601,10 @@ export interface ProjectionStoreV2Shape {
+     readonly threadId: ThreadId;
+     readonly itemId: TurnItemId;
+   }) => Effect.Effect<OrchestrationV2TurnItem | null, ProjectionStoreV2Error>;
++  /** When a turn's items ran, without their bodies. */
++  readonly getTurnItemTimings: (
++    providerTurnId: ProviderTurnId,
++  ) => Effect.Effect<ReadonlyArray<TurnItemTiming>, ProjectionStoreV2Error>;
+   readonly getMessagesById: (
+     threadId: ThreadId,
+     messageIds: ReadonlyArray<MessageId>,
+@@ -975,11 +988,14 @@ function upsertProviderTurn(
+   next: OrchestrationV2ProviderTurn,
+ ): Array<OrchestrationV2ProviderTurn> {
+   const current = turns.find((turn) => turn.id === next.id);
++  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
++  const turnTokenUsage = next.turnTokenUsage ?? current?.turnTokenUsage;
++  const throughput = next.throughput ?? current?.throughput;
+   return upsertById(turns, {
+     ...next,
+-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
+-      ? {}
+-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
++    ...(tokenUsage === undefined ? {} : { tokenUsage }),
++    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
++    ...(throughput === undefined ? {} : { throughput }),
+   });
+ }
+ 
+@@ -2021,6 +2037,22 @@ export function threadShellFromProjection(
+       projection.providerThreads,
+       projection.thread.activeProviderThreadId,
+     ),
++    ...tokenThroughputField(
++      aggregateTokenThroughput(
++        projection.providerTurns.flatMap((turn) => {
++          if (turn.status !== "completed") return [];
++          const throughput =
++            turn.throughput ??
++            providerTurnThroughput(
++              turn,
++              turnItemTimings(
++                projection.turnItems.filter((item) => item.providerTurnId === turn.id),
++              ),
++            );
++          return throughput === null ? [] : [throughput];
++        }),
++      ),
++    ),
+     itemCount: activeLocalTurnItems(projection).length,
+     visibleItemCount: projection.visibleTurnItems.length,
+     createdAt: projection.thread.createdAt,
+@@ -2045,6 +2077,9 @@ export function threadShellFromProjection(
+   };
+ }
+ 
++const tokenThroughputField = (tokenThroughput: OrchestrationV2ThreadShell["tokenThroughput"]) =>
++  tokenThroughput === undefined ? {} : { tokenThroughput };
++
+ function providerInstanceHistoryForShell(input: {
+   readonly threadId: ThreadId;
+   readonly providerThreads: ReadonlyArray<
+@@ -2145,6 +2180,7 @@ type ShellThreadState = {
+   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
+   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
+   readonly goal: OrchestrationV2ThreadShell["goal"];
++  readonly tokenThroughput: OrchestrationV2ThreadShell["tokenThroughput"];
+   readonly itemCount: number;
+   readonly runlessItemCount: number;
+   readonly updatedAt: OrchestrationV2ThreadProjection["updatedAt"];
+@@ -2335,6 +2371,7 @@ function shellFromState(input: {
+     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+     providerInstanceHistory: input.state.providerInstanceHistory,
+     goal: input.state.goal,
++    ...tokenThroughputField(input.state.tokenThroughput),
+     itemCount: input.state.itemCount,
+     visibleItemCount: input.visibleItemCount,
+     createdAt: input.state.thread.createdAt,
+@@ -3008,7 +3045,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+             }
+             case "provider-turn.updated": {
+               const existingRows =
+-                event.payload.tokenUsage === undefined
++                event.payload.tokenUsage === undefined ||
++                event.payload.turnTokenUsage === undefined ||
++                event.payload.throughput === undefined
+                   ? yield* sql<PayloadRow>`
+                     SELECT payload_json
+                     FROM orchestration_v2_projection_provider_turns
+@@ -9112,6 +9151,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+           ThreadId,
+           ReadonlyArray<OrchestrationV2TurnItem>
+         >;
++        readonly tokenThroughputByThreadId: ReadonlyMap<
++          ThreadId,
++          OrchestrationV2ThreadShell["tokenThroughput"]
++        >;
+       }) {
+         const {
+           row,
+@@ -9120,6 +9163,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+           shellItemCountsByThreadId,
+           providerThreadsByThreadId,
+           pendingTurnItemsByThreadId,
++          tokenThroughputByThreadId,
+         } = input;
+         const thread = yield* decodeThreadPayload(row.payload_json);
+         const latestUserAuthoredMessageAt =
+@@ -9278,6 +9322,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+             providerThreadsByThreadId.get(thread.id) ?? [],
+             thread.activeProviderThreadId,
+           ),
++          tokenThroughput: tokenThroughputByThreadId.get(thread.id),
+           itemCount: shellItemCountsByThreadId.get(thread.id)?.itemCount ?? 0,
+           runlessItemCount: shellItemCountsByThreadId.get(thread.id)?.runlessItemCount ?? 0,
+           updatedAt: thread.updatedAt,
+@@ -9286,6 +9331,124 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+         } satisfies ShellThreadState;
+       });
+ 
++    const selectTurnItemTimings = (providerTurnIds: ReadonlyArray<string>) =>
++      sql<{
++        readonly provider_turn_id: string;
++        readonly type: string;
++        readonly started_at: string;
++        readonly completed_at: string | null;
++      }>`
++        SELECT provider_turn_id, type,
++          json_extract(payload_json, '$.startedAt') AS started_at,
++          json_extract(payload_json, '$.completedAt') AS completed_at
++        FROM orchestration_v2_projection_turn_items
++        WHERE provider_turn_id IN (SELECT value FROM json_each(${encodeIdList(providerTurnIds)}))
++          AND type IN ${sql.in(TOKEN_THROUGHPUT_ITEM_TYPES)}
++          AND json_extract(payload_json, '$.startedAt') IS NOT NULL
++      `.pipe(
++        Effect.map((rows) =>
++          rows.map((row) => ({
++            providerTurnId: row.provider_turn_id,
++            type: row.type,
++            startedAtMs: Date.parse(row.started_at),
++            completedAtMs: row.completed_at === null ? null : Date.parse(row.completed_at),
++          })),
++        ),
++      );
++
++    const getTurnItemTimings: ProjectionStoreV2Shape["getTurnItemTimings"] = (providerTurnId) =>
++      selectTurnItemTimings([providerTurnId]).pipe(
++        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
++      );
++
++    // Turns completed before the server stored throughput need their items, whose rows hold whole
++    // tool outputs. Each read works out a few and keeps them, starting with the threads that need
++    // the fewest. A thread has no throughput until all its turns are known, so its average never
++    // covers only some of them. A family is read once when its thread opens, so it covers more.
++    const UNSTORED_THROUGHPUT_TURNS_PER_READ = 8;
++    const UNSTORED_THROUGHPUT_TURNS_PER_FAMILY_READ = 48;
++    const unstoredThroughput = new Map<string, OrchestrationV2TokenThroughput | null>();
++
++    const readTokenThroughput = Effect.fn("ProjectionStore.readTokenThroughput")(function* (
++      threadIds: ReadonlyArray<ThreadId>,
++      unstoredTurnLimit = UNSTORED_THROUGHPUT_TURNS_PER_READ,
++    ) {
++      const byThreadId = new Map<ThreadId, OrchestrationV2ThreadShell["tokenThroughput"]>();
++      if (threadIds.length === 0) return byThreadId;
++      const rows = yield* sql<{
++        readonly thread_id: string;
++        readonly provider_turn_id: string;
++        readonly started_at: string;
++        readonly completed_at: string;
++        readonly output_tokens: number;
++        readonly effective_duration_ms: number | null;
++        readonly total_duration_ms: number | null;
++      }>`
++        SELECT thread_id, provider_turn_id, started_at, completed_at,
++          COALESCE(
++            json_extract(payload_json, '$.throughput.outputTokens'),
++            json_extract(payload_json, '$.turnTokenUsage.outputTokens'),
++            json_extract(payload_json, '$.tokenUsage.outputTokens')
++          ) AS output_tokens,
++          json_extract(payload_json, '$.throughput.effectiveDurationMs') AS effective_duration_ms,
++          json_extract(payload_json, '$.throughput.totalDurationMs') AS total_duration_ms
++        FROM orchestration_v2_projection_provider_turns
++        WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
++          AND status = 'completed'
++          AND started_at IS NOT NULL AND completed_at IS NOT NULL
++          AND json_extract(payload_json, '$.turnTokenUsage.localCommand') IS NOT 1
++          AND COALESCE(
++            json_extract(payload_json, '$.turnTokenUsage.outputTokens'),
++            json_extract(payload_json, '$.tokenUsage.outputTokens')
++          ) > 0
++      `;
++      const turnsByThreadId = Map.groupBy(rows, (row) => row.thread_id);
++      const missing = [...turnsByThreadId.values()]
++        .map((turns) =>
++          turns.filter(
++            (row) =>
++              row.effective_duration_ms === null && !unstoredThroughput.has(row.provider_turn_id),
++          ),
++        )
++        .toSorted((left, right) => left.length - right.length)
++        .flat()
++        .slice(0, unstoredTurnLimit);
++      if (missing.length > 0) {
++        const timings = Map.groupBy(
++          yield* selectTurnItemTimings(missing.map((row) => row.provider_turn_id)),
++          (timing) => timing.providerTurnId,
++        );
++        for (const row of missing) {
++          unstoredThroughput.set(
++            row.provider_turn_id,
++            computeTokenThroughput({
++              outputTokens: row.output_tokens,
++              startedAtMs: Date.parse(row.started_at),
++              completedAtMs: Date.parse(row.completed_at),
++              items: timings.get(row.provider_turn_id) ?? [],
++            }),
++          );
++        }
++      }
++      for (const [threadId, turns] of turnsByThreadId) {
++        const throughputs = turns.map((row) =>
++          row.effective_duration_ms === null || row.total_duration_ms === null
++            ? unstoredThroughput.get(row.provider_turn_id)
++            : {
++                outputTokens: row.output_tokens,
++                effectiveDurationMs: row.effective_duration_ms,
++                totalDurationMs: row.total_duration_ms,
++              },
++        );
++        if (throughputs.includes(undefined)) continue;
++        byThreadId.set(
++          ThreadId.make(threadId),
++          aggregateTokenThroughput(throughputs.filter((throughput) => throughput != null)),
++        );
++      }
++      return byThreadId;
++    });
++
+     const shellSnapshotReadError = (cause: unknown) =>
+       new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
+ 
+@@ -9335,6 +9498,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+         sequenceRows,
+         providerThreadRows,
+         pendingTurnItemRows,
++        tokenThroughputByThreadId,
+       ] = yield* Effect.all([
+         readForThreadIds(selectShellRunRows, forkSourceIds),
+         readForThreadIds(selectShellRunItemCounts, forkSourceIds),
+@@ -9356,6 +9520,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+             ),
+           ),
+         ),
++        readTokenThroughput(
++          [...targetThreadIds],
++          options?.familyOf === undefined ? undefined : UNSTORED_THROUGHPUT_TURNS_PER_FAMILY_READ,
++        ),
+       ]);
+       return {
+         targetThreadIds,
+@@ -9366,6 +9534,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+         sequenceRows,
+         providerThreadRows,
+         pendingTurnItemRows,
++        tokenThroughputByThreadId,
+       };
+     });
+ 
+@@ -9378,6 +9547,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+       sequenceRows,
+       providerThreadRows,
+       pendingTurnItemRows,
++      tokenThroughputByThreadId,
+     }: Effect.Success<ReturnType<typeof readShellSnapshotRows>>) {
+       const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
+         runRows,
+@@ -9394,6 +9564,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+           shellItemCountsByThreadId,
+           providerThreadsByThreadId,
+           pendingTurnItemsByThreadId,
++          tokenThroughputByThreadId,
+         }),
+       );
+       const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
+@@ -9494,10 +9665,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+         const threads = yield* Effect.forEach(threadRows, (row) =>
+           shellThreadStateFromRow({
+             row,
+-            // Awareness never consumes timeline counts or inherited fork history.
++            // Awareness never consumes timeline counts, throughput or inherited fork history.
+             runsByThreadId: new Map(),
+             itemCountsByThreadId: new Map(),
+             shellItemCountsByThreadId: new Map(),
++            tokenThroughputByThreadId: new Map(),
+             providerThreadsByThreadId,
+             pendingTurnItemsByThreadId,
+           }).pipe(
+@@ -9854,6 +10026,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+               shellItemCountRows,
+               providerThreadRows,
+               pendingTurnItemRows,
++              tokenThroughputByThreadId,
+             ] = yield* Effect.all([
+               forkSourceIds.length === 0
+                 ? Effect.succeed([] as ReadonlyArray<ShellRunRow>)
+@@ -9871,6 +10044,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+                     : [],
+                 ),
+               ),
++              readTokenThroughput([threadId]),
+             ]);
+             const { runsByThreadId, itemCountsByThreadId } = runMapsByThreadId({
+               runRows,
+@@ -9888,6 +10062,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+                 shellItemCountsByThreadId,
+                 providerThreadsByThreadId,
+                 pendingTurnItemsByThreadId,
++                tokenThroughputByThreadId,
+               }),
+             );
+             const statesByThreadId = new Map(states.map((state) => [state.thread.id, state]));
+@@ -9960,6 +10135,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
+       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
+       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
+       getTurnItem: readOnReader(getTurnItem),
++      getTurnItemTimings: readOnReader(getTurnItemTimings),
+       getMessagesById: readOnReader(getMessagesById),
+       getMessagesBefore: (threadId, messageId, limit) =>
+         getMessagesBefore(threadId, messageId, limit).pipe(NodeSqliteClient.readOnly),
+diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
+index 67f7bf51..62dec54e 100644
+--- a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
+@@ -440,6 +440,14 @@ it.effect("records accepted billed turn usage once without billing the context w
+       },
+     });
+     assert.isEmpty(ignored);
++    const projection = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadProjection(
++      threadEvent.threadId,
++    );
++    assert.deepEqual(projection.providerTurns[0]?.throughput, {
++      outputTokens: 10,
++      effectiveDurationMs: 120,
++      totalDurationMs: 120,
++    });
+     assert.lengthOf(recorded, 1);
+     assert.deepEqual(recorded[0], {
+       driver: CODEX_DRIVER,
+diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
+index 118a13a3..1671980c 100644
+--- a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
++++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
+@@ -27,6 +27,7 @@ import * as SqlError from "effect/sql/SqlError";
+ 
+ import { AgentScope } from "@t3tools/shared/AgentScope";
+ import { modelSelectionsEqual } from "@t3tools/shared/model";
++import { providerTurnThroughput, turnOutputTokens } from "@t3tools/shared/tokenThroughput";
+ import {
+   ProviderTurnAnalytics,
+   type ProviderTurnAnalyticsContext,
+@@ -553,7 +554,18 @@ export const layer: Layer.Layer<
+                     })),
+                   ];
+             }
+-            case "provider_turn.updated":
++            case "provider_turn.updated": {
++              const { providerTurn } = input.event;
++              // The turn's items are stored before its end. Clients get this with the event because
++              // they can lack folded items, and thread shells sum it without reading items. A failed
++              // read must not lose the turn's end.
++              const throughput =
++                providerTurn.status === "completed" && (turnOutputTokens(providerTurn) ?? 0) > 0
++                  ? yield* projections.getTurnItemTimings(providerTurn.id).pipe(
++                      Effect.map((items) => providerTurnThroughput(providerTurn, items)),
++                      Effect.orElseSucceed(() => null),
++                    )
++                  : null;
+               return [
+                 ...(["completed", "interrupted", "failed", "cancelled"].includes(
+                   input.event.providerTurn.status,
+@@ -568,10 +580,11 @@ export const layer: Layer.Layer<
+                 yield* makeDomainEvent(input, {
+                   type: "provider-turn.updated",
+                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
+-                  payload: input.event.providerTurn,
+-                  nodeId: input.event.providerTurn.nodeId,
++                  payload: throughput === null ? providerTurn : { ...providerTurn, throughput },
++                  nodeId: providerTurn.nodeId,
+                 }),
+               ];
++            }
+             case "node.updated":
+               // Adapters send an unchanged node again with each text delta. Compare with the
+               // stored node, not the last one sent, because the server also writes nodes.
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
+index 36eed4b1..e78ade88 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts
+@@ -175,6 +175,7 @@ function layerProjectionStore(
+       listAppOwnedChildThreadIds: () => Effect.die("unused listAppOwnedChildThreadIds"),
+       getNextTurnItemOrdinal: () => Effect.die("unused ordinal read"),
+       getTurnItem: () => Effect.die("unused turn item read"),
++      getTurnItemTimings: () => Effect.die("unused turn item timings read"),
+       getMessagesById: () => Effect.die("unused getMessagesById"),
+       getMessagesBefore: () => Effect.die("unused getMessagesBefore"),
+       getThreadRecords: () => Effect.die("unused record read"),
+diff --git a/apps/server/src/orchestration-v2/WireProjection.test.ts b/apps/server/src/orchestration-v2/WireProjection.test.ts
+index 805d5e2e..27f235e8 100644
+--- a/apps/server/src/orchestration-v2/WireProjection.test.ts
++++ b/apps/server/src/orchestration-v2/WireProjection.test.ts
+@@ -147,6 +147,7 @@ describe("orchestration V2 wire projection", () => {
+       ],
+       providerSessions: [],
+       providerThreads: [],
++      providerTurns: [],
+       turnItems: [],
+       visibleTurnItems: [],
+       plans: [],
+diff --git a/apps/web/src/components/chat/SubagentTooltipContent.tsx b/apps/web/src/components/chat/SubagentTooltipContent.tsx
+index 722968fb..819c75f5 100644
+--- a/apps/web/src/components/chat/SubagentTooltipContent.tsx
++++ b/apps/web/src/components/chat/SubagentTooltipContent.tsx
+@@ -12,7 +12,9 @@ import {
+   subagentDetailPreview,
+ } from "@t3tools/client-runtime/state/subagent-display";
+ import { readSelectedEffortValue } from "@t3tools/client-runtime/state/thread-execution";
++import type { SubagentUsage } from "@t3tools/client-runtime/state/subagentRuntime";
+ import { resolveSelectableModel } from "@t3tools/shared/model";
++import { formatTokensPerSecond } from "@t3tools/shared/tokenThroughput";
+ import { getTraitsSpeedDisplay, TraitsSpeedIcon } from "./TraitsSpeed";
+ import { useGT, useMessages } from "gt-react";
+ import type { ReactNode } from "react";
+@@ -41,9 +43,14 @@ export function SubagentTooltipContent(props: {
+   providers?: ReadonlyArray<ServerProvider> | undefined;
+   driver?: ProviderDriverKind | undefined;
+   elapsed?: ReactNode;
++  /** Rates a subagent that has no thread of its own. */
++  usage?: SubagentUsage | null | undefined;
+   parentThread?: Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath"> | undefined;
+   childThread?:
+-    | Pick<OrchestrationV2ThreadShell, "branch" | "worktreePath" | "modelSelection">
++    | Pick<
++        OrchestrationV2ThreadShell,
++        "branch" | "worktreePath" | "modelSelection" | "tokenThroughput"
++      >
+     | undefined;
+   parentProject?: Pick<OrchestrationProjectShell, "workspaceRoot"> | undefined;
+   childProject?: Pick<OrchestrationProjectShell, "id" | "title" | "workspaceRoot"> | undefined;
+@@ -122,6 +129,13 @@ export function SubagentTooltipContent(props: {
+   const entries = deriveProviderInstanceEntries(props.providers ?? []);
+   const entry = entries.find((candidate) => candidate.instanceId === props.provider?.instanceId);
+   const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
++  const { usage } = props;
++  const speedLabel = formatTokensPerSecond(
++    props.childThread?.tokenThroughput ??
++      (usage?.outputTokens !== undefined && usage.durationMs !== undefined
++        ? { outputTokens: usage.outputTokens, effectiveDurationMs: usage.durationMs }
++        : null),
++  );
+   const working = ["running", "in_progress", "pending", "waiting"].includes(props.status);
+   const failed = ["failed", "error"].includes(props.status);
+   const StatusIcon = working
+@@ -195,7 +209,10 @@ export function SubagentTooltipContent(props: {
+                           ? gt("interrupted", { $context: "subagent status" })
+                           : (props.status as string).replaceAll("_", " ")}
+         </span>
+-        {props.elapsed}
++        <span className="flex shrink-0 items-center gap-3">
++          {speedLabel ? <span className="tabular-nums">{speedLabel}</span> : null}
++          {props.elapsed}
++        </span>
+       </div>
+       {metadata.map(({ label, value }, index) => {
+         const Icon =
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index 085815be..314dae9b 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -36,7 +36,7 @@ import {
+ import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
+ import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
+ import { useClientSettings } from "../../hooks/useSettings";
+-import { useProject, useServerConfigs } from "../../state/entities";
++import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
+ import { filesystemEnvironment } from "../../state/filesystem";
+ import { useEnvironmentQuery } from "../../state/query";
+ import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
+@@ -104,6 +104,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
+   );
+   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
++  const activeThread = useQuietThreadShell(activeThreadRef);
+   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
+   const serverConfig = useServerConfigs().get(props.environmentId);
+   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
+@@ -325,7 +326,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+               {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
+ 
+               {visible.context && props.usage.contextWindow ? (
+-                <ThreadDetailsContext usage={props.usage.contextWindow} />
++                <ThreadDetailsContext
++                  usage={props.usage.contextWindow}
++                  throughput={activeThread?.source.tokenThroughput}
++                />
+               ) : null}
+ 
+               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index d1975ef8..7ea97cd3 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -1,4 +1,5 @@
+ import type {
++  OrchestrationV2ThreadTokenThroughput,
+   ProviderInstanceId,
+   ServerProvider,
+   ServerProviderUsageLimits,
+@@ -13,6 +14,7 @@ import {
+   remainingPercent,
+ } from "@t3tools/shared/usageLimits";
+ import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
++import { formatTokensPerSecond } from "@t3tools/shared/tokenThroughput";
+ import { Link } from "@tanstack/react-router";
+ import { msg, useGT, useLocale, useMessages } from "gt-react";
+ import type { ReactNode } from "react";
+@@ -26,6 +28,7 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
+ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+ import { formatContextWindowCompactionMessage } from "./compaction.logic";
+ import { ThreadDetailsSection } from "./ThreadDetailsSection";
++import { TokenThroughputBreakdown } from "./TokenThroughput";
+ import { nextPoolReset, poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+ 
+ const PACE_LABEL: Record<LimitPace, string> = {
+@@ -106,7 +109,14 @@ function InstanceRows({
+ }
+ 
+ /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
+-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
++export function ThreadDetailsContext({
++  usage,
++  throughput,
++}: {
++  readonly usage: ContextWindowSnapshot;
++  readonly throughput?: OrchestrationV2ThreadTokenThroughput | undefined;
++}) {
++  const speed = formatTokensPerSecond(throughput);
+   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
+   const used =
+     maxTokens !== null && usage.usedPercentage !== null
+@@ -167,6 +177,16 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+             </>
+           }
+         />
++        {throughput !== undefined && speed !== null ? (
++          <UsageRow
++            label={gt("Average speed")}
++            fill={null}
++            tone={null}
++            value={speed}
++            ariaValue={speed}
++            tooltip={<TokenThroughputBreakdown throughput={throughput} />}
++          />
++        ) : null}
+       </div>
+     </ThreadDetailsSection>
+   );
+diff --git a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
+index 5f47073b..c7d80157 100644
+--- a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
++++ b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
+@@ -120,6 +120,7 @@ function WorkflowMemberRow({
+             providers={providers}
+             driver={driver}
+             elapsed={<AgentElapsed agent={member} />}
++            usage={member.usage}
+             status={member.status}
+             result={member.result ?? member.error}
+             progress={member.progress}
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index dc6c0693..f6420d66 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -28,6 +28,7 @@ import {
+   useQuietThreadShell,
+ } from "../../state/entities";
+ import { MessageCopyButton } from "./MessageCopyButton";
++import { TurnThroughputLabel } from "./TokenThroughput";
+ import { AssistantCitationSource } from "./AssistantCitationSource";
+ import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+@@ -111,6 +112,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+             projectedItem={row.projectedItem}
+             message={row.message}
+             showCopyButton={row.showAssistantCopyButton || Boolean(canShowOriginal)}
++            showThroughput={row.showAssistantMeta}
+             copyStreaming={row.assistantCopyStreaming}
+             {...(canShowOriginal
+               ? {
+@@ -225,6 +227,7 @@ export function AssistantMetaTimelineRow({
+         message={row.message}
+         showCopyButton={row.showAssistantCopyButton}
+         copyStreaming={row.assistantCopyStreaming}
++        showThroughput
+         alwaysVisible
+       />
+     </div>
+@@ -237,6 +240,7 @@ function AssistantMessageMeta({
+   message,
+   showCopyButton,
+   copyStreaming,
++  showThroughput,
+   alwaysVisible = false,
+   displayedText,
+   showOriginal,
+@@ -247,6 +251,8 @@ function AssistantMessageMeta({
+   message: ChatMessage;
+   showCopyButton: boolean;
+   copyStreaming: boolean;
++  /** Only the response's last message carries its turn's speed. */
++  showThroughput: boolean;
+   alwaysVisible?: boolean;
+   displayedText?: string;
+   showOriginal?: boolean;
+@@ -301,6 +307,12 @@ function AssistantMessageMeta({
+           </TooltipPopup>
+         </Tooltip>
+       )}
++      {showThroughput && !message.streaming && projectedItem ? (
++        <TurnThroughputLabel
++          environmentId={ctx.activeThreadEnvironmentId}
++          projectedItem={projectedItem}
++        />
++      ) : null}
+     </div>
+   );
+ }
+diff --git a/apps/web/src/components/chat/TokenThroughput.tsx b/apps/web/src/components/chat/TokenThroughput.tsx
+new file mode 100644
+index 00000000..f57fa95e
+--- /dev/null
++++ b/apps/web/src/components/chat/TokenThroughput.tsx
+@@ -0,0 +1,69 @@
++import type { EnvironmentId, OrchestrationV2TokenThroughput } from "@t3tools/contracts";
++import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
++import { formatTokensPerSecond } from "@t3tools/shared/tokenThroughput";
++import { useGT, useLocale, useMessages } from "gt-react";
++
++import { useItemTurnThroughput } from "../../state/v2ItemSupport";
++import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
++import type { TimelineRow } from "./timelineRowContext";
++
++export function TokenThroughputBreakdown({
++  throughput,
++  reasoningTokens = 0,
++}: {
++  readonly throughput: OrchestrationV2TokenThroughput;
++  readonly reasoningTokens?: number;
++}) {
++  const gt = useGT();
++  const locale = useLocale();
++  const m = useMessages();
++  const { outputTokens, effectiveDurationMs, totalDurationMs } = throughput;
++  return (
++    <div className="flex flex-col gap-0.5 tabular-nums">
++      <span>{gt("Output: {count} tokens", { count: outputTokens.toLocaleString(locale) })}</span>
++      {reasoningTokens > 0 ? (
++        <span>
++          {gt("Reasoning: {count} tokens", { count: reasoningTokens.toLocaleString(locale) })}
++        </span>
++      ) : null}
++      <span>
++        {gt("Generating: {duration}", { duration: formatDuration(effectiveDurationMs, m) })}
++      </span>
++      {effectiveDurationMs < totalDurationMs ? (
++        <span>
++          {gt("With tools and waits: {duration}", { duration: formatDuration(totalDurationMs, m) })}
++        </span>
++      ) : null}
++    </div>
++  );
++}
++
++/** Generation speed of the turn behind a finished response. */
++export function TurnThroughputLabel({
++  environmentId,
++  projectedItem,
++}: {
++  readonly environmentId: EnvironmentId;
++  readonly projectedItem: NonNullable<Extract<TimelineRow, { kind: "message" }>["projectedItem"]>;
++}) {
++  const turn = useItemTurnThroughput({
++    environmentId,
++    sourceThreadId: projectedItem.sourceThreadId,
++    sourceItemId: projectedItem.sourceItemId,
++  });
++  const label = formatTokensPerSecond(turn?.throughput);
++  if (turn === null || label === null) return null;
++  return (
++    <Tooltip>
++      <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
++        {label}
++      </TooltipTrigger>
++      <TooltipPopup>
++        <TokenThroughputBreakdown
++          throughput={turn.throughput}
++          reasoningTokens={turn.reasoningTokens}
++        />
++      </TooltipPopup>
++    </Tooltip>
++  );
++}
+diff --git a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
+index 19b0a97d..f15dedf8 100644
+--- a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
++++ b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
+@@ -200,6 +200,7 @@ function WorkflowMemberRow(props: {
+             providers={props.providers}
+             driver={props.driver}
+             elapsed={<AgentElapsed agent={member} />}
++            usage={member.usage}
+             status={member.status}
+             result={member.result ?? member.error}
+             progress={member.progress}
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 273cef1e..2897014e 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -4350,6 +4350,11 @@
+   "de053a3466b634e3": "Gefilterten Text anzeigen",
+   "14dcb154bb508a28": "Original anzeigen",
+   "c92a0bab54261695": "Auf diese Antwort antworten",
++  "db43dc1aee362c47": "Durchschnittliche Geschwindigkeit",
++  "27e746a7c92bac16": "Ausgabe: {count} Token",
++  "f5fcf088023d80c6": "Reasoning: {count} Token",
++  "89678704c8be4c09": "Generierung: {duration}",
++  "52d4a2227288ad51": "Mit Tools und Wartezeit: {duration}",
+   "405a3e88ee6e62b3": "Die Änderungen dieser Runde in diesem Repository können nicht aufgelistet werden.",
+   "f6958f38dc87c712": "Ab dieser Antwort forken",
+   "72f8e14b1246d224": "Auf diese Antwort antworten",
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index ad456d2e..ade2a888 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -4349,6 +4349,11 @@
+   "de053a3466b634e3": "Show filtered",
+   "14dcb154bb508a28": "Show original",
+   "c92a0bab54261695": "Reply to this response",
++  "db43dc1aee362c47": "Average speed",
++  "27e746a7c92bac16": "Output: {count} tokens",
++  "f5fcf088023d80c6": "Reasoning: {count} tokens",
++  "89678704c8be4c09": "Generating: {duration}",
++  "52d4a2227288ad51": "With tools and waits: {duration}",
+   "405a3e88ee6e62b3": "This turn's changes in this repository cannot be listed.",
+   "f6958f38dc87c712": "Fork from this response",
+   "72f8e14b1246d224": "Reply to this response",
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 525c242b..2cc17ea5 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -4347,6 +4347,11 @@
+   "de053a3466b634e3": "Mostrar texto filtrado",
+   "14dcb154bb508a28": "Mostrar original",
+   "c92a0bab54261695": "Responder a esta respuesta",
++  "db43dc1aee362c47": "Velocidad media",
++  "27e746a7c92bac16": "Salida: {count} tokens",
++  "f5fcf088023d80c6": "Razonamiento: {count} tokens",
++  "89678704c8be4c09": "Generación: {duration}",
++  "52d4a2227288ad51": "Con herramientas y esperas: {duration}",
+   "405a3e88ee6e62b3": "No se pueden listar los cambios de este turno en este repositorio.",
+   "f6958f38dc87c712": "Bifurcar desde esta respuesta",
+   "72f8e14b1246d224": "Responder a esta respuesta",
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 53674f8a..8b2711d4 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -4348,6 +4348,11 @@
+   "de053a3466b634e3": "Afficher le texte filtré",
+   "14dcb154bb508a28": "Afficher l’original",
+   "c92a0bab54261695": "Répondre à cette réponse",
++  "db43dc1aee362c47": "Vitesse moyenne",
++  "27e746a7c92bac16": "Sortie : {count} tokens",
++  "f5fcf088023d80c6": "Raisonnement : {count} tokens",
++  "89678704c8be4c09": "Génération : {duration}",
++  "52d4a2227288ad51": "Avec outils et attentes : {duration}",
+   "405a3e88ee6e62b3": "Impossible de lister les modifications de ce tour dans ce dépôt.",
+   "f6958f38dc87c712": "Créer un fork depuis cette réponse",
+   "72f8e14b1246d224": "Répondre à cette réponse",
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index 6db66ebf..8cdc62b3 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -4338,6 +4338,11 @@
+   "de053a3466b634e3": "フィルター後を表示",
+   "14dcb154bb508a28": "原文を表示",
+   "c92a0bab54261695": "この応答に返信",
++  "db43dc1aee362c47": "平均速度",
++  "27e746a7c92bac16": "出力: {count} トークン",
++  "f5fcf088023d80c6": "推論: {count} トークン",
++  "89678704c8be4c09": "生成時間: {duration}",
++  "52d4a2227288ad51": "ツールと待機を含む時間: {duration}",
+   "405a3e88ee6e62b3": "このリポジトリでのこのターンの変更は一覧表示できません。",
+   "f6958f38dc87c712": "この応答からフォーク",
+   "72f8e14b1246d224": "この応答に返信",
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index db29b9b4..feab5ba9 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -4335,6 +4335,11 @@
+   "de053a3466b634e3": "필터링된 텍스트 보기",
+   "14dcb154bb508a28": "원문 보기",
+   "c92a0bab54261695": "이 응답에 답장",
++  "db43dc1aee362c47": "평균 속도",
++  "27e746a7c92bac16": "출력: {count} 토큰",
++  "f5fcf088023d80c6": "추론: {count} 토큰",
++  "89678704c8be4c09": "생성 시간: {duration}",
++  "52d4a2227288ad51": "도구 및 대기 포함: {duration}",
+   "405a3e88ee6e62b3": "이 저장소에서 이 턴의 변경 사항을 나열할 수 없습니다.",
+   "f6958f38dc87c712": "이 응답에서 포크",
+   "72f8e14b1246d224": "이 응답에 답장",
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index b3810a18..fc573c2e 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -4347,6 +4347,11 @@
+   "de053a3466b634e3": "Mostrar texto filtrado",
+   "14dcb154bb508a28": "Mostrar original",
+   "c92a0bab54261695": "Responder a esta resposta",
++  "db43dc1aee362c47": "Velocidade média",
++  "27e746a7c92bac16": "Saída: {count} tokens",
++  "f5fcf088023d80c6": "Raciocínio: {count} tokens",
++  "89678704c8be4c09": "Geração: {duration}",
++  "52d4a2227288ad51": "Com ferramentas e esperas: {duration}",
+   "405a3e88ee6e62b3": "Não é possível listar as alterações deste turno neste repositório.",
+   "f6958f38dc87c712": "Criar fork a partir desta resposta",
+   "72f8e14b1246d224": "Responder a esta resposta",
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index 8577c774..d1b924ed 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -4347,6 +4347,11 @@
+   "de053a3466b634e3": "Показать отфильтрованный текст",
+   "14dcb154bb508a28": "Показать оригинал",
+   "c92a0bab54261695": "Ответить на этот ответ",
++  "db43dc1aee362c47": "Средняя скорость",
++  "27e746a7c92bac16": "Вывод: {count} токенов",
++  "f5fcf088023d80c6": "Рассуждения: {count} токенов",
++  "89678704c8be4c09": "Генерация: {duration}",
++  "52d4a2227288ad51": "С инструментами и ожиданием: {duration}",
+   "405a3e88ee6e62b3": "Не удаётся показать изменения этого хода в этом репозитории.",
+   "f6958f38dc87c712": "Ответвить от этого ответа",
+   "72f8e14b1246d224": "Ответить на этот ответ",
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index bdc0873d..a86ae097 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -4348,6 +4348,11 @@
+   "de053a3466b634e3": "Visa filtrerad text",
+   "14dcb154bb508a28": "Visa original",
+   "c92a0bab54261695": "Svara på det här svaret",
++  "db43dc1aee362c47": "Genomsnittlig hastighet",
++  "27e746a7c92bac16": "Utdata: {count} token",
++  "f5fcf088023d80c6": "Resonemang: {count} token",
++  "89678704c8be4c09": "Generering: {duration}",
++  "52d4a2227288ad51": "Med verktyg och väntan: {duration}",
+   "405a3e88ee6e62b3": "Den här omgångens ändringar i det här repot kan inte listas.",
+   "f6958f38dc87c712": "Forka från det här svaret",
+   "72f8e14b1246d224": "Svara på det här svaret",
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index a75e3be7..b037e04d 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -4354,6 +4354,11 @@
+   "de053a3466b634e3": "显示过滤后的文本",
+   "14dcb154bb508a28": "显示原文",
+   "c92a0bab54261695": "回复这条回答",
++  "db43dc1aee362c47": "平均速度",
++  "27e746a7c92bac16": "输出：{count} 个 token",
++  "f5fcf088023d80c6": "推理：{count} 个 token",
++  "89678704c8be4c09": "生成：{duration}",
++  "52d4a2227288ad51": "含工具和等待：{duration}",
+   "405a3e88ee6e62b3": "无法列出此轮次在该仓库中的改动。",
+   "f6958f38dc87c712": "从这条回复分叉",
+   "72f8e14b1246d224": "回复这条回答",
+diff --git a/apps/web/src/state/v2ItemSupport.ts b/apps/web/src/state/v2ItemSupport.ts
+index e7fec112..277efd92 100644
+--- a/apps/web/src/state/v2ItemSupport.ts
++++ b/apps/web/src/state/v2ItemSupport.ts
+@@ -1,11 +1,18 @@
+ import { useAtomValue } from "@effect/atom-react";
+ import {
+   EMPTY_V2_ITEM_SUPPORT,
++  resolveTurnThroughput,
+   resolveV2ItemSupport,
+   v2ItemSupportEqual,
+   type V2ItemSupport,
+ } from "@t3tools/client-runtime/state/item-support";
+-import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
++import type {
++  EnvironmentId,
++  OrchestrationV2ProviderTurn,
++  OrchestrationV2TokenThroughput,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts";
+ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import { Atom } from "effect/reactivity";
+ 
+@@ -60,3 +67,50 @@ export function useV2ItemSupport(input: {
+     ),
+   );
+ }
++
++export interface ItemTurnThroughput {
++  readonly throughput: OrchestrationV2TokenThroughput;
++  readonly reasoningTokens: number;
++}
++
++const itemTurnThroughputAtomFamily = Atom.family((key: string) => {
++  const target = parseSupportKey(key);
++  const ref = scopeThreadRef(target.environmentId, target.threadId);
++  let turn: OrchestrationV2ProviderTurn | null = null;
++  let previous: ItemTurnThroughput | null = null;
++  return Atom.make((get): ItemTurnThroughput | null => {
++    const projection = get(environmentThreadDetails.threadAtom(ref))?.projection;
++    const next = projection && resolveV2ItemSupport(projection, target.itemId).providerTurn;
++    if (!projection || !next) return null;
++    // A completed turn keeps its speed, so later streaming does not work it out again.
++    if (next === turn && previous !== null) return previous;
++    turn = next;
++    const throughput = resolveTurnThroughput(projection, next);
++    previous =
++      throughput === null
++        ? null
++        : {
++            throughput,
++            reasoningTokens:
++              next.turnTokenUsage?.reasoningTokens ?? next.tokenUsage?.reasoningOutputTokens ?? 0,
++          };
++    return previous;
++  }).pipe(Atom.withLabel(`web-item-turn-throughput:${key}`));
++});
++
++/** Generation speed of the completed turn that produced an item. */
++export function useItemTurnThroughput(input: {
++  readonly environmentId: EnvironmentId;
++  readonly sourceThreadId: ThreadId;
++  readonly sourceItemId: TurnItemId;
++}): ItemTurnThroughput | null {
++  return useAtomValue(
++    itemTurnThroughputAtomFamily(
++      supportKey({
++        environmentId: input.environmentId,
++        threadId: input.sourceThreadId,
++        itemId: input.sourceItemId,
++      }),
++    ),
++  );
++}
+diff --git a/packages/client-runtime/src/state/itemSupport.test.ts b/packages/client-runtime/src/state/itemSupport.test.ts
+index 5075ca24..39f78008 100644
+--- a/packages/client-runtime/src/state/itemSupport.test.ts
++++ b/packages/client-runtime/src/state/itemSupport.test.ts
+@@ -15,7 +15,7 @@ import * as DateTime from "effect/DateTime";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+ import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
+-import { resolveV2ItemSupport } from "./itemSupport.ts";
++import { resolveTurnThroughput, resolveV2ItemSupport } from "./itemSupport.ts";
+ 
+ const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+ const runId = RunId.make("run-1");
+@@ -189,3 +189,48 @@ describe("resolveV2ItemSupport", () => {
+     expect(resolveV2ItemSupport(projection, itemId).item).toBe(commandItem);
+   });
+ });
++
++describe("resolveTurnThroughput", () => {
++  const at = (seconds: number) => DateTime.add(now, { seconds });
++  const turn = {
++    id: providerTurnId,
++    providerThreadId,
++    nodeId,
++    runAttemptId: null,
++    nativeTurnRef: null,
++    ordinal: 1,
++    status: "completed" as const,
++    startedAt: now,
++    completedAt: at(10),
++    turnTokenUsage: {
++      usageStatus: "complete" as const,
++      usageScope: "main_agent" as const,
++      hasSubagents: false,
++      inputTokens: 10,
++      outputTokens: 300,
++    },
++  };
++  const tool = { ...commandItem, status: "completed" as const, completedAt: at(4) };
++
++  it("derives an older server's turn from its own loaded items", () => {
++    const other = {
++      ...tool,
++      providerTurnId: ProviderTurnId.make("provider-turn-2"),
++      completedAt: at(9),
++    };
++    expect(resolveTurnThroughput({ turnItems: [tool, other] }, turn)).toEqual({
++      outputTokens: 300,
++      effectiveDurationMs: 6_000,
++      totalDurationMs: 10_000,
++    });
++  });
++
++  it("trusts the stored speed, and has none while items are folded away", () => {
++    const folded = { ...tool, deferredWork: { cursor: "c", itemCount: 9, lastOrdinal: 8 } };
++    const throughput = { outputTokens: 300, effectiveDurationMs: 2_000, totalDurationMs: 10_000 };
++    expect(resolveTurnThroughput({ turnItems: [folded] }, turn)).toBeNull();
++    expect(resolveTurnThroughput({ turnItems: [folded] }, { ...turn, throughput })).toBe(
++      throughput,
++    );
++  });
++});
+diff --git a/packages/client-runtime/src/state/itemSupport.ts b/packages/client-runtime/src/state/itemSupport.ts
+index 6d5b22ac..863f785c 100644
+--- a/packages/client-runtime/src/state/itemSupport.ts
++++ b/packages/client-runtime/src/state/itemSupport.ts
+@@ -1,4 +1,10 @@
+-import type { OrchestrationV2ThreadProjection, TurnItemId } from "@t3tools/contracts";
++import type {
++  OrchestrationV2ProviderTurn,
++  OrchestrationV2ThreadProjection,
++  OrchestrationV2TokenThroughput,
++  TurnItemId,
++} from "@t3tools/contracts";
++import { providerTurnThroughput, turnItemTimings } from "@t3tools/shared/tokenThroughput";
+ 
+ type Projection = OrchestrationV2ThreadProjection;
+ 
+@@ -111,6 +117,22 @@ export function resolveV2ItemSupport(projection: Projection, itemId: TurnItemId)
+   };
+ }
+ 
++/**
++ * The turn's generation speed. The server stores it when the turn completes; for a turn from an
++ * older server it comes from the loaded items, or stays unknown while some are folded away.
++ */
++export function resolveTurnThroughput(
++  projection: Pick<Projection, "turnItems">,
++  turn: OrchestrationV2ProviderTurn,
++): OrchestrationV2TokenThroughput | null {
++  if (turn.throughput !== undefined) return turn.throughput;
++  if (turn.status !== "completed") return null;
++  const items = projection.turnItems.filter((item) => item.providerTurnId === turn.id);
++  return items.some((item) => item.deferredWork !== undefined)
++    ? null
++    : providerTurnThroughput(turn, turnItemTimings(items));
++}
++
+ function sameEntities<A>(left: ReadonlyArray<A>, right: ReadonlyArray<A>): boolean {
+   return left.length === right.length && left.every((value, index) => value === right[index]);
+ }
+diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
+index 16301157..38eddf62 100644
+--- a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
++++ b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
+@@ -135,7 +135,7 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
+     expect(next?.thread.pullRequests?.[0]).toBe(links[0]);
+   });
+ 
+-  it("keeps live token usage when the terminal provider turn omits it", () => {
++  it("keeps reported usage and speed when a later provider turn update omits them", () => {
+     const providerTurnId = ProviderTurnId.make("provider-turn-reducer");
+     const running = {
+       id: providerTurnId,
+@@ -152,6 +152,14 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
+         maxTokens: 200_000,
+         updatedAt: "2026-08-29T00:00:00.000Z",
+       },
++      turnTokenUsage: {
++        usageStatus: "complete" as const,
++        usageScope: "main_agent" as const,
++        hasSubagents: false,
++        inputTokens: 100,
++        outputTokens: 20,
++      },
++      throughput: { outputTokens: 20, effectiveDurationMs: 400, totalDurationMs: 900 },
+     };
+     const projection = { ...emptyProjection, providerTurns: [running] };
+     const event = {
+@@ -165,6 +173,8 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
+         status: "completed",
+         completedAt: now,
+         tokenUsage: undefined,
++        turnTokenUsage: undefined,
++        throughput: undefined,
+       },
+     } as OrchestrationV2DomainEvent;
+ 
+@@ -172,6 +182,8 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
+ 
+     expect(next?.providerTurns[0]?.status).toBe("completed");
+     expect(next?.providerTurns[0]?.tokenUsage).toEqual(running.tokenUsage);
++    expect(next?.providerTurns[0]?.turnTokenUsage).toEqual(running.turnTokenUsage);
++    expect(next?.providerTurns[0]?.throughput).toEqual(running.throughput);
+   });
+ 
+   it("applies thread lifecycle payloads instead of leaving stale metadata", () => {
+diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.ts b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+index d936fa77..c9ee7831 100644
+--- a/packages/client-runtime/src/state/orchestrationV2Projection.ts
++++ b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+@@ -407,22 +407,21 @@ export function applyOrchestrationV2ProjectionEvent(
+             : base.thread,
+         providerThreads: upsertEntity(base.providerThreads, event.payload),
+       };
+-    case "provider-turn.updated":
++    case "provider-turn.updated": {
++      const current = base.providerTurns.find((turn) => turn.id === event.payload.id);
++      const tokenUsage = event.payload.tokenUsage ?? current?.tokenUsage;
++      const turnTokenUsage = event.payload.turnTokenUsage ?? current?.turnTokenUsage;
++      const throughput = event.payload.throughput ?? current?.throughput;
+       return {
+         ...base,
+         providerTurns: upsertEntity(base.providerTurns, {
+           ...event.payload,
+-          ...((event.payload.tokenUsage ??
+-            base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage) ===
+-          undefined
+-            ? {}
+-            : {
+-                tokenUsage:
+-                  event.payload.tokenUsage ??
+-                  base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage,
+-              }),
++          ...(tokenUsage === undefined ? {} : { tokenUsage }),
++          ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
++          ...(throughput === undefined ? {} : { throughput }),
+         }),
+       };
++    }
+     case "runtime-request.updated":
+       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
+     case "message.updated":
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 545f0258..2b72fd60 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -252,6 +252,21 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
+ export type OrchestrationV2ProviderTurnTokenUsage =
+   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
+ 
++/** Output tokens over the time the model spent generating them, without tool and user waits. */
++export const OrchestrationV2TokenThroughput = Schema.Struct({
++  outputTokens: NonNegativeInt,
++  effectiveDurationMs: NonNegativeInt,
++  totalDurationMs: NonNegativeInt,
++});
++export type OrchestrationV2TokenThroughput = typeof OrchestrationV2TokenThroughput.Type;
++
++/** Sums over the thread's completed turns that reported output tokens. */
++export const OrchestrationV2ThreadTokenThroughput = Schema.Struct({
++  ...OrchestrationV2TokenThroughput.fields,
++  turnCount: PositiveInt,
++});
++export type OrchestrationV2ThreadTokenThroughput = typeof OrchestrationV2ThreadTokenThroughput.Type;
++
+ export const OrchestrationV2ContextTransfer = Schema.Struct({
+   id: ContextTransferId,
+   type: OrchestrationV2ContextTransferType,
+@@ -1345,6 +1360,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
+   completedAt: Schema.NullOr(Schema.DateTimeUtc),
+   tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
+   turnTokenUsage: Schema.optional(TurnTokenUsage),
++  /** Set by the server when the turn completes. Clients can lack the turn's folded items. */
++  throughput: Schema.optional(OrchestrationV2TokenThroughput),
+   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
+   model: Schema.optional(TrimmedNonEmptyString),
+   /** True when the provider dropped this turn's request before persisting it to native history. */
+@@ -2420,6 +2437,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+     Schema.withDecodingDefault(Effect.succeed([])),
+   ),
+   goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)),
++  /** Absent from older servers and before a completed turn reports output tokens. */
++  tokenThroughput: Schema.optional(OrchestrationV2ThreadTokenThroughput),
+   itemCount: NonNegativeInt,
+   visibleItemCount: NonNegativeInt,
+   createdAt: Schema.DateTimeUtc,
+diff --git a/packages/shared/package.json b/packages/shared/package.json
+index b1ffa038..66d84d44 100644
+--- a/packages/shared/package.json
++++ b/packages/shared/package.json
+@@ -631,6 +631,10 @@
+       "types": "./src/projectScriptsCopy.ts",
+       "import": "./src/projectScriptsCopy.ts"
+     },
++    "./tokenThroughput": {
++      "types": "./src/tokenThroughput.ts",
++      "import": "./src/tokenThroughput.ts"
++    },
+     "./orchestrationTimingCopy": {
+       "types": "./src/orchestrationTimingCopy.ts",
+       "import": "./src/orchestrationTimingCopy.ts"
+diff --git a/packages/shared/src/tokenThroughput.test.ts b/packages/shared/src/tokenThroughput.test.ts
+new file mode 100644
+index 00000000..9bb06921
+--- /dev/null
++++ b/packages/shared/src/tokenThroughput.test.ts
+@@ -0,0 +1,153 @@
++import { describe, expect, it } from "@effect/vitest";
++import * as DateTime from "effect/DateTime";
++
++import {
++  aggregateTokenThroughput,
++  computeTokenThroughput,
++  formatTokensPerSecond,
++  providerTurnThroughput,
++  type TurnItemTiming,
++  turnWaitingDurationMs,
++} from "./tokenThroughput.ts";
++
++const item = (type: string, startedAtMs: number, completedAtMs: number | null): TurnItemTiming => ({
++  type,
++  startedAtMs,
++  completedAtMs,
++});
++
++describe("turnWaitingDurationMs", () => {
++  it.each<[string, ReadonlyArray<TurnItemTiming>, number]>([
++    ["no items", [], 0],
++    ["output only", [item("reasoning", 0, 4_000), item("assistant_message", 4_000, 9_000)], 0],
++    ["one tool", [item("command_execution", 2_000, 5_000)], 3_000],
++    [
++      "overlapping, touching and nested tools count once",
++      [
++        item("dynamic_tool", 1_000, 3_000),
++        item("command_execution", 2_000, 4_000),
++        item("file_change", 4_000, 5_000),
++        item("web_search", 1_500, 1_600),
++        item("approval_request", 7_000, 8_000),
++      ],
++      5_000,
++    ],
++    ["clamped to the turn", [item("command_execution", -5_000, 1_000)], 1_000],
++    ["a tool that outlives the turn", [item("subagent", 9_000, 99_000)], 1_000],
++    ["a tool that still runs", [item("user_input_request", 6_000, null)], 4_000],
++    ["outside or inverted", [item("dynamic_tool", 11_000, 12_000), item("subagent", 5, 1)], 0],
++    ["markers", [item("checkpoint", 1_000, 9_000), item("notification", 2_000, 2_000)], 0],
++    [
++      "output beside a background tool is not waiting",
++      [
++        item("subagent", 1_000, 10_000),
++        item("reasoning", 2_000, 4_000),
++        item("assistant_message", 6_000, 9_000),
++      ],
++      4_000,
++    ],
++    [
++      "an output item left open across a tool stops counting when the tool starts",
++      [item("reasoning", 1_000, 8_000), item("command_execution", 3_000, 6_000)],
++      3_000,
++    ],
++  ])("%s", (_name, items, expected) => {
++    expect(turnWaitingDurationMs(0, 10_000, items)).toBe(expected);
++  });
++});
++
++describe("computeTokenThroughput", () => {
++  const compute = (input: Partial<Parameters<typeof computeTokenThroughput>[0]>) =>
++    computeTokenThroughput({
++      outputTokens: 500,
++      startedAtMs: 0,
++      completedAtMs: 10_000,
++      items: [],
++      ...input,
++    });
++
++  it("divides output by the time without waits", () => {
++    expect(compute({ items: [item("command_execution", 0, 5_000)] })).toEqual({
++      outputTokens: 500,
++      effectiveDurationMs: 5_000,
++      totalDurationMs: 10_000,
++    });
++  });
++
++  it("uses the whole turn when waits cover all of it", () => {
++    expect(compute({ items: [item("command_execution", 0, 10_000)] })?.effectiveDurationMs).toBe(
++      10_000,
++    );
++  });
++
++  it.each([
++    { outputTokens: 0 },
++    { outputTokens: null },
++    { outputTokens: undefined },
++    { completedAtMs: 0 },
++    { completedAtMs: -1 },
++    { startedAtMs: Number.NaN },
++  ])("has no speed for %j", (input) => {
++    expect(compute(input)).toBeNull();
++  });
++});
++
++describe("providerTurnThroughput", () => {
++  const turn = {
++    status: "completed" as const,
++    startedAt: DateTime.makeUnsafe(0),
++    completedAt: DateTime.makeUnsafe(2_000),
++    tokenUsage: { usedTokens: 900, outputTokens: 40, updatedAt: "2026-01-01T00:00:00.000Z" },
++    turnTokenUsage: {
++      usageStatus: "complete" as const,
++      usageScope: "main_agent" as const,
++      hasSubagents: false,
++      inputTokens: 10,
++      outputTokens: 100,
++    },
++  };
++
++  it("prefers the turn's own usage over the context snapshot", () => {
++    expect(providerTurnThroughput(turn, [])?.outputTokens).toBe(100);
++    expect(providerTurnThroughput({ ...turn, turnTokenUsage: undefined }, [])?.outputTokens).toBe(
++      40,
++    );
++  });
++
++  it("skips unfinished turns and local commands", () => {
++    expect(providerTurnThroughput({ ...turn, status: "interrupted" }, [])).toBeNull();
++    expect(providerTurnThroughput({ ...turn, completedAt: null }, [])).toBeNull();
++    expect(
++      providerTurnThroughput(
++        { ...turn, turnTokenUsage: { ...turn.turnTokenUsage, localCommand: true } },
++        [],
++      ),
++    ).toBeNull();
++  });
++});
++
++it("weighs a thread's turns by generation time", () => {
++  const thread = aggregateTokenThroughput([
++    { outputTokens: 100, effectiveDurationMs: 1_000, totalDurationMs: 4_000 },
++    { outputTokens: 100, effectiveDurationMs: 9_000, totalDurationMs: 9_000 },
++  ]);
++  expect(thread).toEqual({
++    outputTokens: 200,
++    effectiveDurationMs: 10_000,
++    totalDurationMs: 13_000,
++    turnCount: 2,
++  });
++  expect(formatTokensPerSecond(thread)).toBe("20.0 tok/s");
++  expect(aggregateTokenThroughput([])).toBeUndefined();
++});
++
++it.each([
++  [425, 10_000, "42.5 tok/s"],
++  [9_994, 100_000, "99.9 tok/s"],
++  [9_996, 100_000, "100 tok/s"],
++  [1_284, 10_000, "128 tok/s"],
++  [10, 0, null],
++  [0, 1_000, null],
++])("formats %d tokens in %dms", (outputTokens, effectiveDurationMs, expected) => {
++  expect(formatTokensPerSecond({ outputTokens, effectiveDurationMs })).toBe(expected);
++});
+diff --git a/packages/shared/src/tokenThroughput.ts b/packages/shared/src/tokenThroughput.ts
+new file mode 100644
+index 00000000..a957e8b3
+--- /dev/null
++++ b/packages/shared/src/tokenThroughput.ts
+@@ -0,0 +1,206 @@
++import type {
++  OrchestrationV2ProviderTurn,
++  OrchestrationV2ThreadTokenThroughput,
++  OrchestrationV2TokenThroughput,
++  OrchestrationV2TurnItem,
++} from "@t3tools/contracts";
++import * as DateTime from "effect/DateTime";
++
++/** Items that show the model producing output. */
++const GENERATION_ITEM_TYPES: ReadonlySet<string> = new Set<OrchestrationV2TurnItem["type"]>([
++  "assistant_message",
++  "reasoning",
++  "proposed_plan",
++]);
++
++/** Items the model can be waiting on instead of producing output. */
++const WAITING_ITEM_TYPES: ReadonlySet<string> = new Set<OrchestrationV2TurnItem["type"]>([
++  "approval_request",
++  "command_execution",
++  "compaction",
++  "dynamic_tool",
++  "error",
++  "file_change",
++  "file_search",
++  "link_request",
++  "secret_request",
++  "subagent",
++  "user_input_request",
++  "web_search",
++]);
++
++export const TOKEN_THROUGHPUT_ITEM_TYPES: ReadonlyArray<string> = [
++  ...GENERATION_ITEM_TYPES,
++  ...WAITING_ITEM_TYPES,
++];
++
++export interface TurnItemTiming {
++  readonly type: string;
++  readonly startedAtMs: number;
++  /** Null while the item runs; it then lasts until the turn ends. */
++  readonly completedAtMs: number | null;
++}
++
++type Interval = readonly [start: number, end: number];
++
++function mergeIntervals(intervals: ReadonlyArray<Interval>): ReadonlyArray<Interval> {
++  const merged: Array<[number, number]> = [];
++  for (const [start, end] of intervals.toSorted((left, right) => left[0] - right[0])) {
++    const last = merged.at(-1);
++    if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end);
++    else merged.push([start, end]);
++  }
++  return merged;
++}
++
++/** Total length of merged `intervals` that merged `covered` does not overlap. */
++function uncoveredDuration(
++  intervals: ReadonlyArray<Interval>,
++  covered: ReadonlyArray<Interval>,
++): number {
++  let total = 0;
++  let from = 0;
++  for (const [start, end] of intervals) {
++    total += end - start;
++    while (from < covered.length && covered[from]![1] <= start) from += 1;
++    for (let index = from; index < covered.length && covered[index]![0] < end; index += 1) {
++      total -= Math.min(end, covered[index]![1]) - Math.max(start, covered[index]![0]);
++    }
++  }
++  return total;
++}
++
++/**
++ * Time in the turn when the model waited on tools or the user.
++ *
++ * A background command or subagent runs while the model keeps working, so time with visible output
++ * is not waiting even if a tool runs. Some providers close an output item only when the next one
++ * starts, so an item stops counting as output once a tool starts inside it.
++ */
++export function turnWaitingDurationMs(
++  startedAtMs: number,
++  completedAtMs: number,
++  items: ReadonlyArray<TurnItemTiming>,
++): number {
++  const waiting: Interval[] = [];
++  const generating: Interval[] = [];
++  for (const item of items) {
++    const target = WAITING_ITEM_TYPES.has(item.type)
++      ? waiting
++      : GENERATION_ITEM_TYPES.has(item.type)
++        ? generating
++        : null;
++    const start = Math.max(startedAtMs, item.startedAtMs);
++    const end = Math.min(completedAtMs, item.completedAtMs ?? completedAtMs);
++    if (target !== null && end > start) target.push([start, end]);
++  }
++  const waitingStarts = waiting.map(([start]) => start).sort((left, right) => left - right);
++  let next = 0;
++  const output = generating
++    .toSorted((left, right) => left[0] - right[0])
++    .map(([start, end]): Interval => {
++      while (next < waitingStarts.length && waitingStarts[next]! <= start) next += 1;
++      return [start, Math.min(end, waitingStarts[next] ?? end)];
++    });
++  return uncoveredDuration(mergeIntervals(waiting), mergeIntervals(output));
++}
++
++export function computeTokenThroughput(input: {
++  readonly outputTokens: number | null | undefined;
++  readonly startedAtMs: number;
++  readonly completedAtMs: number;
++  readonly items: ReadonlyArray<TurnItemTiming>;
++}): OrchestrationV2TokenThroughput | null {
++  const { outputTokens } = input;
++  const totalDurationMs = Math.round(input.completedAtMs - input.startedAtMs);
++  if (outputTokens == null || !(outputTokens > 0) || !(totalDurationMs > 0)) return null;
++  const effectiveDurationMs = Math.round(
++    totalDurationMs - turnWaitingDurationMs(input.startedAtMs, input.completedAtMs, input.items),
++  );
++  return {
++    outputTokens,
++    effectiveDurationMs: effectiveDurationMs > 0 ? effectiveDurationMs : totalDurationMs,
++    totalDurationMs,
++  };
++}
++
++/** The turn's own output, or null when it has none to rate. A local command's counters are not model work. */
++export function turnOutputTokens(
++  turn: Pick<OrchestrationV2ProviderTurn, "tokenUsage" | "turnTokenUsage">,
++): number | null {
++  if (turn.turnTokenUsage?.localCommand === true) return null;
++  return turn.turnTokenUsage?.outputTokens ?? turn.tokenUsage?.outputTokens ?? null;
++}
++
++export function providerTurnThroughput(
++  turn: Pick<
++    OrchestrationV2ProviderTurn,
++    "status" | "startedAt" | "completedAt" | "tokenUsage" | "turnTokenUsage"
++  >,
++  items: ReadonlyArray<TurnItemTiming>,
++): OrchestrationV2TokenThroughput | null {
++  if (turn.status !== "completed" || turn.startedAt === null || turn.completedAt === null) {
++    return null;
++  }
++  return computeTokenThroughput({
++    outputTokens: turnOutputTokens(turn),
++    startedAtMs: DateTime.toEpochMillis(turn.startedAt),
++    completedAtMs: DateTime.toEpochMillis(turn.completedAt),
++    items,
++  });
++}
++
++export function turnItemTimings(
++  items: ReadonlyArray<Pick<OrchestrationV2TurnItem, "type" | "startedAt" | "completedAt">>,
++): ReadonlyArray<TurnItemTiming> {
++  return items.flatMap((item) =>
++    item.startedAt === null
++      ? []
++      : [
++          {
++            type: item.type,
++            startedAtMs: DateTime.toEpochMillis(item.startedAt),
++            completedAtMs:
++              item.completedAt === null ? null : DateTime.toEpochMillis(item.completedAt),
++          },
++        ],
++  );
++}
++
++/** Sums turns so the thread's rate weighs each turn by its generation time. */
++export function aggregateTokenThroughput(
++  turns: Iterable<OrchestrationV2TokenThroughput>,
++): OrchestrationV2ThreadTokenThroughput | undefined {
++  let outputTokens = 0;
++  let effectiveDurationMs = 0;
++  let totalDurationMs = 0;
++  let turnCount = 0;
++  for (const turn of turns) {
++    outputTokens += turn.outputTokens;
++    effectiveDurationMs += turn.effectiveDurationMs;
++    totalDurationMs += turn.totalDurationMs;
++    turnCount += 1;
++  }
++  return turnCount === 0
++    ? undefined
++    : { outputTokens, effectiveDurationMs, totalDurationMs, turnCount };
++}
++
++export function tokensPerSecond(throughput: {
++  readonly outputTokens: number;
++  readonly effectiveDurationMs: number;
++}): number | null {
++  const rate = (throughput.outputTokens / throughput.effectiveDurationMs) * 1_000;
++  return Number.isFinite(rate) && rate > 0 ? rate : null;
++}
++
++/** `42.5 tok/s` below 100 and `128 tok/s` from there. */
++export function formatTokensPerSecond(
++  throughput: Parameters<typeof tokensPerSecond>[0] | null | undefined,
++): string | null {
++  const rate = throughput == null ? null : tokensPerSecond(throughput);
++  if (rate === null) return null;
++  // Round first so 99.96 reads as 100, not 100.0.
++  const tenths = Math.round(rate * 10) / 10;
++  return `${tenths < 100 ? tenths.toFixed(1) : Math.round(rate)} tok/s`;
++}
