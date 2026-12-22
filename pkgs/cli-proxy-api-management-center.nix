@@ -7,11 +7,11 @@
 }:
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "cli-proxy-api-management-center";
-  version = "1.29.8";
+  version = "1.29.9";
 
   src = fetchurl {
-    url = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.8/management.html";
-    hash = "sha256-I6XDWAVcC5t7HoARHZ5BwS3pqqYBfeTQ7LzPtci6ilY=";
+    url = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/download/v1.29.9/management.html";
+    hash = "sha256-Y5MNr5F30HlncpItUZLbbbdcrae2QVtSmkohwPteZ1o=";
   };
 
   dontUnpack = true;

@@ -70,9 +70,17 @@ lint lint-all:
 	done; \
 	exit "$$status"
 
+.PHONY: check-pinned update-pinned
+check-pinned:
+	$(PYTHON) pkgs/update-pinned.py --check
+
+update-pinned:
+	$(PYTHON) pkgs/update-pinned.py --update
+
 .PHONY: update
 update:
 	nix flake update --log-format internal-json -v 2>&1 | $(NOM) --json
+	$(MAKE) check-pinned
 	$(MAKE) check-t3code
 
 .PHONY: check-t3code
