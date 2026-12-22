@@ -1166,8 +1166,26 @@
         ? [...rows, [end, ...last.slice(1)]]
         : rows;
       let samples = extended.filter(([t]) => t >= start && t <= end);
-      if (samples.length === 1 && last[0] < start && end > start)
-        samples = [[start, ...last.slice(1)], samples[0]];
+      const before = extended.findLast(([t]) => t < start);
+      if (before && (!samples.length || samples[0][0] > start)) {
+        const next = samples[0];
+        if (next && next[0] > before[0]) {
+          const ratio = (start - before[0]) / (next[0] - before[0]);
+          const left = [
+            start,
+            ...before.slice(1).map((v, i) => {
+              const nv = next[i + 1];
+              // Interpolate numeric readings across the left edge; keep reset timestamps intact.
+              return Number.isFinite(v) && Number.isFinite(nv) && v < 1e11 && nv < 1e11
+                ? v + (nv - v) * ratio
+                : v;
+            }),
+          ];
+          samples = [left, ...samples];
+        } else {
+          samples = [[start, ...before.slice(1)], ...samples];
+        }
+      }
       const x = (t) => (3 + (314 * (t - start)) / period).toFixed(2);
       return { start, end, rows: extended, samples, x };
     }
