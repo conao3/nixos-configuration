@@ -185,7 +185,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
-    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board"],
+    Host: ["eosCpu", "eosMem", "heliosCpu", "heliosMem", "board", "t3Threads"],
     Anthropic: ["duetDay", "duetWeek", "claude"],
     OpenAI: ["codex", "dots"],
     Google: [
@@ -210,6 +210,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
+  assert.equal(Object.values(groups).flat().length, 38);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 17);
@@ -593,6 +594,41 @@ test("Board shows Open and Running on a shared scale in one chart", () => {
   assert.doesNotMatch(page.plot(page.buildMeters({ claude: { ...sample, left: 0, history: [[end, 0, null]] } }).claude), /<polygon points="[^"]* 64"/);
   assert.equal(d.boardHistory.length, 1);
   assert.equal(page.validReading("board", { ...d, running: -1 }), false);
+});
+
+test("T3 Code shows stacked Running and Done thread counts", () => {
+  const d = {
+    time: iso(end), period: 86400000, running: 2, done: 1,
+    t3History: [[end - 2 * hour, 1, 0], [end - hour, 3, 2]],
+  };
+  const m = page.buildMeters({ t3Threads: d }).t3Threads;
+  assert(page.cell(m).includes("Run / Done"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "2 / 1");
+  assert.equal(m.tone, "var(--blue)");
+  assert.equal(m.next, "直近24時間");
+  assert.match(m.extra, /Running 2.*Done 1.*計 3/);
+  assert.equal(page.validReading("t3Threads", { ...d, running: -1 }), false);
+  assert.equal(page.validReading("t3Threads", { ...d, done: -1 }), false);
+  for (const markup of [page.cell(m), page.focusItem(m, false)]) {
+    assert.equal(markup.match(/<svg/g).length, 1);
+    assert.equal(markup.match(/<polygon/g).length, 2);
+    assert.equal(markup.match(/<polyline/g).length, 2);
+    assert.doesNotMatch(markup, /<circle/);
+    assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
+    assert(markup.includes('points="290.83 60 290.83 48.80 303.92 26.40 317.00 37.60 317.00 60" fill="#7ee787"'));
+    assert(markup.includes('points="290.83 48.80 303.92 4.00 317.00 26.40 317.00 37.60 303.92 26.40 290.83 48.80" fill="var(--blue)"'));
+    assert(markup.includes('<polyline points="290.83 48.80 303.92 26.40 317.00 37.60" fill="none" stroke="#7ee787"'));
+    assert(markup.includes('<polyline points="290.83 48.80 303.92 4.00 317.00 26.40" fill="none" stroke="var(--blue)"'));
+    assert(markup.indexOf("<polyline") > markup.lastIndexOf("<polygon"));
+  }
+  const expanded = page.plot(m, true);
+  assert(expanded.includes(`<span>${page.fmt(end - 24 * hour)}</span><span>${page.fmt(end)}</span>`));
+  const flat = page.buildMeters({
+    t3Threads: { time: iso(end), running: 0, done: 1, t3History: [] },
+  }).t3Threads;
+  const flatPlot = page.plot(flat);
+  assert(flatPlot.includes('<polyline points="317.00 46.00" fill="none" stroke="var(--blue)"'));
+  assert.equal(d.t3History.length, 2);
 });
 
 test("host usage plots utilization upward, warns above 80% and retains offline readings", () => {
@@ -1236,15 +1272,16 @@ test("a slow load is not restarted by the next poll", async () => {
 
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
-  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board"]);
+  const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 17);
-  assert.equal(rows.length, 37);
+  assert.equal(rows.length, 38);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
     rate: 1, refill: 3, budget: 10, spent: 2, credit: 2, net: 0,
-    jobs: 1, capacity: 2, open: 4, running: key === "board" ? 1 : true,
+    jobs: 1, capacity: 2, open: 4, running: key === "board" || key === "t3Threads" ? 1 : true,
+    done: 2,
   }]));
   const built = page.buildMeters(items);
   let opened = 0;
@@ -1275,6 +1312,10 @@ test("all charts extend their newest reading horizontally to the latest collecti
   const monthStart = Date.parse("2026-12-01T00:00Z");
   const items = {
     board: { time: iso(end), open: 4, running: 1, boardHistory: [[end, 4, 1]] },
+    t3Threads: {
+      time: iso(end), period: 86400000, running: 1, done: 1,
+      t3History: [[end, 1, 1]],
+    },
     claude: { ...sample, left: 80, history: [[end, 80, end + hour]] },
     gcp: {
       time: iso(end), reset: iso(reset), period: reset - monthStart,
@@ -1304,6 +1345,12 @@ test("all charts extend their newest reading horizontally to the latest collecti
   assert.deepEqual(lines.map(([, points]) => points.split(" ").map(Number)), [
     [290.83, 4, 317, 4], [290.83, 46, 317, 46],
   ]);
+  const t3 = page.plot(page.buildMeters(items).t3Threads, true);
+  const t3Lines = [...t3.matchAll(/<polyline points="([^"]+)"/g)];
+  assert.deepEqual(t3Lines.map(([, points]) => points.split(" ").map(Number)), [
+    [290.83, 46, 317, 46], [290.83, 32, 317, 32],
+  ]);
+  assert(t3.includes(`<span>${page.fmt(later)}</span>`));
   // A reading older than one full period still draws horizontally across the window.
   const stale = page.chartWindow([[end - 10 * hour, 50, null]], 5 * hour, end);
   assert.equal(stale.samples.length, 2);

@@ -31,7 +31,7 @@ in
   };
 
   systemd.user.services.llm-usage-local = {
-    description = "Collect Board tasks (10s) and Dots queue status (60s)";
+    description = "Collect Board tasks (10s), T3 Code threads (10s), and Dots queue status (60s)";
     wantedBy = [ "default.target" ];
     unitConfig.ConditionUser = "conao";
     path = [ cwire ];

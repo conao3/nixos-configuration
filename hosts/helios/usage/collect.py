@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -151,6 +152,110 @@ def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH, meter_pa
     rows = [list(row[:3]) for row in ordered[max(0, first - 1):]]
     return {"board": dict(time=stamp, reset=None, period=86400000, open=open_count,
                           running=running_count, blocked=blocked_count, boardHistory=rows)}
+
+
+T3_DB_PATH = Path.home() / ".t3/userdata/statev2.sqlite"
+T3_ACTIVE_RUN_STATUSES = ("running", "starting", "preparing", "queued", "waiting")
+T3_QUERY = """
+WITH active_threads AS (
+  SELECT t.thread_id,
+         CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.snoozedUntil') END AS snoozed_until
+  FROM orchestration_v2_projection_threads t
+  WHERE t.deleted_at IS NULL
+    AND t.archived_at IS NULL
+    AND COALESCE(CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.settledOverride') END, '') <> 'settled'
+    AND COALESCE(CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.relationshipToParent') END, '') <> 'subagent'
+    AND COALESCE(CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.sideChat') END, 0) <> 1
+    AND (CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END) IS NULL
+)
+SELECT a.thread_id,
+       a.snoozed_until,
+       CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL ELSE 0 END AS is_delegated,
+       (SELECT r.status FROM orchestration_v2_projection_runs r
+        WHERE r.thread_id = a.thread_id
+        ORDER BY r.ordinal DESC LIMIT 1) AS last_run,
+       EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests rq
+              WHERE rq.thread_id = a.thread_id AND rq.status = 'pending') AS has_pending_req,
+       EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents sa
+              WHERE sa.thread_id = a.thread_id
+                AND sa.status IN ('running', 'queued', 'starting', 'preparing')) AS has_active_sub,
+       EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents sa
+              JOIN orchestration_v2_projection_runtime_requests rq
+                ON rq.thread_id = sa.child_thread_id AND rq.status = 'pending'
+              WHERE sa.thread_id = a.thread_id) AS has_sub_req,
+       EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads pt
+              WHERE pt.thread_id = a.thread_id
+                AND json_valid(pt.payload_json)
+                AND json_array_length(pt.payload_json, '$.pendingBackgroundTasks') > 0) AS has_bg
+FROM active_threads a
+JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+"""
+
+
+def _recorded_t3(path):
+    try:
+        item = json.loads(Path(path).read_text())
+        samples = {}
+        for at, running, done in item.get("t3History", []):
+            if type(at) is not int or type(running) is not int or type(done) is not int:
+                raise ValueError("Invalid T3 history")
+            samples[at] = [at, running, done]
+        last = ms(item["time"])
+        samples[last] = [last, item["running"], item["done"]]
+        return samples
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError):
+        return {}
+
+
+def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None):
+    path = Path(db_path)
+    if not path.exists():
+        raise FileNotFoundError(db_path)
+    stamp = now_iso if now_iso is not None else now()
+    at = ms(stamp)
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn.execute("PRAGMA query_only = ON")
+        rows = conn.execute(T3_QUERY).fetchall()
+    finally:
+        if conn is not None:
+            conn.close()
+
+    running = done = 0
+    for (_, snoozed_until, is_delegated, last_run, has_pending_req,
+         has_active_sub, has_sub_req, has_bg) in rows:
+        if is_delegated:
+            continue
+        needs_user = bool(has_pending_req or has_sub_req)
+        if snoozed_until is not None and not needs_user:
+            try:
+                snoozed = ms(snoozed_until) > at
+            except (ValueError, TypeError, OverflowError):
+                snoozed = False
+            if snoozed:
+                continue
+        if needs_user:
+            done += 1
+        elif last_run in T3_ACTIVE_RUN_STATUSES or has_active_sub or has_bg:
+            running += 1
+        elif last_run is not None:
+            done += 1
+
+    samples = _recorded_t3(meter_path) if meter_path else {}
+    samples[at] = [at, running, done]
+    previous = [row for row in sorted(samples.values(), key=lambda row: row[0]) if row[0] < at]
+    cutoff = at - 86400000
+    first = next((i for i, row in enumerate(previous) if row[0] >= cutoff), len(previous))
+    history = [list(row) for row in previous[max(0, first - 1):]]
+    history.append([at, running, done])
+    return {"t3Threads": {
+        "time": stamp,
+        "period": 86400000,
+        "running": running,
+        "done": done,
+        "t3History": history,
+    }}
 
 
 SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
@@ -984,7 +1089,7 @@ BROWSER_GROUPS = (
 )
 ACTIVE_KEYS = {
     *SYSMON_KEYS,
-    "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "boundlessRate",
+    "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "nexus", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
     *CF_KEYS,
@@ -992,13 +1097,14 @@ ACTIVE_KEYS = {
 }
 
 
-DIRECT_KEYS = {*SYSMON_KEYS, "dots", "board"}
+DIRECT_KEYS = {*SYSMON_KEYS, "dots", "board", "t3Threads"}
 FETCH_ERRORS = (
     OSError,
     HTTPException,
     IndexError,
     AttributeError,
     OverflowError,
+    sqlite3.Error,
     subprocess.SubprocessError,
     KeyError,
     TypeError,
@@ -1054,7 +1160,7 @@ def _update_groups(state, groups, fetch):
                 items[key]["error"] = True
 
 
-HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory", "boardHistory")
+HISTORY_KEYS = ("history", "usageHistory", "rateHistory", "balanceHistory", "spentHistory", "costHistory", "boardHistory", "t3History")
 
 
 def compact_history(rows, start, paired=False):
@@ -1098,7 +1204,9 @@ def compact_item(item):
         else:
             for field in HISTORY_KEYS:
                 if field in item:
-                    published[field] = compact_history(item[field], start, paired=field == "boardHistory")
+                    published[field] = compact_history(
+                        item[field], start, paired=field in ("boardHistory", "t3History")
+                    )
     return published
 
 
@@ -1219,6 +1327,7 @@ def update(widget, output, script):
     jobs = api_jobs(widget, output)
     jobs[("dots",)] = lambda: {"dots": read("dots", None)}
     jobs[("board",)] = fetch_board
+    jobs[("t3Threads",)] = lambda: fetch_t3_threads(meter_path=output.parent / "meters/t3Threads.json")
     jobs[SYSMON_KEYS] = fetch_sysmon
     state = json.loads(output.read_text()) if output.exists() else {"items": {}}
     items = state["items"]
@@ -1300,7 +1409,11 @@ def update_browser_meters(dashboard, script):
         save_meter(meters_dir, key, item)
 
 
-LOCAL_FIELDS = {"board": ("open", "running", "blocked"), "dots": ("jobs", "capacity", "running")}
+LOCAL_FIELDS = {
+    "board": ("open", "running", "blocked"),
+    "t3Threads": ("running", "done"),
+    "dots": ("jobs", "capacity", "running"),
+}
 LOCAL_HEARTBEAT_SECONDS = 60
 
 
@@ -1327,7 +1440,11 @@ def local_actions(dashboard):
     def board():
         return fetch_board(meter_path=dashboard / "meters/board.json")["board"]
 
+    def t3():
+        return fetch_t3_threads(meter_path=dashboard / "meters/t3Threads.json")["t3Threads"]
+
     return [lambda: refresh_local(dashboard, "board", board),
+            lambda: refresh_local(dashboard, "t3Threads", t3),
             lambda: refresh_local(dashboard, "dots", lambda: read("dots", None))]
 
 
@@ -1566,8 +1683,12 @@ def main(argv=None):
         for action in local_actions(args.dashboard):
             action()
     else:
-        board_action, dots_action = local_actions(args.dashboard)
-        run_every(args.interval, [(args.interval, board_action), (args.dots_interval, dots_action)])
+        board_action, t3_action, dots_action = local_actions(args.dashboard)
+        run_every(args.interval, [
+            (args.interval, board_action),
+            (args.interval, t3_action),
+            (args.dots_interval, dots_action),
+        ])
 
 
 if __name__ == "__main__":
