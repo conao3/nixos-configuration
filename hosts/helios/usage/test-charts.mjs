@@ -623,32 +623,40 @@ test("Board shows stacked Running and Open task counts as Run / Task", () => {
   assert.equal(page.validReading("board", { ...d, running: -1 }), false);
 });
 
-test("T3 Code shows stacked Running and Done thread counts as Run / Thread", () => {
+test("T3 Code stacks Running on top of Waiting and Done as Run / Wait / Done", () => {
   const d = {
-    time: iso(end), period: 86400000, running: 2, done: 1,
-    helios: [2, 1], eos: [0, 0],
-    t3History: [[end - 2 * hour, 1, 0], [end - hour, 3, 2]],
+    time: iso(end), period: 86400000, running: 2, waiting: 1, done: 1,
+    helios: [2, 1, 1], eos: [0, 0, 0],
+    t3History: [[end - 2 * hour, 1, 0, 0], [end - hour, 3, 2, 2]],
   };
   const m = page.buildMeters({ t3Threads: d }).t3Threads;
-  assert(page.cell(m).includes("Run / Thread"));
-  assert.equal(m.value.replace(/<[^>]+>/g, ""), "2 / 3");
+  assert(page.cell(m).includes("Run / Wait / Done"));
+  assert.equal(m.value.replace(/<[^>]+>/g, ""), "2 / 1 / 1");
   assert.equal(m.tone, "var(--blue)");
   assert.equal(m.next, "直近24時間");
-  assert.match(m.extra, /Running 2.*Done 1.*計 3/);
-  assert.match(m.extra, /Helios 2\/3、Eos 0\/0/);
+  assert.match(m.extra, /Running 2.*Waiting 1.*Done 1.*計 4/);
+  assert.match(m.extra, /Helios 2\/1\/1、Eos 0\/0\/0/);
   assert.equal(page.validReading("t3Threads", { ...d, running: -1 }), false);
   assert.equal(page.validReading("t3Threads", { ...d, done: -1 }), false);
+  assert.equal(page.validReading("t3Threads", { ...d, waiting: -1 }), false);
+  assert.equal(page.validReading("t3Threads", { ...d, waiting: null }), true);
   for (const markup of [page.cell(m), page.focusItem(m, false)]) {
     assert.equal(markup.match(/<svg/g).length, 1);
-    assert.equal(markup.match(/<polygon/g).length, 2);
-    assert.equal(markup.match(/<polyline/g).length, 2);
+    assert.equal(markup.match(/<polygon/g).length, 3);
+    assert.equal(markup.match(/<polyline/g).length, 3);
     assert.doesNotMatch(markup, /<circle/);
     assert.doesNotMatch(markup, /<polygon points="[^"]* 64"/);
-    assert(markup.includes('points="290.83 60 290.83 60.00 303.92 37.60 317.00 48.80 317.00 60" fill="var(--blue)"'));
-    assert(markup.includes('points="290.83 48.80 303.92 4.00 317.00 26.40 317.00 48.80 303.92 37.60 290.83 60.00" fill="#7ee787"'));
-    assert(markup.includes('<polyline points="290.83 48.80 303.92 4.00 317.00 26.40" fill="none" stroke="#7ee787"'));
-    assert(markup.includes('<polyline points="290.83 60.00 303.92 37.60 317.00 48.80" fill="none" stroke="var(--blue)"'));
+    assert(markup.includes('points="290.83 60 290.83 60.00 303.92 44.00 317.00 52.00 317.00 60" fill="var(--blue)" opacity=".16"'));
+    assert(markup.includes('points="290.83 60.00 303.92 28.00 317.00 44.00 317.00 52.00 303.92 44.00 290.83 60.00" fill="#f0a35e" opacity=".24"'));
+    assert(markup.includes('points="290.83 52.00 303.92 4.00 317.00 28.00 317.00 44.00 303.92 28.00 290.83 60.00" fill="#7ee787" opacity=".24"'));
+    assert(markup.includes('<polyline points="290.83 52.00 303.92 4.00 317.00 28.00" fill="none" stroke="#7ee787"'));
+    assert(markup.includes('<polyline points="290.83 60.00 303.92 28.00 317.00 44.00" fill="none" stroke="#f0a35e"'));
+    assert(markup.includes('<polyline points="290.83 60.00 303.92 44.00 317.00 52.00" fill="none" stroke="var(--blue)"'));
     assert(markup.indexOf("<polyline") > markup.lastIndexOf("<polygon"));
+    // Polylines draw top-down so a zero-thickness upper band never leaves a phantom line.
+    const strokes = [...markup.matchAll(/<polyline points="[^"]*" fill="none" stroke="([^"]+)"/g)]
+      .map(([, stroke]) => stroke);
+    assert.deepEqual(strokes, ["#7ee787", "#f0a35e", "var(--blue)"]);
   }
   const expanded = page.plot(m, true);
   assert(expanded.includes(`<span>${page.fmt(end - 24 * hour)}</span><span>${page.fmt(end)}</span>`));
@@ -659,25 +667,44 @@ test("T3 Code shows stacked Running and Done thread counts as Run / Thread", () 
   assert(flatPlot.includes('<polyline points="317.00 46.00" fill="none" stroke="var(--blue)"'));
   assert.equal(d.t3History.length, 2);
   const split = page.buildMeters({
-    t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
-                 helios: [7, 14], eos: [0, 2], t3History: [[end, 7, 16]] },
+    t3Threads: { time: iso(end), period: 86400000, running: 7, waiting: 0, done: 16,
+                 helios: [7, 0, 14], eos: [0, 0, 2], t3History: [[end, 7, 0, 16]] },
   }).t3Threads;
-  assert.equal(split.value.replace(/<[^>]+>/g, ""), "7 / 23");
+  assert.equal(split.value.replace(/<[^>]+>/g, ""), "7 / 0 / 16");
   assert.equal(split.next, "直近24時間");
   assert.match(split.extra, /計 23/);
-  assert.match(split.extra, /Helios 7\/21、Eos 0\/2/);
+  assert.match(split.extra, /Helios 7\/0\/14、Eos 0\/0\/2/);
   assert.doesNotMatch(split.extra, /オフライン/);
-  const offline = page.buildMeters({
+  // Legacy 2-element per-host counts [running, done] read as waiting 0.
+  const legacyHost = page.buildMeters({
     t3Threads: { time: iso(end), period: 86400000, running: 7, done: 16,
-                 helios: [7, 14], eos: [0, 2], eosOffline: true, t3History: [[end, 7, 16]] },
+                 helios: [7, 14], eos: [0, 2], t3History: [[end, 7, 0, 16]] },
+  }).t3Threads;
+  assert.match(legacyHost.extra, /Helios 7\/0\/14、Eos 0\/0\/2/);
+  const offline = page.buildMeters({
+    t3Threads: { time: iso(end), period: 86400000, running: 7, waiting: 0, done: 16,
+                 helios: [7, 0, 14], eos: [0, 0, 2], eosOffline: true, t3History: [[end, 7, 0, 16]] },
   }).t3Threads;
   assert.equal(offline.next, "直近24時間 (Eos オフライン)");
-  assert.match(offline.extra, /Helios 7\/21、Eos オフライン/);
-  assert.doesNotMatch(offline.extra, /Eos 0\/2/);
+  assert.match(offline.extra, /Helios 7\/0\/14、Eos オフライン/);
+  assert.doesNotMatch(offline.extra, /Eos 0\/0\/2/);
   // Readings without a per-host breakdown keep the plain total display.
   const legacy = page.buildMeters({ t3Threads: { time: iso(end), running: 1, done: 2, t3History: [] } }).t3Threads;
   assert.match(legacy.extra, /計 3/);
   assert.doesNotMatch(legacy.extra, /Helios/);
+  // Legacy 3-element t3History rows [at, running, done] render with waiting 0.
+  const old = page.buildMeters({
+    t3Threads: { time: iso(end), period: 86400000, running: 2, done: 1,
+                 t3History: [[end - 2 * hour, 1, 0], [end - hour, 3, 2]] },
+  }).t3Threads;
+  assert.equal(old.value.replace(/<[^>]+>/g, ""), "2 / 0 / 1");
+  const oldPlot = page.plot(old);
+  assert.equal(old.ceil, undefined);
+  // Waiting stays zero, so the amber top edge coincides with the done edge.
+  const edges = [...oldPlot.matchAll(/<polyline points="([^"]+)" fill="none" stroke="([^"]+)"/g)]
+    .map(([, points]) => points);
+  assert.equal(edges[1], edges[2]);
+  assert(edges.includes("290.83 60.00 303.92 37.60 317.00 48.80"));
 });
 
 test("Pick Model shows stacked hourly provider and class bars", () => {
@@ -1484,7 +1511,7 @@ test("all charts extend their newest reading horizontally to the latest collecti
   const t3 = page.plot(page.buildMeters(items).t3Threads, true);
   const t3Lines = [...t3.matchAll(/<polyline points="([^"]+)"/g)];
   assert.deepEqual(t3Lines.map(([, points]) => points.split(" ").map(Number)), [
-    [290.83, 32, 317, 32], [290.83, 46, 317, 46],
+    [290.83, 32, 317, 32], [290.83, 46, 317, 46], [290.83, 46, 317, 46],
   ]);
   assert(t3.includes(`<span>${page.fmt(later)}</span>`));
   // A reading older than one full period still draws horizontally across the window.

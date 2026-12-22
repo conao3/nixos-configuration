@@ -187,7 +187,11 @@ SELECT a.thread_id,
        EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads pt
               WHERE pt.thread_id = a.thread_id
                 AND json_valid(pt.payload_json)
-                AND json_array_length(pt.payload_json, '$.pendingBackgroundTasks') > 0) AS has_bg
+                AND json_array_length(pt.payload_json, '$.pendingBackgroundTasks') > 0) AS has_bg,
+        CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.lastVisitedAt') END AS last_visited,
+        (SELECT r.completed_at FROM orchestration_v2_projection_runs r
+         WHERE r.thread_id = a.thread_id
+         ORDER BY r.ordinal DESC LIMIT 1) AS completed_at
 FROM active_threads a
 JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
 """
@@ -197,21 +201,34 @@ def _recorded_t3(path):
     try:
         item = json.loads(Path(path).read_text())
         samples = {}
-        for at, running, done in item.get("t3History", []):
-            if type(at) is not int or type(running) is not int or type(done) is not int:
+        for row in item.get("t3History", []):
+            if len(row) == 3:
+                at, running, done = row
+                waiting = 0
+            else:
+                at, running, waiting, done = row
+            if any(type(value) is not int for value in (at, running, waiting, done)):
                 raise ValueError("Invalid T3 history")
-            samples[at] = [at, running, done]
+            samples[at] = [at, running, waiting, done]
         last = ms(item["time"])
-        samples[last] = [last, item["running"], item["done"]]
+        samples[last] = [last, item["running"], item.get("waiting", 0), item["done"]]
         return samples
     except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError):
         return {}
 
 
+def _parse_ts(val):
+    try:
+        return ms(val)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
 def _count_t3_rows(rows, at):
-    running = done = 0
-    for (_, snoozed_until, is_delegated, last_run, has_pending_req,
-         has_active_sub, has_sub_req, has_bg) in rows:
+    running = waiting = done = 0
+    for row in rows:
+        (_, snoozed_until, is_delegated, last_run, has_pending_req,
+         has_active_sub, has_sub_req, has_bg) = row[:8]
         if is_delegated:
             continue
         needs_user = bool(has_pending_req or has_sub_req)
@@ -223,12 +240,24 @@ def _count_t3_rows(rows, at):
             if snoozed:
                 continue
         if needs_user:
-            done += 1
+            waiting += 1
         elif last_run in T3_ACTIVE_RUN_STATUSES or has_active_sub or has_bg:
             running += 1
         elif last_run is not None:
-            done += 1
-    return running, done
+            last_visited = row[8] if len(row) > 8 else None
+            completed_at = row[9] if len(row) > 9 else None
+            comp_ms = _parse_ts(completed_at)
+            visit_ms = _parse_ts(last_visited)
+            # Matches Sidebar.logic.ts hasUnseenCompletion and hasUnseenFailure.
+            unseen_completion = (comp_ms is not None and last_visited is not None
+                                 and (visit_ms is None or comp_ms > visit_ms))
+            unseen_failure = (last_run == "failed"
+                              and (visit_ms is None or comp_ms is None or comp_ms > visit_ms))
+            if unseen_completion or unseen_failure:
+                waiting += 1
+            else:
+                done += 1
+    return running, waiting, done
 
 
 def _query_t3_local(db_path):
@@ -282,8 +311,11 @@ def _previous_t3_eos(meter_path):
         counts = json.loads(Path(meter_path).read_text())["eos"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    if (isinstance(counts, list) and len(counts) == 2
-            and all(type(count) is int and count >= 0 for count in counts)):
+    if not isinstance(counts, list) or not all(type(count) is int and count >= 0 for count in counts):
+        return None
+    if len(counts) == 2:
+        return [counts[0], 0, counts[1]]
+    if len(counts) == 3:
         return counts
     return None
 
@@ -291,34 +323,36 @@ def _previous_t3_eos(meter_path):
 def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos_rows=None):
     stamp = now_iso if now_iso is not None else now()
     at = ms(stamp)
-    helios_running, helios_done = _count_t3_rows(_query_t3_local(db_path), at)
+    helios_running, helios_waiting, helios_done = _count_t3_rows(_query_t3_local(db_path), at)
 
     eos_offline = False
     try:
         eos_rows = (read_eos_rows or _query_t3_eos)()
-        eos_running, eos_done = _count_t3_rows(eos_rows, at)
+        eos_running, eos_waiting, eos_done = _count_t3_rows(eos_rows, at)
     except FETCH_ERRORS:
         # Eos being unreachable must not fail the Helios reading.
         counts = _previous_t3_eos(meter_path) if meter_path else None
-        eos_running, eos_done = counts if counts is not None else (0, 0)
+        eos_running, eos_waiting, eos_done = counts if counts is not None else (0, 0, 0)
         eos_offline = True
     running = helios_running + eos_running
+    waiting = helios_waiting + eos_waiting
     done = helios_done + eos_done
 
     samples = _recorded_t3(meter_path) if meter_path else {}
-    samples[at] = [at, running, done]
+    samples[at] = [at, running, waiting, done]
     previous = [row for row in sorted(samples.values(), key=lambda row: row[0]) if row[0] < at]
     cutoff = at - 86400000
     first = next((i for i, row in enumerate(previous) if row[0] >= cutoff), len(previous))
     history = [list(row) for row in previous[max(0, first - 1):]]
-    history.append([at, running, done])
+    history.append([at, running, waiting, done])
     item = {
         "time": stamp,
         "period": 86400000,
         "running": running,
+        "waiting": waiting,
         "done": done,
-        "helios": [helios_running, helios_done],
-        "eos": [eos_running, eos_done],
+        "helios": [helios_running, helios_waiting, helios_done],
+        "eos": [eos_running, eos_waiting, eos_done],
         "t3History": history,
     }
     if eos_offline:
@@ -1375,8 +1409,9 @@ def compact_history(rows, start, paired=False):
 
     result = anchor + inside[:1]
     for prev, cur, nxt in zip(inside, inside[1:], inside[2:]):
-        if (prev[1] == cur[1] == nxt[1] and reset(prev) == reset(cur) == reset(nxt)
-                and (paired or reset(cur) is None or nxt[0] <= reset(cur))):
+        same = (prev[1:] == cur[1:] == nxt[1:] if paired
+                else prev[1] == cur[1] == nxt[1] and reset(prev) == reset(cur) == reset(nxt))
+        if same and (paired or reset(cur) is None or nxt[0] <= reset(cur)):
             continue
         result.append(cur)
     return result + inside[-1:]
@@ -1614,7 +1649,7 @@ def update_browser_meters(dashboard, script):
 
 LOCAL_FIELDS = {
     "board": ("open", "running", "blocked"),
-    "t3Threads": ("running", "done", "helios", "eos", "eosOffline"),
+    "t3Threads": ("running", "waiting", "done", "helios", "eos", "eosOffline"),
     "dots": ("jobs", "capacity", "running"),
     "pickModelProvider": ("total", "recentTotal", "fallback", "totals", "recentTotals", "topRoutes", "recentRoutes"),
     "pickModelClass": ("total", "recentTotal", "fallback", "totals", "recentTotals", "topRoutes", "recentRoutes"),

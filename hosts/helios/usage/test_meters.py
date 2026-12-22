@@ -1223,7 +1223,8 @@ class T3ThreadsTests(unittest.TestCase):
             CREATE TABLE orchestration_v2_projection_runs (
               thread_id TEXT,
               status TEXT,
-              ordinal INTEGER
+              ordinal INTEGER,
+              completed_at TEXT
             );
             CREATE TABLE orchestration_v2_projection_runtime_requests (
               thread_id TEXT,
@@ -1258,10 +1259,10 @@ class T3ThreadsTests(unittest.TestCase):
         )
         self.conn.commit()
 
-    def add_run(self, thread_id, status, ordinal=1):
+    def add_run(self, thread_id, status, ordinal=1, completed_at=None):
         self.conn.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?)",
-            (thread_id, status, ordinal),
+            "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)",
+            (thread_id, status, ordinal, completed_at),
         )
         self.conn.commit()
 
@@ -1286,7 +1287,7 @@ class T3ThreadsTests(unittest.TestCase):
         )
         self.conn.commit()
 
-    def test_running_done_and_filters(self):
+    def test_running_waiting_done_and_filters(self):
         future = "2026-12-22T13:00:00+00:00"
         past = "2026-12-22T11:00:00+00:00"
 
@@ -1311,14 +1312,9 @@ class T3ThreadsTests(unittest.TestCase):
         self.add_run("bad-snooze", "running")
         running_ids.append("bad-snooze")
 
-        done_ids = []
-        for status in ("completed", "failed", "interrupted", "cancelled"):
-            thread_id = f"done-{status}"
-            done_ids.append(thread_id)
-            self.add_thread(thread_id)
-            self.add_run(thread_id, status)
+        waiting_ids = []
         for thread_id in ("pending-user-input", "pending-approval"):
-            done_ids.append(thread_id)
+            waiting_ids.append(thread_id)
             self.add_thread(thread_id)
             self.add_run(thread_id, "running")
             self.add_request(thread_id, "pending")
@@ -1326,11 +1322,18 @@ class T3ThreadsTests(unittest.TestCase):
         self.add_run("child-pending", "running")
         self.add_subagent("child-pending", "child-2", "completed")
         self.add_request("child-2", "pending")
-        done_ids.append("child-pending")
+        waiting_ids.append("child-pending")
         self.add_thread("snoozed-pending", {"snoozedUntil": future})
         self.add_run("snoozed-pending", "completed")
         self.add_request("snoozed-pending", "pending")
-        done_ids.append("snoozed-pending")
+        waiting_ids.append("snoozed-pending")
+
+        done_ids = []
+        for status in ("completed", "interrupted", "cancelled"):
+            thread_id = f"done-{status}"
+            done_ids.append(thread_id)
+            self.add_thread(thread_id)
+            self.add_run(thread_id, status)
         self.add_thread("bg-empty")
         self.add_run("bg-empty", "completed")
         self.add_provider("bg-empty", [])
@@ -1356,16 +1359,52 @@ class T3ThreadsTests(unittest.TestCase):
         self.add_thread("resolved-request")
         self.add_request("resolved-request", "resolved")
 
+        at = collect.ms(self.stamp)
         result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                           read_eos_rows=lambda: [])["t3Threads"]
         self.assertEqual(result["running"], len(running_ids))
+        self.assertEqual(result["waiting"], len(waiting_ids))
         self.assertEqual(result["done"], len(done_ids))
-        self.assertEqual(result["helios"], [len(running_ids), len(done_ids)])
-        self.assertEqual(result["eos"], [0, 0])
+        self.assertEqual(result["helios"], [len(running_ids), len(waiting_ids), len(done_ids)])
+        self.assertEqual(result["eos"], [0, 0, 0])
         self.assertNotIn("eosOffline", result)
         self.assertEqual(result["time"], self.stamp)
         self.assertEqual(result["period"], 86400000)
-        self.assertEqual(result["t3History"], [[collect.ms(self.stamp), len(running_ids), len(done_ids)]])
+        self.assertEqual(result["t3History"],
+                         [[at, len(running_ids), len(waiting_ids), len(done_ids)]])
+
+    def test_unseen_completion_and_failure_classification(self):
+        at = collect.ms(self.stamp)
+        earlier = "2026-12-22T11:00:00+00:00"
+        later = "2026-12-22T13:00:00+00:00"
+
+        def count(last_run, visited=None, completed_at=None, pending=0):
+            row = ["t", None, 0, last_run, pending, 0, 0, 0, visited, completed_at]
+            return collect._count_t3_rows([row], at)
+
+        # completed_at > lastVisitedAt is an unseen green dot.
+        self.assertEqual(count("completed", earlier, later), (0, 1, 0))
+        self.assertEqual(count("completed", "not-a-date", earlier), (0, 1, 0))
+        # completed_at <= lastVisitedAt is already seen.
+        self.assertEqual(count("completed", later, earlier), (0, 0, 1))
+        self.assertEqual(count("completed", later, later), (0, 0, 1))
+        # A completed thread without a visit never shows the unseen dot.
+        self.assertEqual(count("completed", None, earlier), (0, 0, 1))
+        self.assertEqual(count("completed", None, None), (0, 0, 1))
+        # Failures are unseen until visited after the failure.
+        self.assertEqual(count("failed", None, earlier), (0, 1, 0))
+        self.assertEqual(count("failed", None, None), (0, 1, 0))
+        self.assertEqual(count("failed", earlier, later), (0, 1, 0))
+        self.assertEqual(count("failed", later, earlier), (0, 0, 1))
+        # Pending approval or user input waits even while a run is active.
+        self.assertEqual(count("running", pending=1), (0, 1, 0))
+        # Active runs, subagents and background tasks stay running.
+        for status in collect.T3_ACTIVE_RUN_STATUSES:
+            self.assertEqual(count(status), (1, 0, 0), status)
+        self.assertEqual(collect._count_t3_rows(
+            [["t", None, 0, "completed", 0, 1, 0, 0, later, earlier]], at), (1, 0, 0))
+        self.assertEqual(collect._count_t3_rows(
+            [["t", None, 0, "completed", 0, 0, 0, 1, later, earlier]], at), (1, 0, 0))
 
     def test_history_rolling_window_and_corrupt_meter(self):
         self.add_thread("active")
@@ -1374,27 +1413,36 @@ class T3ThreadsTests(unittest.TestCase):
         prev_time = dt.datetime.fromtimestamp((at - 10000) / 1000, dt.UTC).isoformat()
         old = [at - 86400000 - 5000, 9, 9]
         anchor = [at - 86400000 - 1000, 8, 8]
-        inside = [at - 3600000, 2, 1]
-        recent = [at - 600000, 3, 1]
-        latest = [at - 10000, 4, 1]
+        inside = [at - 3600000, 2, 1, 1]
+        recent = [at - 600000, 3, 1, 1]
+        # Legacy 3-element rows upgrade to [at, running, waiting, done].
         self.meter.write_text(json.dumps({
             "time": prev_time, "period": 86400000, "running": 4, "done": 1,
             "t3History": [old, anchor, inside, recent],
         }))
         result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                           read_eos_rows=lambda: [])["t3Threads"]
-        self.assertEqual(result["helios"], [1, 0])
-        self.assertEqual(result["eos"], [0, 0])
+        self.assertEqual(result["helios"], [1, 0, 0])
+        self.assertEqual(result["eos"], [0, 0, 0])
         self.assertEqual(result["t3History"], [
-            anchor, inside, recent, latest, [at, 1, 0],
+            [anchor[0], 8, 0, 8], inside, recent, [at - 10000, 4, 0, 1], [at, 1, 0, 0],
         ])
+        # 4-element rows and the latest waiting count pass through unchanged.
+        self.meter.write_text(json.dumps({
+            "time": prev_time, "period": 86400000, "running": 4, "waiting": 2, "done": 1,
+            "helios": [1, 0, 1], "eos": [3, 2, 0],
+            "t3History": [inside, recent, [at - 10000, 4, 2, 1]],
+        }))
+        result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
+                                          read_eos_rows=lambda: [])["t3Threads"]
+        self.assertEqual(result["t3History"], [inside, recent, [at - 10000, 4, 2, 1], [at, 1, 0, 0]])
         self.meter.write_text("{")
         corrupt = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                            read_eos_rows=lambda: [])["t3Threads"]
-        self.assertEqual(corrupt["t3History"], [[at, 1, 0]])
+        self.assertEqual(corrupt["t3History"], [[at, 1, 0, 0]])
         missing = collect.fetch_t3_threads(self.db, self.root / "missing.json", now_iso=self.stamp,
                                            read_eos_rows=lambda: [])["t3Threads"]
-        self.assertEqual(missing["t3History"], [[at, 1, 0]])
+        self.assertEqual(missing["t3History"], [[at, 1, 0, 0]])
 
     def test_keys_and_paired_compaction(self):
         self.assertIn("t3Threads", collect.ACTIVE_KEYS)
@@ -1402,29 +1450,33 @@ class T3ThreadsTests(unittest.TestCase):
         self.assertIn("t3History", collect.HISTORY_KEYS)
         self.assertIn(sqlite3.Error, collect.FETCH_ERRORS)
         self.assertEqual(collect.LOCAL_FIELDS["t3Threads"],
-                         ("running", "done", "helios", "eos", "eosOffline"))
-        rows = [[10, 2, 1], [11, 2, 1], [12, 2, 1], [13, 2, 2], [14, 2, 2]]
+                         ("running", "waiting", "done", "helios", "eos", "eosOffline"))
+        rows = [[10, 2, 0, 1], [11, 2, 0, 1], [12, 2, 0, 1], [13, 2, 0, 2], [14, 2, 0, 2]]
         self.assertEqual(collect.compact_history(rows, 0, paired=True), rows[:1] + rows[2:])
         self.assertEqual(collect.compact_history(rows, 0), rows)
+        # Paired compaction keeps changes in the last column (done).
+        changing = [[10, 2, 0, 1], [11, 2, 0, 2], [12, 2, 0, 2]]
+        self.assertEqual(collect.compact_history(changing, 0, paired=True), changing)
         at = collect.ms(self.stamp)
-        history = [[at - 4000, 2, 1], [at - 3000, 2, 1], [at - 2000, 2, 1], [at - 1000, 2, 2], [at, 2, 2]]
+        history = [[at - 4000, 2, 1, 1], [at - 3000, 2, 1, 1], [at - 2000, 2, 1, 1],
+                   [at - 1000, 2, 1, 2], [at, 2, 1, 2]]
         item = dict(time=self.stamp, period=10000, t3History=history)
         self.assertEqual(collect.compact_item(item)["t3History"], history[:1] + history[2:])
 
     def test_missing_database_and_refresh_local(self):
         with self.assertRaises(FileNotFoundError):
             collect.fetch_t3_threads(self.root / "missing.sqlite", now_iso=self.stamp)
-        sample = dict(time=self.stamp, period=86400000, running=1, done=2,
-                      t3History=[[collect.ms(self.stamp), 1, 2]])
+        sample = dict(time=self.stamp, period=86400000, running=1, waiting=0, done=2,
+                      t3History=[[collect.ms(self.stamp), 1, 0, 2]])
         collect.refresh_local(self.root, "t3Threads", lambda: sample)
         self.assertEqual(json.loads(self.meter.read_text()), sample)
         later = "2026-12-22T12:00:10+00:00"
         next_sample = {**sample, "time": later,
-                       "t3History": [[collect.ms(self.stamp), 1, 2], [collect.ms(later), 1, 2]]}
+                       "t3History": [[collect.ms(self.stamp), 1, 0, 2], [collect.ms(later), 1, 0, 2]]}
         collect.refresh_local(self.root, "t3Threads", lambda: next_sample)
         self.assertEqual(json.loads(self.meter.read_text())["time"], self.stamp)
         changed = {**next_sample, "running": 3,
-                   "t3History": [[collect.ms(self.stamp), 3, 2], [collect.ms(later), 3, 2]]}
+                   "t3History": [[collect.ms(self.stamp), 3, 0, 2], [collect.ms(later), 3, 0, 2]]}
         collect.refresh_local(self.root, "t3Threads", lambda: changed)
         self.assertEqual(json.loads(self.meter.read_text())["running"], 3)
         self.assertEqual(json.loads(self.meter.read_text())["time"], later)
@@ -1432,7 +1484,7 @@ class T3ThreadsTests(unittest.TestCase):
         os.utime(self.meter, (old, old))
         final = "2026-12-22T12:01:10+00:00"
         final_sample = {**changed, "time": final,
-                        "t3History": [[collect.ms(self.stamp), 3, 2], [collect.ms(final), 3, 2]]}
+                        "t3History": [[collect.ms(self.stamp), 3, 0, 2], [collect.ms(final), 3, 0, 2]]}
         collect.refresh_local(self.root, "t3Threads", lambda: final_sample)
         self.assertEqual(json.loads(self.meter.read_text())["time"], final)
         collect.refresh_local(
@@ -1441,7 +1493,7 @@ class T3ThreadsTests(unittest.TestCase):
         )
         errored = json.loads(self.meter.read_text())
         self.assertTrue(errored["error"])
-        self.assertEqual((errored["running"], errored["done"]), (3, 2))
+        self.assertEqual((errored["running"], errored["waiting"], errored["done"]), (3, 0, 2))
 
     def test_helios_eos_sum(self):
         self.add_thread("local-run")
@@ -1456,19 +1508,19 @@ class T3ThreadsTests(unittest.TestCase):
         ]
         result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                           read_eos_rows=lambda: eos_rows)["t3Threads"]
-        self.assertEqual((result["running"], result["done"]), (3, 3))
-        self.assertEqual(result["helios"], [1, 1])
-        self.assertEqual(result["eos"], [2, 2])
+        self.assertEqual((result["running"], result["waiting"], result["done"]), (3, 1, 2))
+        self.assertEqual(result["helios"], [1, 0, 1])
+        self.assertEqual(result["eos"], [2, 1, 1])
         self.assertNotIn("eosOffline", result)
-        self.assertEqual(result["t3History"], [[collect.ms(self.stamp), 3, 3]])
+        self.assertEqual(result["t3History"], [[collect.ms(self.stamp), 3, 1, 2]])
 
     def test_eos_offline_fallback_and_recovery(self):
         self.add_thread("local-run")
         self.add_run("local-run", "running")
         at = collect.ms(self.stamp)
         self.meter.write_text(json.dumps({
-            "time": self.stamp, "period": 86400000, "running": 4, "done": 2,
-            "helios": [1, 1], "eos": [3, 1], "t3History": [[at - 10000, 4, 2]],
+            "time": self.stamp, "period": 86400000, "running": 4, "waiting": 1, "done": 2,
+            "helios": [1, 0, 1], "eos": [3, 1, 1], "t3History": [[at - 10000, 4, 1, 2]],
         }))
 
         def offline():
@@ -1477,40 +1529,52 @@ class T3ThreadsTests(unittest.TestCase):
         result = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                           read_eos_rows=offline)["t3Threads"]
         self.assertTrue(result["eosOffline"])
-        self.assertEqual(result["eos"], [3, 1])
-        self.assertEqual(result["helios"], [1, 0])
-        self.assertEqual((result["running"], result["done"]), (4, 1))
-        self.assertEqual(result["t3History"][-1], [at, 4, 1])
+        self.assertEqual(result["eos"], [3, 1, 1])
+        self.assertEqual(result["helios"], [1, 0, 0])
+        self.assertEqual((result["running"], result["waiting"], result["done"]), (4, 1, 1))
+        self.assertEqual(result["t3History"][-1], [at, 4, 1, 1])
+
+        # A legacy 2-element Eos count [running, done] upgrades to [running, 0, done].
+        legacy = self.root / "legacy.json"
+        legacy.write_text(json.dumps({
+            "time": self.stamp, "period": 86400000, "running": 4, "done": 2,
+            "helios": [1, 1], "eos": [3, 1], "t3History": [[at - 10000, 4, 2]],
+        }))
+        upgraded = collect.fetch_t3_threads(self.db, legacy, now_iso=self.stamp,
+                                            read_eos_rows=offline)["t3Threads"]
+        self.assertTrue(upgraded["eosOffline"])
+        self.assertEqual(upgraded["eos"], [3, 0, 1])
+        self.assertEqual((upgraded["running"], upgraded["waiting"], upgraded["done"]), (4, 0, 1))
 
         fresh = collect.fetch_t3_threads(self.db, self.root / "missing.json", now_iso=self.stamp,
                                          read_eos_rows=offline)["t3Threads"]
         self.assertTrue(fresh["eosOffline"])
-        self.assertEqual(fresh["eos"], [0, 0])
-        self.assertEqual((fresh["running"], fresh["done"]), (1, 0))
+        self.assertEqual(fresh["eos"], [0, 0, 0])
+        self.assertEqual((fresh["running"], fresh["waiting"], fresh["done"]), (1, 0, 0))
 
         invalid = self.root / "invalid.json"
-        for eos in ([1, -1], [1, "x"], [1], "bad"):
+        for eos in ([1, -1, 0], [1, "x", 0], [1], "bad"):
             invalid.write_text(json.dumps({
                 "time": self.stamp, "period": 86400000, "running": 1, "done": 0,
-                "helios": [1, 0], "eos": eos, "t3History": [[at, 1, 0]],
+                "helios": [1, 0, 0], "eos": eos, "t3History": [[at, 1, 0, 0]],
             }))
             fallback = collect.fetch_t3_threads(self.db, invalid, now_iso=self.stamp,
                                                 read_eos_rows=offline)["t3Threads"]
             self.assertTrue(fallback["eosOffline"], eos)
-            self.assertEqual(fallback["eos"], [0, 0], eos)
+            self.assertEqual(fallback["eos"], [0, 0, 0], eos)
 
         rows = [["eos-done", None, 0, "completed", 0, 0, 0, 0]]
         recovered = collect.fetch_t3_threads(self.db, self.meter, now_iso=self.stamp,
                                              read_eos_rows=lambda: rows)["t3Threads"]
         self.assertNotIn("eosOffline", recovered)
-        self.assertEqual(recovered["eos"], [0, 1])
-        self.assertEqual((recovered["running"], recovered["done"]), (1, 1))
+        self.assertEqual(recovered["eos"], [0, 0, 1])
+        self.assertEqual((recovered["running"], recovered["waiting"], recovered["done"]), (1, 0, 1))
 
     def test_refresh_local_rewrites_on_host_and_offline_changes(self):
         def sample(**changes):
-            item = dict(time=self.stamp, period=86400000, running=2, done=3,
-                        helios=[1, 2], eos=[1, 1],
-                        t3History=[[collect.ms(self.stamp), 2, 3]])
+            item = dict(time=self.stamp, period=86400000, running=2, waiting=1, done=3,
+                        helios=[1, 1, 2], eos=[1, 0, 1],
+                        t3History=[[collect.ms(self.stamp), 2, 1, 3]])
             return {**item, **changes}
 
         def run(item):
@@ -1518,19 +1582,19 @@ class T3ThreadsTests(unittest.TestCase):
             return json.loads(self.meter.read_text())
 
         base = run(sample())
-        self.assertEqual((base["running"], base["done"]), (2, 3))
+        self.assertEqual((base["running"], base["waiting"], base["done"]), (2, 1, 3))
         later = "2026-12-22T12:00:05+00:00"
         self.assertEqual(run(sample(time=later))["time"], self.stamp)
-        flipped = run(sample(time=later, helios=[2, 2], eos=[0, 1]))
+        flipped = run(sample(time=later, helios=[2, 1, 1], eos=[0, 0, 1]))
         self.assertEqual(flipped["time"], later)
-        self.assertEqual((flipped["helios"], flipped["eos"]), ([2, 2], [0, 1]))
-        offline = run(sample(time=later, helios=[2, 2], eos=[0, 1], eosOffline=True))
+        self.assertEqual((flipped["helios"], flipped["eos"]), ([2, 1, 1], [0, 0, 1]))
+        offline = run(sample(time=later, helios=[2, 1, 1], eos=[0, 0, 1], eosOffline=True))
         self.assertTrue(offline["eosOffline"])
-        online = run(sample(time=later, helios=[2, 2], eos=[0, 1]))
+        online = run(sample(time=later, helios=[2, 1, 1], eos=[0, 0, 1]))
         self.assertNotIn("eosOffline", online)
         self.assertEqual(online["time"], later)
-        eos_flip = run(sample(time=later, helios=[2, 2], eos=[1, 0]))
-        self.assertEqual(eos_flip["eos"], [1, 0])
+        eos_flip = run(sample(time=later, helios=[2, 1, 1], eos=[1, 0, 0]))
+        self.assertEqual(eos_flip["eos"], [1, 0, 0])
 
 
 class PickModelTests(unittest.TestCase):
@@ -2021,7 +2085,7 @@ class MeterFileTests(unittest.TestCase):
             changed = {**next_board, field: 5}
             self.assertEqual(run({"board": changed}, {"t3Threads": next_t3}, next_dots, next_pick), {"board.json"}, field)
             self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"board.json"}, field)
-        for field in ("running", "done"):
+        for field in ("running", "waiting", "done"):
             changed = {**next_t3, field: 5}
             self.assertEqual(run({"board": next_board}, {"t3Threads": changed}, next_dots, next_pick), {"t3Threads.json"}, field)
             self.assertEqual(run({"board": next_board}, {"t3Threads": next_t3}, next_dots, next_pick), {"t3Threads.json"}, field)
