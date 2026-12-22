@@ -1522,6 +1522,29 @@ test("all charts extend their newest reading horizontally to the latest collecti
   assert.equal(stale.samples.length, 2);
   assert.equal(stale.samples[0][0], end - 5 * hour);
   assert.equal(stale.samples[1][0], end);
+  // A compacted flat run (or sloped segment) spanning the left edge anchors at start instead of leaving a gap.
+  const anchored = page.chartWindow(
+    [[end - 6 * hour, 100, null], [end - 3 * hour, 100, null], [end, 40, end + 2 * hour]],
+    5 * hour, end,
+  );
+  assert.deepEqual(
+    Array.from(anchored.samples, (row) => Array.from(row)),
+    [[end - 5 * hour, 100, null], [end - 3 * hour, 100, null], [end, 40, end + 2 * hour]],
+  );
+  const sloped = page.chartWindow(
+    [[end - 6 * hour, 80, end + hour], [end - 4 * hour, 60, end + hour], [end, 50, end + hour]],
+    5 * hour, end,
+  );
+  assert.deepEqual(
+    Array.from(sloped.samples, (row) => Array.from(row)),
+    [[end - 5 * hour, 70, end + hour], [end - 4 * hour, 60, end + hour], [end, 50, end + hour]],
+  );
+  // Stacked count charts interpolate all count columns across the left edge without losing width.
+  const stackedEdge = page.chartWindow(
+    [[end - 6 * hour, 10, 2, 4], [end - 4 * hour, 14, 4, 8], [end, 14, 4, 8]],
+    5 * hour, end,
+  );
+  assert.deepEqual(Array.from(stackedEdge.samples[0]), [end - 5 * hour, 12, 3, 6]);
   // Restore renderedAt for subsequent tests.
   page.fetch = async () => ({ ok: true, json: () => ({ at: sample.time, items }) });
   await page.refresh(true);
