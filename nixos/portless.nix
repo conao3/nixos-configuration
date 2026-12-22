@@ -51,8 +51,8 @@ in
   };
 
   sops.secrets.portless-ca-key = {
-    owner = "root";
-    group = "root";
+    owner = "conao";
+    group = "users";
     mode = "0600";
     path = "/home/conao/.portless/ca-key.pem";
   };
@@ -64,7 +64,9 @@ in
     chown conao:users /home/conao/.portless
     chmod 755 /home/conao/.portless
     cp -f ${../secrets/portless-ca.crt} /home/conao/.portless/ca.pem
+    chown conao:users /home/conao/.portless/ca.pem
     chmod 644 /home/conao/.portless/ca.pem
+    ${pkgs.findutils}/bin/find /home/conao/.portless -mindepth 1 ! -name 'ca-key.pem' -exec chown conao:users {} +
   '';
 
   systemd.services.portless-proxy = {
@@ -77,6 +79,10 @@ in
     };
     serviceConfig = {
       Type = "simple";
+      User = "conao";
+      Group = "users";
+      AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+      CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
       ExecStart = "${portlessPackage}/bin/portless proxy start --foreground --port 443 --https --skip-trust";
       Restart = "always";
       RestartSec = 3;
