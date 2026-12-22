@@ -80,8 +80,8 @@ in
     atopRotateTimer.enable = true;
   };
   environment.etc."default/atop".text = ''
-    LOGINTERVAL=30
-    LOGGENERATIONS=7
+    LOGINTERVAL=60
+    LOGGENERATIONS=3
   '';
 
   systemd.user.services.memory-alert = {

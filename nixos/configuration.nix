@@ -10,6 +10,7 @@
   imports = [
     ./coding-agent.nix
     ./dashboard.nix
+    ./disk-maintenance.nix
     ./k3s.nix
     ./kill-orphan.nix
     ./memory.nix
@@ -23,12 +24,6 @@
   system.stateVersion = "24.11";
 
   nix = {
-    gc = {
-      automatic = true;
-      dates = "weekly";
-      options = "--delete-older-than 7d";
-      persistent = true;
-    };
     optimise = {
       automatic = true;
       dates = [ "weekly" ];
