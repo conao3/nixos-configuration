@@ -41,7 +41,7 @@ in
     types = {
       claude = {
         package = pkgs.callPackage ../../../pkgs/yolo-flag.nix { } {
-          package = inputs.nix-claude-code.packages.${system}.default;
+          package = llmAgents.claude-code;
           flags = [
             "--dangerously-skip-permissions"
             "--disallowedTools"
