@@ -1055,7 +1055,11 @@ class PickModelTest(unittest.TestCase):
             ]
 
         available = pick_model.render_prompt(routes=gemini_routes(), now=now)
-        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", available)
+        self.assertIn(
+            "cwire gemini send-message --profile conao3 --model carbon --thinking high"
+            " --wait-seconds 300 --text file:///dev/stdin",
+            available,
+        )
         self.assertNotIn("Currently unavailable", available)
 
         limited = pick_model.render_prompt(
@@ -1082,7 +1086,10 @@ class PickModelTest(unittest.TestCase):
             ),
             now=now,
         )
-        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", recovered)
+        self.assertIn(
+            "cwire gemini send-message --profile conao3 --model carbon --thinking high",
+            recovered,
+        )
         self.assertNotIn("Currently unavailable", recovered)
 
         partial = pick_model.render_prompt(
@@ -1166,6 +1173,65 @@ class PickModelTest(unittest.TestCase):
         stdout, _ = self.run_command("pick", "write")
         self.assertEqual(json.loads(stdout)["route"], "write-gemini")
 
+    def test_resolve_maps_cwire_gemini_thinking_option(self) -> None:
+        # cwire-acp exposes ACP config options "mode" and "thinking"; T3 mirrors
+        # the thought_level option as a reasoning optionDescriptor, which
+        # pick-model must map to delegate options without code changes.
+        write_json(
+            self.t3_dir / "caches" / "cwire_gemini.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "neon",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "mode",
+                                    "label": "Mode",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "chat"},
+                                        {"id": "task", "isDefault": True},
+                                    ],
+                                },
+                                {
+                                    "id": "thinking",
+                                    "label": "Thinking Level",
+                                    "type": "select",
+                                    "role": "reasoning",
+                                    "options": [
+                                        {"id": "low"},
+                                        {"id": "medium"},
+                                        {"id": "high", "isDefault": True},
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                ],
+            },
+        )
+        self.install_gemini_routes()
+        stdout, _ = self.run_command(
+            "resolve", "write", "--effort", "high", "--t3-dir", str(self.t3_dir)
+        )
+        payload = json.loads(stdout)
+        self.assertEqual(payload["route"], "write-gemini")
+        self.assertEqual(
+            payload["target"],
+            {
+                "providerInstanceId": "cwire_gemini",
+                "model": "neon",
+                "options": {"thinking": "high"},
+            },
+        )
+        stdout, _ = self.run_command("resolve", "write", "--t3-dir", str(self.t3_dir))
+        self.assertEqual(
+            json.loads(stdout)["target"]["options"], {"thinking": "medium"}
+        )
+
     def test_sync_uses_local_and_peer_and_keeps_json_on_stdout(self) -> None:
         self.init_git()
         local = ["/test/bin/ghq-sync", f"--repo={self.root}"]
@@ -1209,7 +1275,12 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("pick-model route", rendered)
         self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
-        self.assertIn("cwire gemini send-message --profile conao3 --model carbon", rendered)
+        self.assertIn(
+            "cwire gemini send-message --profile conao3 --model carbon --thinking high"
+            " --wait-seconds 300",
+            rendered,
+        )
+        self.assertIn("omit `--thinking` then because Gemini Task has no thinking level selector", rendered)
         self.assertIn("--mode task", rendered)
         self.assertNotIn('"providerInstanceId": "codex_agent001"', rendered)
         self.assertNotIn('"model": "gpt-6.2-sol"', rendered)

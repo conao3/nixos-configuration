@@ -72,6 +72,189 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         resumed = agent.Session("gemini", sid)
         self.assertEqual(resumed.state.get("cwd"), "/home/conao/agent-hub")
 
+    def test_wire_config_options(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-I", str(SOURCE / "agent.py"), "gemini"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+        def roundtrip(message):
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+
+        try:
+            roundtrip({"id": 1, "method": "initialize"})
+            new = roundtrip({"id": 2, "method": "session/new"})["result"]
+            sid = new["sessionId"]
+            options = {o["id"]: o for o in new["configOptions"]}
+            self.assertEqual(options["mode"]["currentValue"], "task")
+            self.assertEqual(
+                [o["value"] for o in options["mode"]["options"]], ["chat", "task"]
+            )
+            self.assertEqual(options["thinking"]["currentValue"], "high")
+            self.assertEqual(
+                [o["value"] for o in options["thinking"]["options"]],
+                ["low", "medium", "high"],
+            )
+            for config_id, value in (("thinking", "low"), ("mode", "chat")):
+                result = roundtrip(
+                    {
+                        "id": 3,
+                        "method": "session/set_config_option",
+                        "params": {
+                            "sessionId": sid,
+                            "configId": config_id,
+                            "value": value,
+                        },
+                    }
+                )["result"]
+                current = {o["id"]: o for o in result["configOptions"]}
+                self.assertEqual(current[config_id]["currentValue"], value)
+            for config_id, value, message in (
+                ("thinking", "bogus", "Invalid thinking level"),
+                ("mode", "bogus", "Invalid mode"),
+                ("unknown", "high", "Unknown config option"),
+            ):
+                error = roundtrip(
+                    {
+                        "id": 4,
+                        "method": "session/set_config_option",
+                        "params": {
+                            "sessionId": sid,
+                            "configId": config_id,
+                            "value": value,
+                        },
+                    }
+                )
+                self.assertIn(message, error["error"]["message"])
+            resumed = agent.Session("gemini", sid)
+            self.assertEqual(resumed.state["mode"], "chat")
+            self.assertEqual(resumed.state["thinking"], "low")
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=5)
+
+    async def test_config_option_validation(self):
+        s = agent.Session("gemini")
+        for level in ("low", "medium", "high"):
+            s.set_config_option("thinking", level)
+            self.assertEqual(s.state["thinking"], level)
+        with self.assertRaises(ValueError):
+            s.set_config_option("thinking", "bogus")
+        with self.assertRaises(ValueError):
+            s.set_config_option("mode", "bogus")
+        with self.assertRaises(ValueError):
+            s.set_config_option("unknown", "high")
+        s.set_config_option("mode", "chat")
+        self.assertEqual(s.state["mode"], "chat")
+        s.state["chat"] = "existing"
+        with self.assertRaises(ValueError):
+            s.set_config_option("mode", "task")
+        with self.assertRaises(ValueError):
+            agent.Session("muse").set_config_option("thinking", "low")
+
+    async def test_gemini_chat_mode_sends_thinking(self):
+        reply = {
+            "Sent": True,
+            "ChatId": "c",
+            "Mode": "chat",
+            "Model": "neon",
+            "Status": "Completed",
+            "Reply": "ok",
+            "Url": "https://gemini.example/c",
+        }
+        s = agent.Session("gemini")
+        s.set_config_option("mode", "chat")
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("test"), "ok")
+        self.assertEqual(
+            s.call.call_args.args,
+            (
+                "send-message",
+                "--profile",
+                "conao3",
+                "--mode",
+                "chat",
+                "--thinking",
+                "high",
+                "--model",
+                "neon",
+                "--wait-seconds",
+                str(agent.LIMIT),
+            ),
+        )
+        self.assertEqual(s.call.call_args.kwargs["timeout"], agent.LIMIT)
+        s = agent.Session("gemini", s.id)
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("again"), "ok")
+        args = s.call.call_args.args
+        self.assertNotIn("--mode", args)
+        self.assertEqual(args[args.index("--chat-id") + 1], "c")
+        self.assertEqual(args[args.index("--thinking") + 1], "high")
+        s = agent.Session("gemini")
+        s.set_config_option("mode", "chat")
+        s.set_config_option("thinking", "low")
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("test"), "ok")
+        self.assertEqual(
+            s.call.call_args.args[s.call.call_args.args.index("--thinking") + 1], "low"
+        )
+        for status in ("Failed", "Sent"):
+            s = agent.Session("gemini")
+            s.set_config_option("mode", "chat")
+            s.call = AsyncMock(return_value=dict(reply, Status=status))
+            with self.assertRaises(RuntimeError):
+                await s.gemini("test")
+
+    async def test_gemini_task_mode_never_sends_thinking(self):
+        reply = {
+            "Sent": True,
+            "ChatId": "t",
+            "TurnId": "y",
+            "Mode": "task",
+            "Model": "neon",
+            "Status": "Completed",
+            "Reply": "42",
+        }
+        s = agent.Session("gemini")
+        s.set_config_option("thinking", "low")
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("test"), "42")
+        args = s.call.call_args.args
+        self.assertNotIn("--thinking", args)
+        self.assertEqual(args[args.index("--mode") + 1], "task")
+        self.assertEqual(args[args.index("--wait-seconds") + 1], "10")
+        s = agent.Session("gemini", s.id)
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("again"), "42")
+        args = s.call.call_args.args
+        self.assertNotIn("--thinking", args)
+        self.assertEqual(args[args.index("--chat-id") + 1], "t")
+
+    async def test_gemini_task_chat_from_old_state_stays_task(self):
+        reply = {
+            "Sent": True,
+            "ChatId": "old",
+            "TurnId": "y",
+            "Mode": "task",
+            "Model": "neon",
+            "Status": "Completed",
+            "Reply": "42",
+        }
+        root = os.environ["XDG_STATE_HOME"]
+        path = Path(root) / "cwire-acp" / "gemini" / ("a" * 32 + ".json")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps({"model": "neon", "chat": "old"}))
+        s = agent.Session("gemini", "a" * 32)
+        self.assertEqual(s.state["mode"], "task")
+        s.set_config_option("thinking", "high")
+        s.call = AsyncMock(return_value=reply)
+        self.assertEqual(await s.gemini("test"), "42")
+        self.assertNotIn("--thinking", s.call.call_args.args)
+
     def test_plan_and_non_text(self):
         state = {}
         text = "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n<user_request>\nhello\n</user_request>"

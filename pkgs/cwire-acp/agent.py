@@ -26,6 +26,8 @@ MODELS = {
 PROFILE = ("--profile", "conao3")
 HOST = os.uname().nodename.removeprefix("conao-nixos-")
 LIMIT = 7200
+GEMINI_MODES = ("chat", "task")
+THINKING_LEVELS = ("low", "medium", "high")
 GEMINI_POLL_INTERVALS = (10, 15, 20, 30)
 GEMINI_LIST_ESCAPE = re.compile(r"(?m)^\u200b(?=[ \t]*(?:[-*]|\d+\.) )")
 
@@ -320,6 +322,9 @@ class Session:
             if sid
             else {"model": next(iter(self.models))}
         )
+        if service == "gemini":
+            self.state.setdefault("mode", "task")
+            self.state.setdefault("thinking", "high")
         self.active = None
         self.startup = True
 
@@ -329,7 +334,7 @@ class Session:
         tmp.replace(self.path)
 
     def config(self):
-        return {
+        config = {
             "models": {
                 "currentModelId": self.state["model"],
                 "availableModels": [
@@ -337,6 +342,59 @@ class Session:
                 ],
             }
         }
+        if self.service == "gemini":
+            config["configOptions"] = self.config_options()
+        return config
+
+    def config_options(self):
+        return [
+            {
+                "id": "mode",
+                "name": "Mode",
+                "description": (
+                    "Mode for new Gemini conversations; Task can use tools,"
+                    " Chat is a plain conversation without them."
+                ),
+                "category": "mode",
+                "type": "select",
+                "currentValue": self.state["mode"],
+                "options": [
+                    {"value": value, "name": value.capitalize()}
+                    for value in GEMINI_MODES
+                ],
+            },
+            {
+                "id": "thinking",
+                "name": "Thinking Level",
+                "description": (
+                    "Chat-mode thinking level; Task mode has no thinking selector."
+                ),
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": self.state["thinking"],
+                "options": [
+                    {"value": value, "name": value.capitalize()}
+                    for value in THINKING_LEVELS
+                ],
+            },
+        ]
+
+    def set_config_option(self, config_id, value):
+        if self.service != "gemini":
+            raise ValueError("No config options for " + self.service)
+        if config_id == "mode":
+            if value not in GEMINI_MODES:
+                raise ValueError("Invalid mode")
+            if self.state.get("chat"):
+                raise ValueError("Start a new session to change its mode")
+            self.state["mode"] = value
+        elif config_id == "thinking":
+            if value not in THINKING_LEVELS:
+                raise ValueError("Invalid thinking level")
+            self.state["thinking"] = value
+        else:
+            raise ValueError("Unknown config option")
+        self.save()
 
     def update(self, event, **props):
         emit(
@@ -375,21 +433,37 @@ class Session:
         if model == "neon-orchestrator" and not self.state.get("plan"):
             text = ORCHESTRATE + "\n\n" + text
         chat = self.state.get("chat")
-        target = ("--chat-id", chat) if chat else ("--mode", "task")
+        mode = self.state["mode"]
+        target = ("--chat-id", chat) if chat else ("--mode", mode)
+        # Chat is the only Gemini mode with a thinking selector; cwire exits
+        # 252 when --thinking reaches a Task chat, so never pass it there.
+        level = ("--thinking", self.state["thinking"]) if mode == "chat" else ()
         r = await self.call(
             "send-message",
             *PROFILE,
             *target,
+            *level,
             "--model",
             remote,
             "--wait-seconds",
-            "10",
+            str(LIMIT) if mode == "chat" else "10",
             text=text,
+            timeout=LIMIT if mode == "chat" else 120,
         )
         if not r.get("Sent") or not r.get("ChatId"):
-            raise RuntimeError("No Gemini Task ID. Check delivery before retrying.")
+            raise RuntimeError("No Gemini Chat ID. Check delivery before retrying.")
         self.state["chat"] = r["ChatId"]
+        self.state["mode"] = mode
         self.save()
+        if mode == "chat":
+            if r.get("Mode") != "chat" or r.get("Model") != remote:
+                raise RuntimeError("Unexpected Gemini model or mode")
+            if r["Status"] == "Completed":
+                self.startup = False
+                return r.get("Reply")
+            if r["Status"] in ("Failed", "Cancelled", "Stopped"):
+                raise RuntimeError("Gemini Chat " + r["Status"] + ": " + r["Url"])
+            raise RuntimeError("Gemini Chat did not finish within the wait: " + r["Url"])
         turn = r.get("TurnId")
         last = None
         attempt = 0
@@ -831,7 +905,12 @@ async def serve(service):
                 result = s.config()
                 if method == "session/new":
                     result["sessionId"] = s.id
-            elif method in ("session/set_model", "session/prompt", "session/cancel"):
+            elif method in (
+                "session/set_model",
+                "session/set_config_option",
+                "session/prompt",
+                "session/cancel",
+            ):
                 s = sessions[params["sessionId"]]
                 if method == "session/cancel":
                     if s.active:
@@ -843,16 +922,20 @@ async def serve(service):
                     s.active = asyncio.create_task(s.prompt(rid, params["prompt"]))
                     await asyncio.sleep(0)
                     continue
-                model = params["modelId"]
-                if model not in s.models:
-                    raise ValueError("Unknown model")
-                if (
-                    s.state.get("chat")
-                    and model.split("-")[0] != s.state["model"].split("-")[0]
-                ):
-                    raise ValueError("Start a new Task to change its model")
-                s.state["model"] = model
-                result = {}
+                if method == "session/set_config_option":
+                    s.set_config_option(params["configId"], params["value"])
+                    result = {"configOptions": s.config_options()}
+                else:
+                    model = params["modelId"]
+                    if model not in s.models:
+                        raise ValueError("Unknown model")
+                    if (
+                        s.state.get("chat")
+                        and model.split("-")[0] != s.state["model"].split("-")[0]
+                    ):
+                        raise ValueError("Start a new Task to change its model")
+                    s.state["model"] = model
+                    result = {}
             elif method == "authenticate":
                 result = {}
             else:
