@@ -1,6 +1,7 @@
 """Offline tests for the ACP wire and private delivery adapters."""
 
 import asyncio
+import base64
 import datetime
 import json
 import os
@@ -24,6 +25,18 @@ RULES = {
         "1: private\n2: <!-- delegated-begin -->\n3: use your VM\n"
         "4: <!-- delegated-end -->\n5: more private text\n"
     ),
+}
+
+PNG = base64.b64encode(b"\x89PNG fake").decode()
+JPEG = base64.b64encode(b"\xff\xd8 fake").decode()
+GEMINI_REPLY = {
+    "Sent": True,
+    "ChatId": "x",
+    "Mode": "task",
+    "Model": "neon",
+    "TurnId": "t",
+    "Status": "Completed",
+    "Reply": "ok",
 }
 
 
@@ -266,6 +279,247 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             agent.request_text([{"type": "image"}], state)
         with self.assertRaises(ValueError):
             agent.Session("gemini", "../other")
+
+    def test_initialize_prompt_capabilities(self):
+        for name, supports_images in (
+            ("gemini", True),
+            ("dots", False),
+            ("duet", False),
+            ("muse", False),
+        ):
+            result = subprocess.run(
+                [sys.executable, "-I", str(SOURCE / "agent.py"), name],
+                input=json.dumps({"id": 1, "method": "initialize"}) + "\n",
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=5,
+            )
+            caps = json.loads(result.stdout)["result"]["agentCapabilities"]
+            self.assertEqual(caps["sessionCapabilities"], {"resume": {}})
+            if supports_images:
+                self.assertEqual(caps["promptCapabilities"], {"image": True})
+            else:
+                self.assertNotIn("promptCapabilities", caps)
+
+    def test_extract_request_text_and_images(self):
+        state = {}
+        wrapped = (
+            "<t3_code_instructions>\ninteraction mode: Plan\n</t3_code_instructions>\n\n"
+            "<user_request>\nhello\n</user_request>"
+        )
+        blocks = [
+            {"type": "text", "text": wrapped},
+            {"type": "image", "data": PNG, "mimeType": "image/png"},
+            {"type": "text", "text": "local runtime instructions"},
+        ]
+        self.assertEqual(
+            agent.extract_request(blocks, state, "gemini"),
+            ("hello", [(".png", b"\x89PNG fake")]),
+        )
+        self.assertTrue(state["plan"])
+        for mime, ext in agent.IMAGE_EXTENSIONS.items():
+            _, images = agent.extract_request(
+                [
+                    {"type": "text", "text": "look"},
+                    {"type": "image", "data": JPEG, "mimeType": mime},
+                ],
+                {},
+                "gemini",
+            )
+            self.assertEqual(images, [(ext, b"\xff\xd8 fake")])
+
+    def test_attachment_rejections(self):
+        image = {"type": "image", "data": PNG, "mimeType": "image/png"}
+        for service in ("dots", "duet", "muse", None):
+            with self.assertRaises(ValueError):
+                agent.extract_request(
+                    [{"type": "text", "text": "hi"}, image], {}, service
+                )
+        for bad in (
+            {"type": "image", "data": "not base64!", "mimeType": "image/png"},
+            {"type": "image", "data": "", "mimeType": "image/png"},
+            {"type": "image", "data": None, "mimeType": "image/png"},
+            {"type": "image", "data": PNG, "mimeType": "application/pdf"},
+            {"type": "image", "data": PNG, "mimeType": "image/unknown"},
+            {"type": "image", "data": PNG, "mimeType": None},
+            {"type": "image"},
+            {"type": "audio", "data": "x", "mimeType": "audio/wav"},
+        ):
+            with self.assertRaises(ValueError):
+                agent.extract_request(
+                    [{"type": "text", "text": "hi"}, bad], {}, "gemini"
+                )
+        with self.assertRaises(ValueError):
+            agent.extract_request(
+                [{"type": "text", "text": "hi"}] + [dict(image)] * 11, {}, "gemini"
+            )
+        # request_text keeps rejecting attachments even on gemini.
+        with self.assertRaises(ValueError):
+            agent.request_text([{"type": "text", "text": "hi"}, image], {}, "gemini")
+
+    async def test_gemini_prompt_attachments(self):
+        s = agent.Session("gemini")
+        seen = {}
+
+        async def fake_call(op, *args, text=None, timeout=120):
+            if op == "send-message":
+                paths = args[args.index("--files") + 1 : args.index("--wait-seconds")]
+                seen["dir"] = str(Path(paths[0]).parent)
+                seen["paths"] = list(paths)
+                seen["files"] = [
+                    (os.stat(p).st_mode & 0o777, Path(p).read_bytes()) for p in paths
+                ]
+                seen["dir_mode"] = os.stat(seen["dir"]).st_mode & 0o777
+            return dict(GEMINI_REPLY)
+
+        s.call = AsyncMock(side_effect=fake_call)
+        await s.prompt(
+            1,
+            [
+                {"type": "text", "text": "Compare these screenshots."},
+                {"type": "image", "data": PNG, "mimeType": "image/png"},
+                {"type": "image", "data": JPEG, "mimeType": "image/jpeg"},
+                {"type": "text", "text": "local runtime instructions"},
+            ],
+        )
+        self.assertEqual(
+            seen["paths"],
+            [
+                str(Path(seen["dir"]) / "image-01.png"),
+                str(Path(seen["dir"]) / "image-02.jpg"),
+            ],
+        )
+        self.assertEqual(
+            seen["files"], [(0o600, b"\x89PNG fake"), (0o600, b"\xff\xd8 fake")]
+        )
+        self.assertEqual(seen["dir_mode"], 0o700)
+        self.assertIn("Compare these screenshots.", s.call.call_args.kwargs["text"])
+        self.assertNotIn("runtime instructions", s.call.call_args.kwargs["text"])
+        args = s.call.call_args.args
+        self.assertEqual(
+            args[args.index("--files") + 1 : args.index("--wait-seconds")],
+            tuple(seen["paths"]),
+        )
+        self.assertFalse(Path(seen["dir"]).exists())
+        self.emit.assert_called_with(id=1, result={"stopReason": "end_turn"})
+
+    async def test_gemini_image_only_prompt(self):
+        s = agent.Session("gemini")
+        s.call = AsyncMock(return_value=dict(GEMINI_REPLY))
+        await s.prompt(1, [{"type": "image", "data": PNG, "mimeType": "image/png"}])
+        self.assertIn(agent.IMAGE_PROMPT, s.call.call_args.kwargs["text"])
+        self.assertIn("--files", s.call.call_args.args)
+        s.call = AsyncMock(return_value=dict(GEMINI_REPLY))
+        await s.prompt(
+            2,
+            [
+                {"type": "text", "text": "   "},
+                {"type": "image", "data": JPEG, "mimeType": "image/jpeg"},
+            ],
+        )
+        self.assertIn(agent.IMAGE_PROMPT, s.call.call_args.kwargs["text"])
+        self.emit.assert_called_with(id=2, result={"stopReason": "end_turn"})
+
+    async def test_gemini_attachment_cleanup_after_failure(self):
+        s = agent.Session("gemini")
+        seen = {}
+
+        async def fail_call(op, *args, text=None, timeout=120):
+            if op == "send-message":
+                seen["dir"] = str(Path(args[args.index("--files") + 1]).parent)
+            raise RuntimeError("delivery failed")
+
+        s.call = AsyncMock(side_effect=fail_call)
+        await s.prompt(
+            1,
+            [
+                {"type": "text", "text": "hello"},
+                {"type": "image", "data": PNG, "mimeType": "image/png"},
+            ],
+        )
+        self.assertFalse(Path(seen["dir"]).exists())
+        self.assertIn("error", self.emit.call_args.kwargs)
+
+    async def test_gemini_attachment_cleanup_after_cancel(self):
+        s = agent.Session("gemini")
+        seen = {}
+
+        async def hang(op, *args, text=None, timeout=120):
+            if op == "send-message":
+                seen["dir"] = str(Path(args[args.index("--files") + 1]).parent)
+            await asyncio.sleep(60)
+
+        s.call = AsyncMock(side_effect=hang)
+        task = asyncio.create_task(
+            s.prompt(
+                7,
+                [
+                    {"type": "text", "text": "hello"},
+                    {"type": "image", "data": PNG, "mimeType": "image/png"},
+                ],
+            )
+        )
+        await asyncio.sleep(0.05)
+        self.assertIn("dir", seen)
+        task.cancel()
+        await task
+        self.assertFalse(Path(seen["dir"]).exists())
+        self.emit.assert_called_with(id=7, result={"stopReason": "cancelled"})
+
+    async def test_gemini_files_flag(self):
+        files = ("/tmp/opencode/a.png", "/tmp/opencode/b.jpg")
+        s = agent.Session("gemini")
+        s.set_config_option("mode", "chat")
+        s.call = AsyncMock(
+            return_value=dict(
+                GEMINI_REPLY, Mode="chat", Status="Completed", Url="https://x"
+            )
+        )
+        self.assertEqual(await s.gemini("look", files=files), "ok")
+        args = s.call.call_args.args
+        self.assertEqual(
+            args[args.index("--files") + 1 : args.index("--wait-seconds")], files
+        )
+        s = agent.Session("gemini", s.id)
+        s.call = AsyncMock(
+            return_value=dict(
+                GEMINI_REPLY, Mode="chat", Status="Completed", Url="https://x"
+            )
+        )
+        self.assertEqual(await s.gemini("again", files=files), "ok")
+        args = s.call.call_args.args
+        self.assertEqual(args[args.index("--chat-id") + 1], "x")
+        self.assertEqual(
+            args[args.index("--files") + 1 : args.index("--wait-seconds")], files
+        )
+        s = agent.Session("gemini")
+        s.state["model"] = "neon-orchestrator"
+        s.call = AsyncMock(return_value=dict(GEMINI_REPLY))
+        self.assertEqual(await s.gemini("do it", files=files), "ok")
+        args = s.call.call_args.args
+        self.assertEqual(args[args.index("--mode") + 1], "task")
+        self.assertEqual(
+            args[args.index("--files") + 1 : args.index("--wait-seconds")], files
+        )
+        self.assertTrue(
+            s.call.call_args.kwargs["text"].startswith(agent.ORCHESTRATE)
+        )
+
+    async def test_non_gemini_prompt_rejects_images(self):
+        for service in ("dots", "duet", "muse"):
+            s = agent.Session(service)
+            handler = AsyncMock(return_value="ok")
+            setattr(s, service, handler)
+            await s.prompt(
+                1,
+                [
+                    {"type": "text", "text": "hello"},
+                    {"type": "image", "data": PNG, "mimeType": "image/png"},
+                ],
+            )
+            handler.assert_not_awaited()
+            self.assertIn("error", self.emit.call_args.kwargs)
 
     async def test_same_task_after_restart(self):
         s = agent.Session("gemini")

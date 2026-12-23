@@ -2,12 +2,15 @@
 
 import argparse
 import asyncio
+import base64
 import datetime
 import json
 import os
 import random
 import re
+import shutil
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -30,6 +33,18 @@ GEMINI_MODES = ("chat", "task")
 THINKING_LEVELS = ("low", "medium", "high")
 GEMINI_POLL_INTERVALS = (10, 15, 20, 30)
 GEMINI_LIST_ESCAPE = re.compile(r"(?m)^\u200b(?=[ \t]*(?:[-*]|\d+\.) )")
+IMAGE_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/avif": ".avif",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+}
+MAX_IMAGES = 10
+IMAGE_PROMPT = "Please inspect the attached image(s)."
 
 
 def normalize_gemini_prompt(text):
@@ -117,12 +132,54 @@ async def run(*args, data=None, timeout=120, mcp=False):
     return result
 
 
-def request_text(blocks, state, service=None):
-    if not blocks or any(b.get("type") != "text" for b in blocks):
+def decode_image(block):
+    data = block.get("data")
+    mime = block.get("mimeType")
+    if not isinstance(data, str) or not data:
+        raise ValueError("cwire image block needs non-empty base64 data")
+    normalized_mime = mime.split(";", 1)[0].strip().lower() if isinstance(mime, str) else ""
+    if normalized_mime not in IMAGE_EXTENSIONS:
+        raise ValueError("cwire image block needs a supported image mimeType")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise ValueError("cwire image block has invalid base64 data") from None
+    if not raw:
+        raise ValueError("cwire image block decodes to no data")
+    return IMAGE_EXTENSIONS[normalized_mime], raw
+
+
+def write_images(directory, images):
+    os.chmod(directory, 0o700)
+    paths = []
+    for index, (extension, raw) in enumerate(images, 1):
+        path = Path(directory) / f"image-{index:02d}{extension}"
+        path.write_bytes(raw)
+        os.chmod(path, 0o600)
+        paths.append(str(path))
+    return tuple(paths)
+
+
+def extract_request(blocks, state, service=None):
+    if not blocks:
         raise ValueError("cwire requires a text request; attachments are unsupported")
+    text = None
+    images = []
+    for block in blocks:
+        if block.get("type") == "text":
+            # Only the first text block carries the user request; later ones
+            # hold runtime instructions that must stay local.
+            if text is None:
+                text = block["text"]
+        elif block.get("type") == "image" and service == "gemini":
+            images.append(decode_image(block))
+            if len(images) > MAX_IMAGES:
+                raise ValueError(f"cwire supports at most {MAX_IMAGES} images")
+        else:
+            raise ValueError("cwire requires a text request; attachments are unsupported")
     # T3 adds local orchestration and runtime instructions around the user task.
     # Never pass local launch details or MCP configuration to remote providers.
-    first = blocks[0]["text"]
+    first = text or ""
     match = re.fullmatch(
         r"<t3_code_instructions>\n(.*?)\n</t3_code_instructions>\n\n"
         r"<user_request>\n(.*)\n</user_request>",
@@ -139,8 +196,18 @@ def request_text(blocks, state, service=None):
             "" if first == T3_TOOL_NOTE else first.removeprefix(T3_TOOL_NOTE + "\n\n")
         )
     if not first.strip():
-        raise ValueError("Empty request")
-    return first
+        if not images:
+            raise ValueError("Empty request")
+        # Gemini rejects empty prompts, so image-only requests need fallback text.
+        first = IMAGE_PROMPT
+    return first, images
+
+
+def request_text(blocks, state, service=None):
+    text, images = extract_request(blocks, state, service)
+    if images:
+        raise ValueError("cwire requires a text request; attachments are unsupported")
+    return text
 
 
 def delegation_rules(doc):
@@ -427,7 +494,7 @@ class Session:
             raise ValueError("No T3 completion notice in the last Gemini turn")
         return expanded
 
-    async def gemini(self, text):
+    async def gemini(self, text, files=()):
         model = self.state["model"]
         remote = model.split("-")[0]
         if model == "neon-orchestrator" and not self.state.get("plan"):
@@ -438,6 +505,7 @@ class Session:
         # Chat is the only Gemini mode with a thinking selector; cwire exits
         # 252 when --thinking reaches a Task chat, so never pass it there.
         level = ("--thinking", self.state["thinking"]) if mode == "chat" else ()
+        attachments = ("--files", *files) if files else ()
         r = await self.call(
             "send-message",
             *PROFILE,
@@ -445,6 +513,7 @@ class Session:
             *level,
             "--model",
             remote,
+            *attachments,
             "--wait-seconds",
             str(LIMIT) if mode == "chat" else "10",
             text=text,
@@ -828,22 +897,34 @@ class Session:
         )
         try:
             async with asyncio.timeout(LIMIT):
-                text = request_text(blocks, self.state, self.service)
+                text, images = extract_request(blocks, self.state, self.service)
                 self.save()
-                if self.state.get("plan"):
-                    text = "Plan only. Do not modify anything.\n" + text
-                elif self.state["model"] == "neon-orchestrator":
-                    text = await self.orchestration_request(text)
-                text = await provider_request(
-                    self.service, text, self.startup, cwd=self.state.get("cwd")
+                directory = (
+                    tempfile.mkdtemp(prefix="cwire-acp-img-") if images else None
                 )
-                reply = await getattr(self, self.service)(text)
-                if not reply or not reply.strip():
-                    raise ValueError("Empty provider response")
-                if self.state["model"] == "neon-orchestrator" and not self.state.get(
-                    "plan"
-                ):
-                    reply = await self.delegate(reply)
+                try:
+                    files = write_images(directory, images) if directory else ()
+                    if self.state.get("plan"):
+                        text = "Plan only. Do not modify anything.\n" + text
+                    elif self.state["model"] == "neon-orchestrator":
+                        text = await self.orchestration_request(text)
+                    text = await provider_request(
+                        self.service, text, self.startup, cwd=self.state.get("cwd")
+                    )
+                    if files:
+                        reply = await self.gemini(text, files=files)
+                    else:
+                        reply = await getattr(self, self.service)(text)
+                    if not reply or not reply.strip():
+                        raise ValueError("Empty provider response")
+                    if self.state["model"] == "neon-orchestrator" and not self.state.get(
+                        "plan"
+                    ):
+                        reply = await self.delegate(reply)
+                finally:
+                    # Never leave decoded images behind, even on error or cancel.
+                    if directory:
+                        shutil.rmtree(directory, ignore_errors=True)
             self.update("tool_call_update", toolCallId=self.job, status="completed")
             self.answer(reply)
             emit(id=rid, result={"stopReason": "end_turn"})
@@ -876,7 +957,7 @@ class Session:
 
 
 async def serve(service):
-    reader = asyncio.StreamReader(limit=16 * 1024 * 1024)
+    reader = asyncio.StreamReader(limit=128 * 1024 * 1024)
     await asyncio.get_running_loop().connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
     )
@@ -888,10 +969,13 @@ async def serve(service):
             method, params = req["method"], req.get("params") or {}
             rid = req.get("id")
             if method == "initialize":
+                capabilities = {"sessionCapabilities": {"resume": {}}}
+                if service == "gemini":
+                    capabilities["promptCapabilities"] = {"image": True}
                 result = {
                     "protocolVersion": 1,
                     "agentInfo": {"name": "cwire", "version": "1.0.0"},
-                    "agentCapabilities": {"sessionCapabilities": {"resume": {}}},
+                    "agentCapabilities": capabilities,
                     "authMethods": [],
                 }
             elif method in ("session/new", "session/resume"):
