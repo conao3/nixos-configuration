@@ -97,9 +97,9 @@ bb_provider = "acp-opencode"
 launch = "delegate"
 model = "nexus-fireworks/auto"
 fixed_effort = "high"
-status = "available"
-until = ""
-note = ""
+status = "limited"
+until = "2026-12-28T00:00:00Z"
+note = "Nexus plan monthly usage cap reached"
 
 [[route]]
 id = "sonnet-boundless"
