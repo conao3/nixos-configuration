@@ -26,6 +26,9 @@ let
     extraEnvironment = {
       # Prevent NixOS /etc/set-environment from overwriting workflow-modified PATH in subshells.
       __NIXOS_SET_ENVIRONMENT_DONE = "1";
+      RUNNER_CACHE_DIR = "/var/cache/github-runner/${name}";
+      SCCACHE_DIR = "/var/cache/github-runner/${name}/sccache";
+      SCCACHE_CACHE_SIZE = "10G";
     };
     extraPackages = with pkgs; [
       bash
@@ -48,6 +51,7 @@ let
       openssh
       patch
       python3
+      sccache
       unzip
       util-linux
       which
@@ -57,6 +61,7 @@ let
     ];
     serviceOverrides = {
       PrivateTmp = true;
+      ReadWritePaths = [ "/var/cache/github-runner/${name}" ];
       Nice = 10;
       MemoryHigh = "12G";
       MemoryMax = "16G";
@@ -74,10 +79,12 @@ in
 
   systemd.tmpfiles.rules = [
     "d /var/lib/github-runner/work 0750 github-runner github-runner -"
+    "d /var/cache/github-runner 0750 github-runner github-runner -"
   ]
   ++ map (
     name: "d /var/lib/github-runner/work/${name} 0750 github-runner github-runner -"
-  ) runnerNames;
+  ) runnerNames
+  ++ map (name: "d /var/cache/github-runner/${name} 0750 github-runner github-runner -") runnerNames;
 
   sops.secrets."github-runner-sancode-org-token" = {
     owner = "github-runner";

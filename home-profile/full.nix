@@ -15,6 +15,7 @@
   ../home-manager/features/nom.nix
   ../home-manager/features/programs-enable.nix
   ../home-manager/features/pure.nix
+  ../home-manager/features/sccache.nix
   ../home-manager/features/wezterm
   ../home-manager/features/worktrunk.nix
   ../home-manager/features/zellij

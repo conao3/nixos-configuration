@@ -34,6 +34,8 @@ in
       # provider (claude / codex) と git を子プロセスから呼ぶため user の PATH を渡す
       Environment = [
         "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin"
+        "SCCACHE_DIR=%h/.cache/sccache"
+        "SCCACHE_CACHE_SIZE=20G"
       ];
       Restart = "on-failure";
       RestartSec = 5;
