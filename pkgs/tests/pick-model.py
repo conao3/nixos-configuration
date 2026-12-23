@@ -1173,6 +1173,91 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout)["route"], "write-gemini")
         stdout, _ = self.run_command("pick", "write")
         self.assertEqual(json.loads(stdout)["route"], "write-gemini")
+        stdout, _ = self.run_command("list")
+        write_line = next(line for line in stdout.splitlines() if "write-gemini" in line)
+        self.assertIn("available", write_line)
+        self.assertNotIn("2000-01-01", write_line)
+
+    def test_prune_clears_expired_limits_and_is_idempotent(self) -> None:
+        self.install_gemini_routes()
+        self.init_git()
+        self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2000-01-01T00:00:00Z",
+            "--note",
+            "expired quota",
+            "--no-sync",
+        )
+        self.run_command(
+            "mark",
+            "opus-codex",
+            "limited",
+            "--until",
+            "2099-01-01T00:00:00Z",
+            "--note",
+            "active quota",
+            "--no-sync",
+        )
+        # Marking opus-codex already pruned unrelated expired routes (cwire_gemini).
+        routes = {r["id"]: r for r in pick_model.load()}
+        self.assertEqual(routes["write-gemini"]["status"], "available")
+        self.assertEqual(routes["write-gemini"]["until"], "")
+        self.assertEqual(routes["proofread-gemini"]["status"], "available")
+        self.assertEqual(routes["opus-codex"]["status"], "limited")
+
+        # Re-add an expired limit directly and verify `prune` clears only expired limits.
+        self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2000-01-01T00:00:00Z",
+            "--note",
+            "expired quota",
+            "--no-sync",
+        )
+        before_count = int(self.git("rev-list", "--count", "HEAD"))
+        stdout, _ = self.run_command("prune", "--no-sync")
+        self.assertEqual(json.loads(stdout), {"cleared": ["write-gemini", "proofread-gemini"]})
+        self.assert_route_commit("pick-model: clear expired limits (write-gemini,proofread-gemini)")
+        self.assertEqual(int(self.git("rev-list", "--count", "HEAD")), before_count + 1)
+
+        routes = {r["id"]: r for r in pick_model.load()}
+        for route_id in ("write-gemini", "proofread-gemini"):
+            self.assertEqual(routes[route_id]["status"], "available")
+            self.assertEqual(routes[route_id]["until"], "")
+            self.assertEqual(routes[route_id]["note"], "")
+        self.assertEqual(routes["opus-codex"]["status"], "limited")
+        self.assertEqual(routes["opus-codex"]["until"], "2099-01-01T00:00:00Z")
+
+        # Running prune again makes no commit.
+        stdout, _ = self.run_command("prune", "--no-sync")
+        self.assertEqual(json.loads(stdout), {"cleared": []})
+        self.assertEqual(int(self.git("rev-list", "--count", "HEAD")), before_count + 1)
+
+    def test_prefer_clears_expired_limits(self) -> None:
+        self.install_gemini_routes()
+        self.init_git()
+        self.run_command(
+            "mark",
+            "--provider",
+            "cwire_gemini",
+            "limited",
+            "--until",
+            "2000-01-01T00:00:00Z",
+            "--note",
+            "expired quota",
+            "--no-sync",
+        )
+        self.prefer("claude", "--class", "opus", "--no-sync")
+        routes = {r["id"]: r for r in pick_model.load()}
+        self.assertEqual(routes["write-gemini"]["status"], "available")
+        self.assertEqual(routes["proofread-gemini"]["status"], "available")
 
     def test_resolve_maps_cwire_gemini_thinking_option(self) -> None:
         # cwire-acp exposes ACP config options "mode" and "thinking"; T3 mirrors

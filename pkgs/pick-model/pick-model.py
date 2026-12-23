@@ -16,6 +16,7 @@
     pick-model.py mark opus-codex limited --until 2026-11-19T21:02:00Z --note '...'
     pick-model.py mark --provider cwire_gemini limited --until 2026-11-19T21:02:00Z --note '...'
     pick-model.py mark opus-codex available [--no-sync]
+    pick-model.py prune [--no-sync]
 
 `pick` prints JSON for the first usable route of the class: status "available",
 or a status whose `until` has passed. A route with `launch = "agent"` gives the
@@ -56,8 +57,9 @@ prompt based on `resolve`.
 `mark` rewrites the status of one route in place, or every route of a provider
 with `--provider` in one atomic update; repeating a mark that makes no effective
 change skips saving and committing.
-`prefer` and `mark` commit changes to the route table in its Git worktree and
-sync with ghq-sync. Pass `--no-sync` to keep the commit local.
+`prune` resets expired `limited` routes (`until <= now`) back to `available`.
+`prefer`, `mark`, and `prune` commit changes to the route table in its Git
+worktree and sync with ghq-sync. Pass `--no-sync` to keep the commit local.
 """
 import argparse
 import base64
@@ -339,6 +341,25 @@ def usable(route, now):
         return True
     dt = _parse_until_utc(route.get("until", ""))
     return dt is not None and dt <= now
+
+
+def clear_expired_limits(routes, now=None, *, skip_ids=()):
+    current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    skipped = set(skip_ids)
+    cleared = []
+    for route in routes:
+        if route.get("id") in skipped or route.get("status") != "limited":
+            continue
+        try:
+            dt = _parse_until_utc(route.get("until", ""))
+        except ValueError:
+            continue
+        if dt is not None and dt <= current_time:
+            route["status"] = "available"
+            route["until"] = ""
+            route["note"] = ""
+            cleared.append(route["id"])
+    return cleared
 
 
 def resolve(route, capabilities):
@@ -1264,7 +1285,9 @@ def cmd_board(args):
 
 
 def cmd_list(_args):
-    for route in load():
+    routes = load()
+    clear_expired_limits(routes)
+    for route in routes:
         name = route.get("model") or route.get("series")
         if "fixed_effort" in route:
             name += f" ({route['fixed_effort']})"
@@ -1494,6 +1517,7 @@ def cmd_prefer(args):
         scope_label = ",".join(PREFER_DEFAULT_CLASSES) if args.cls is None else args.cls
         sys.exit(f"no route matching {args.target!r} in class {scope_label!r}; valid routes: {', '.join(candidates)}")
 
+    clear_expired_limits(routes)
     save(routes)
     commit_routes(f"pick-model: prefer {args.target} ({','.join(updated_classes)})", no_sync=args.no_sync)
     resolve_cls = "opus" if "opus" in updated_classes else updated_classes[0]
@@ -1591,19 +1615,34 @@ def cmd_mark(args):
         targets = [route]
 
     new_state = _mark_state(status, args.until, args.note)
-    if all(_route_mark_state(route) == new_state for route in targets):
+    targets_changed = not all(_route_mark_state(route) == new_state for route in targets)
+    cleared = clear_expired_limits(routes, skip_ids={route["id"] for route in targets})
+    if not targets_changed and not cleared:
         return
-    new_until = args.until if status == "limited" else ""
-    new_note = args.note if status != "available" else ""
-    for route in targets:
-        route["status"] = status
-        route["until"] = new_until
-        route["note"] = new_note
+    if targets_changed:
+        new_until = args.until if status == "limited" else ""
+        new_note = args.note if status != "available" else ""
+        for route in targets:
+            route["status"] = status
+            route["until"] = new_until
+            route["note"] = new_note
     save(routes)
-    if provider is not None:
-        commit_routes(f"pick-model: mark provider {provider} {status}", no_sync=args.no_sync)
+    if targets_changed:
+        if provider is not None:
+            commit_routes(f"pick-model: mark provider {provider} {status}", no_sync=args.no_sync)
+        else:
+            commit_routes(f"pick-model: mark {route_id} {status}", no_sync=args.no_sync)
     else:
-        commit_routes(f"pick-model: mark {route_id} {status}", no_sync=args.no_sync)
+        commit_routes(f"pick-model: clear expired limits ({','.join(cleared)})", no_sync=args.no_sync)
+
+
+def cmd_prune(args):
+    routes = load()
+    cleared = clear_expired_limits(routes)
+    if cleared:
+        save(routes)
+        commit_routes(f"pick-model: clear expired limits ({','.join(cleared)})", no_sync=args.no_sync)
+    print(json.dumps({"cleared": cleared}, ensure_ascii=False))
 
 
 CLASS_INFO = {
@@ -1856,6 +1895,9 @@ def main():
     mark.add_argument("--note", default="")
     mark.add_argument("--no-sync", action="store_true", help="commit locally without syncing")
     mark.set_defaults(func=cmd_mark)
+    prune = sub.add_parser("prune", help="reset expired limited routes to available")
+    prune.add_argument("--no-sync", action="store_true", help="commit locally without syncing")
+    prune.set_defaults(func=cmd_prune)
     args = parser.parse_args()
     args.func(args)
 

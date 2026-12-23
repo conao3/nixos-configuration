@@ -14,6 +14,7 @@ in
     ./board-history.nix
     ./board-snapshot.nix
     ./contextforge.nix
+    ./pick-model-prune.nix
     ./sana-x-daily.nix
     ./github-runners.nix
     ./llm-usage.nix
