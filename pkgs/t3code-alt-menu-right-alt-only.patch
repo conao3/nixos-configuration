@@ -1,0 +1,118 @@
+diff --git a/apps/desktop/src/window/AltMenuTap.test.ts b/apps/desktop/src/window/AltMenuTap.test.ts
+index a45b006..65f1c78 100644
+--- a/apps/desktop/src/window/AltMenuTap.test.ts
++++ b/apps/desktop/src/window/AltMenuTap.test.ts
+@@ -26,31 +26,40 @@ describe("makeAltMenuTap", () => {
+     tap.onKey(key("keyDown", "f", "KeyF"));
+     tap.reset();
+     tap.onKey(key("keyDown", "f", "KeyF", true));
+-    tap.onKey(key("keyDown", "Alt", "AltLeft"));
+-    tap.onKey(key("keyUp", "Alt", "AltLeft"));
++    tap.onKey(key("keyDown", "Alt", "AltRight"));
++    tap.onKey(key("keyUp", "Alt", "AltRight"));
+     expect(open).not.toHaveBeenCalled();
+ 
+     tap.onKey(key("keyUp", "f", "KeyF"));
+-    tap.onKey(key("keyDown", "Alt", "AltLeft"));
+-    tap.onKey(key("keyUp", "Alt", "AltLeft"));
++    tap.onKey(key("keyDown", "Alt", "AltRight"));
++    tap.onKey(key("keyUp", "Alt", "AltRight"));
+     expect(open).toHaveBeenCalledTimes(1);
+   });
+ 
+-  it("opens the menu on a lone Alt tap, even after auto-repeat", () => {
++  it("opens the menu on a lone Right Alt tap, even after auto-repeat", () => {
++    const open = press(
++      key("keyDown", "Alt", "AltRight"),
++      key("keyDown", "Alt", "AltRight", true),
++      key("keyUp", "Alt", "AltRight"),
++    );
++    expect(open).toHaveBeenCalledTimes(1);
++  });
++
++  it("does not open on a lone Left Alt tap", () => {
+     const open = press(
+       key("keyDown", "Alt", "AltLeft"),
+       key("keyDown", "Alt", "AltLeft", true),
+       key("keyUp", "Alt", "AltLeft"),
+     );
+-    expect(open).toHaveBeenCalledTimes(1);
++    expect(open).not.toHaveBeenCalled();
+   });
+ 
+   it("does not open after an Alt chord", () => {
+     const open = press(
+-      key("keyDown", "Alt", "AltLeft"),
++      key("keyDown", "Alt", "AltRight"),
+       key("keyDown", "f", "KeyF"),
+       key("keyUp", "f", "KeyF"),
+-      key("keyUp", "Alt", "AltLeft"),
++      key("keyUp", "Alt", "AltRight"),
+     );
+     expect(open).not.toHaveBeenCalled();
+   });
+@@ -58,9 +67,9 @@ describe("makeAltMenuTap", () => {
+   it("does not open when another key was already held", () => {
+     const open = press(
+       key("keyDown", "f", "KeyF"),
+-      key("keyDown", "Alt", "AltLeft"),
++      key("keyDown", "Alt", "AltRight"),
+       key("keyUp", "f", "KeyF"),
+-      key("keyUp", "Alt", "AltLeft"),
++      key("keyUp", "Alt", "AltRight"),
+     );
+     expect(open).not.toHaveBeenCalled();
+   });
+@@ -73,6 +82,14 @@ describe("makeAltMenuTap", () => {
+       key("keyUp", "Alt", "AltRight"),
+     );
+     expect(open).not.toHaveBeenCalled();
++
++    const openRightFirst = press(
++      key("keyDown", "Alt", "AltRight"),
++      key("keyDown", "Alt", "AltLeft"),
++      key("keyUp", "Alt", "AltRight"),
++      key("keyUp", "Alt", "AltLeft"),
++    );
++    expect(openRightFirst).not.toHaveBeenCalled();
+   });
+ 
+   it("forgets keys held when the window lost focus", () => {
+@@ -80,8 +97,8 @@ describe("makeAltMenuTap", () => {
+     const tap = makeAltMenuTap(open);
+     tap.onKey(key("keyDown", "f", "KeyF"));
+     tap.reset();
+-    tap.onKey(key("keyDown", "Alt", "AltLeft"));
+-    tap.onKey(key("keyUp", "Alt", "AltLeft"));
++    tap.onKey(key("keyDown", "Alt", "AltRight"));
++    tap.onKey(key("keyUp", "Alt", "AltRight"));
+     expect(open).toHaveBeenCalledTimes(1);
+   });
+ });
+diff --git a/apps/desktop/src/window/AltMenuTap.ts b/apps/desktop/src/window/AltMenuTap.ts
+index 8108c02..4cba8cc 100644
+--- a/apps/desktop/src/window/AltMenuTap.ts
++++ b/apps/desktop/src/window/AltMenuTap.ts
+@@ -8,7 +8,7 @@ interface AltMenuKeyInput {
+   readonly isAutoRepeat: boolean;
+ }
+ 
+-// A hidden title bar also hides the menu bar Alt would reveal off macOS, so a lone Alt tap
++// A hidden title bar also hides the menu bar Alt would reveal off macOS, so a lone Right Alt tap
+ // opens the application menu instead. Any other key held with Alt, before or during, is a chord.
+ export function makeAltMenuTap(open: () => void) {
+   const held = new Set<string>();
+@@ -23,7 +23,12 @@ export function makeAltMenuTap(open: () => void) {
+           return;
+         }
+         const loneAlt =
+-          input.key === "Alt" && held.size === 0 && !input.control && !input.shift && !input.meta;
++          input.key === "Alt" &&
++          input.code === "AltRight" &&
++          held.size === 0 &&
++          !input.control &&
++          !input.shift &&
++          !input.meta;
+         armedCode = loneAlt ? input.code : null;
+         held.add(input.code);
+         return;
