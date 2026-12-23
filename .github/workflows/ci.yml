@@ -35,7 +35,7 @@ jobs:
           printf '{ }\n' > /tmp/nix-flakes-ci/nix-flakes-registry.nix
           mkdir -p /tmp/nix-flakes-ci/nixos
           printf '{ }\n' > /tmp/nix-flakes-ci/nixos/substituters.nix
-          for name in agent-friction agent-tools cwire sanlab sanmemory; do
+          for name in agent-friction agent-tools cwire sanchoris sanlab sanmemory; do
             mkdir -p "/tmp/nix-flakes-ci/$name"
             cat > "/tmp/nix-flakes-ci/$name/flake.nix" <<'STUB'
           {
@@ -63,6 +63,7 @@ jobs:
             --override-input agent-friction path:/tmp/nix-flakes-ci/agent-friction
             --override-input agent-tools path:/tmp/nix-flakes-ci/agent-tools
             --override-input cwire path:/tmp/nix-flakes-ci/cwire
+            --override-input sanchoris path:/tmp/nix-flakes-ci/sanchoris
             --override-input sanlab path:/tmp/nix-flakes-ci/sanlab
             --override-input sanmemory path:/tmp/nix-flakes-ci/sanmemory
           )
