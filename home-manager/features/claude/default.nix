@@ -26,6 +26,7 @@ in
     ./agmsg.nix
     ./agy.nix
     ./ci-wait.nix
+    ./op-guard.nix
     ./codex.nix
     ./cursor.nix
     ./files.nix

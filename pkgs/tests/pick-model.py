@@ -1076,6 +1076,7 @@ class PickModelTest(unittest.TestCase):
             limited,
         )
         self.assertNotIn("2099-01-02", limited)
+        self.assertLess(len(limited.encode("utf-8")), 3800)
 
         recovered = pick_model.render_prompt(
             routes=gemini_routes(
@@ -1266,8 +1267,11 @@ class PickModelTest(unittest.TestCase):
     def test_prompt_output_size_and_auto_routing_policy(self) -> None:
         rendered = pick_model.render_prompt(cls="opus", effort="high", t3_dir=self.t3_dir)
         self.assertLess(len(rendered.encode("utf-8")), 3800)
-        self.assertNotIn("·", rendered)
-        self.assertNotIn("—", rendered)
+        self.assertNotRegex(rendered, "[\\u00b7\\u30fb\\u2014]")
+        self.assertIn("without change history", rendered)
+        self.assertIn("Before reporting completion", rendered)
+        self.assertIn("U+00B7, U+30FB, or U+2014", rendered)
+        self.assertIn("Keep URLs clickable", rendered)
         self.assertIn("delegate_task", rendered)
         self.assertIn("interface model", rendered)
         self.assertIn("save your own context and tokens", rendered)

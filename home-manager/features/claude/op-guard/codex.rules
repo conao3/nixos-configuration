@@ -1,0 +1,5 @@
+prefix_rule(
+    pattern = ["op"],
+    decision = "forbidden",
+    justification = "Use `op-agent` on the current host, and the 1Password extension for browser input (personal/notes/1password.md).",
+)

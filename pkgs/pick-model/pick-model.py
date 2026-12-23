@@ -1542,6 +1542,12 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None, *, routes=None, now=
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
         carbon,
         "- Switch route priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `pkgs/pick-model/model-routes.toml` is the only place that names concrete models; never copy model names or versions into `sanmemory`); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
+        "",
+        "### Completion and Writing Rules",
+        "",
+        "- Write only the current valid specification or ideal state in docs, code, PRs, and reports, without change history or narrative.",
+        "- Before reporting completion, check once for in-scope leftovers and fix anything within your authority.",
+        "- Do not use U+00B7, U+30FB, or U+2014 in replies or documents. Keep URLs clickable, not wrapped in inline code.",
     ]
     return "\n".join(lines)
 

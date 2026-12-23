@@ -19,30 +19,34 @@ let
     request_max_retries = 4;
   };
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  opGuardHook = import ./op-guard/hook.nix { inherit pkgs; };
   codexShare = config.programs.agents.types.codex.share;
   sharedCodexDirs = pkgs.lib.mapAttrsToList (_: instance: instance.dir) (
     pkgs.lib.filterAttrs (_: instance: instance.type == "codex" && instance.share) (
       config.programs.agents.instances
     )
   );
-  # Codex runs a config.toml hook only when hooks.state holds the hash of its
-  # normalized declaration (codex-rs hooks/src/engine/discovery.rs hook_hash).
-  agentModelHookGroup = {
-    matcher = "^(Bash|mcp__.+__(t3_thread_launch|create_threads))$";
+  hookGroup = matcher: command: {
+    inherit matcher;
     hooks = [
       {
         type = "command";
-        command = "${agentModelHook}";
+        inherit command;
         timeout = 10;
         async = false;
       }
     ];
   };
-  agentModelHookHash =
+  preToolUseHooks = [
+    (hookGroup "^(Bash|mcp__.+__(t3_thread_launch|create_threads))$" "${agentModelHook}")
+    (hookGroup "^Bash$" "${opGuardHook}")
+  ];
+  # Codex runs a config.toml hook only when hooks.state holds the hash of its
+  # normalized declaration (codex-rs hooks/src/engine/discovery.rs hook_hash).
+  hookHash =
+    group:
     "sha256:"
-    + builtins.hashString "sha256" (
-      builtins.toJSON (agentModelHookGroup // { event_name = "pre_tool_use"; })
-    );
+    + builtins.hashString "sha256" (builtins.toJSON (group // { event_name = "pre_tool_use"; }));
 in
 {
   programs.agents.types.codex = {
@@ -101,12 +105,15 @@ in
             profiles.fugu = agentsLib.delete;
             projects."${home}/agent-hub".trust_level = "trusted";
             hooks = {
-              PreToolUse = agentsLib.force [ agentModelHookGroup ];
+              PreToolUse = agentsLib.force preToolUseHooks;
               state = builtins.listToAttrs (
-                map (configDir: {
-                  name = "${configDir}/config.toml:pre_tool_use:0:0";
-                  value.trusted_hash = agentModelHookHash;
-                }) configDirs
+                pkgs.lib.concatMap (
+                  configDir:
+                  pkgs.lib.imap0 (index: group: {
+                    name = "${configDir}/config.toml:pre_tool_use:${toString index}:0";
+                    value.trusted_hash = hookHash group;
+                  }) preToolUseHooks
+                ) configDirs
               );
             };
           };

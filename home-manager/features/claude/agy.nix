@@ -9,6 +9,7 @@ let
   agy = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
   t3AntigravityKey = builtins.hashString "sha256" "antigravity_agent001";
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
+  opGuardHook = import ./op-guard/hook.nix { inherit pkgs; };
   prBodyLintHook = import ./pr-body-lint/hook.nix { inherit pkgs; };
   noAskQuestionHook = pkgs.writeShellScript "agy-no-ask-question-hook" ''
     printf '%s\n' '{"decision":"deny","reason":"Do not use ask_question. Present options, recommendation, and reasoning in plain text."}'
@@ -48,6 +49,18 @@ let
           {
             type = "command";
             command = "${noSwarmHook}";
+            timeout = 10;
+          }
+        ];
+      }
+    ];
+    op-guard.PreToolUse = [
+      {
+        matcher = "^run_command$";
+        hooks = [
+          {
+            type = "command";
+            command = "${opGuardHook} agy";
             timeout = 10;
           }
         ];
