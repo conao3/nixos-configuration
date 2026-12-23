@@ -52,6 +52,17 @@ The optional manifest fields `inputSystemPrompt` and `outputSystemPrompt` supply
 
 For plugins advertising `supportsModelSelection`, T3 stores `t3-model:` followed by a JSON model selection (instance, model and options) as the option ID. For these selections, `prepare` takes the same request as `apply` and returns `{ prompt, timeoutMs }`. T3 requests structured output with a `transcription` string from the provider. Then `finish` receives the request plus `model`, `filtered` and `elapsedMs`, records history, and returns the same result as `apply`.
 
+## Reply Check
+
+`t3-prompt-filter --check-reply [text]` lints a reply (or stdin) for the forbidden symbols U+00B7, U+30FB and U+2014 in prose and for URLs wrapped in inline code. It exits with 1 when it finds any.
+
+The T3 Code server (`pkgs/t3code-reply-lint.patch`) applies the same rules to the final reply of every completed root turn, for every provider and with the output filter on or off. It checks the text the agent wrote and never changes it. Keep `replyLint.ts` in that patch in step with `check_reply`; both test suites share the same cases.
+
+Each reply with violations adds one JSON line (thread, turn, provider instance, model, counts and up to three redacted samples) to `~/.local/state/t3-prompt-filter/reply-violations.jsonl` and one warning to the server log.
+
+- `T3_REPLY_LINT_DISABLED=1` turns the check off.
+- `T3_REPLY_LINT_LOG_PATH` overrides the log path.
+
 ## Configuration
 
 Optional TOML configuration at `~/.config/t3-prompt-filter/config.toml` (override path with `T3_PROMPT_FILTER_CONFIG`):

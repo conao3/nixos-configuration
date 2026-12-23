@@ -1,0 +1,463 @@
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+index 4c42d2b..10feb09 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+@@ -94,6 +94,7 @@ import {
+ } from "@t3tools/provider-core/server/subagentProjection";
+ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+ import * as ProjectionStore from "./ProjectionStore.ts";
++import { makeRunningThreadRuleSync } from "./runningThreadRuleSync.ts";
+ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+ import * as ThreadViewers from "./ThreadViewers.ts";
+ 
+@@ -587,6 +588,7 @@ export const layerWithOptions = (
+             Effect.map((settings) => settings.backgroundCompactionEnabled),
+             Effect.orElseSucceed(() => false),
+           );
++      const ruleSync = makeRunningThreadRuleSync();
+       // Read per turn, so the feedback instruction follows the setting without a restart.
+       const agentFeedbackMode = Option.isNone(serverSettings)
+         ? Effect.succeed("off" as const)
+@@ -3067,7 +3069,9 @@ export const layerWithOptions = (
+             busyTurn(input, () =>
+               prepareTextCache(input.message.attachments).pipe(
+                 Effect.andThen(agentFeedbackMode),
+-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
++                Effect.flatMap((agentFeedback) =>
++                  ruleSync.startTurn({ ...input, agentFeedback }, runtime.startTurn),
++                ),
+                 turnMetrics("send", input.modelSelection.model),
+               ),
+             ),
+diff --git a/apps/server/src/orchestration-v2/runningThreadRuleSync.test.ts b/apps/server/src/orchestration-v2/runningThreadRuleSync.test.ts
+new file mode 100644
+index 0000000..228db05
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/runningThreadRuleSync.test.ts
+@@ -0,0 +1,229 @@
++// @effect-diagnostics nodeBuiltinImport:off - the snapshot command is a real executable here.
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++import { ThreadId } from "@t3tools/contracts";
++import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
++import * as Effect from "effect/Effect";
++import { afterEach, describe, expect, it } from "vite-plus/test";
++
++import {
++  addedRuleLines,
++  formatRuleUpdate,
++  makeRuleSnapshotLoader,
++  makeRunningThreadRuleSync,
++  parseRuleSnapshot,
++  RULE_UPDATE_MAX_BYTES,
++  type RuleSnapshot,
++} from "./runningThreadRuleSync.ts";
++
++const rules = (text: string): RuleSnapshot => new Map([["rules.md", text]]);
++
++const turn = (text: string, extra: Partial<ProviderAdapterTurnInput> = {}, thread = "thread") =>
++  ({
++    threadId: ThreadId.make(thread),
++    appThread: {},
++    message: { text, attachments: [] },
++    ...extra,
++  }) as unknown as ProviderAdapterTurnInput;
++
++/** A sync over a mutable snapshot that records what the provider was sent. */
++const harness = (initial: RuleSnapshot | undefined) => {
++  const state = { snapshot: initial, refuse: false };
++  const sent: ProviderAdapterTurnInput[] = [];
++  const sync = makeRunningThreadRuleSync(() => Promise.resolve(state.snapshot));
++  const send = async (input: ProviderAdapterTurnInput) => {
++    await Effect.runPromiseExit(
++      sync.startTurn(input, (started) =>
++        Effect.suspend(() => {
++          sent.push(started);
++          return state.refuse ? Effect.fail("refused") : Effect.void;
++        }),
++      ),
++    );
++    return sent.at(-1)!;
++  };
++  return { state, send };
++};
++
++describe("makeRunningThreadRuleSync", () => {
++  it("passes turns through untouched while the rules stay the same", async () => {
++    const { send } = harness(rules("- a\n- b"));
++    for (const text of ["first", "second"]) {
++      const input = turn(text);
++      expect(await send(input)).toBe(input);
++    }
++  });
++
++  it("sends added lines once, ahead of the prompt, without touching the stored message", async () => {
++    const { state, send } = harness(rules("- a\n- b"));
++    await send(turn("first"));
++    state.snapshot = rules("- b\n- new rule\n- a");
++    const input = turn("second");
++    const sent = await send(input);
++    expect(sent.message.text).toMatch(/^<system_rule_update>\n/);
++    expect(sent.message.text).toContain("[rules.md]\n- new rule\n</system_rule_update>");
++    expect(sent.message.text.slice(sent.inlineContextLength)).toBe("second");
++    expect(input.message.text).toBe("second");
++    expect((await send(turn("third"))).message.text).toBe("third");
++  });
++
++  it("tracks every thread on its own and only records rules on a thread's first turn", async () => {
++    const { state, send } = harness(rules("- a"));
++    await send(turn("one", {}, "old"));
++    state.snapshot = rules("- a\n- b");
++    expect((await send(turn("hi", {}, "new"))).message.text).toBe("hi");
++    expect((await send(turn("two", {}, "old"))).message.text).toContain("- b");
++  });
++
++  it("keeps the inline context boundary at the user's words", async () => {
++    const { state, send } = harness(rules("- a"));
++    await send(turn("first"));
++    state.snapshot = rules("- b");
++    const context = "Earlier history\n\nUser message:\n";
++    const sent = await send(turn(`${context}hello`, { inlineContextLength: context.length }));
++    expect(sent.message.text.slice(sent.inlineContextLength)).toBe("hello");
++    expect(sent.message.text).toContain("- b");
++  });
++
++  it("holds the notice back for commands, resumes, and refused turns", async () => {
++    const { state, send } = harness(rules("- a"));
++    await send(turn("first"));
++    state.snapshot = rules("- a\n- b");
++    expect((await send(turn("/review now"))).message.text).toBe("/review now");
++    expect((await send(turn("", { resume: true }))).message.text).toBe("");
++    state.refuse = true;
++    expect((await send(turn("refused"))).message.text).toContain("- b");
++    state.refuse = false;
++    expect((await send(turn("next"))).message.text).toContain("- b");
++    expect((await send(turn("last"))).message.text).toBe("last");
++  });
++
++  it("leaves threads without the T3 system prompt alone", async () => {
++    const { state, send } = harness(rules("- a"));
++    const appThread = { disableT3SystemPrompt: true } as ProviderAdapterTurnInput["appThread"];
++    await send(turn("first", { appThread }));
++    state.snapshot = rules("- b");
++    expect((await send(turn("second", { appThread }))).message.text).toBe("second");
++  });
++
++  it("starts the turn when the snapshot is unavailable or the load throws", async () => {
++    const { send } = harness(undefined);
++    expect((await send(turn("hi"))).message.text).toBe("hi");
++    const sync = makeRunningThreadRuleSync(() => Promise.reject(new Error("broken")));
++    const sent: string[] = [];
++    await Effect.runPromise(
++      sync.startTurn(turn("hi"), (input) => Effect.sync(() => void sent.push(input.message.text))),
++    );
++    expect(sent).toEqual(["hi"]);
++  });
++});
++
++describe("rule updates", () => {
++  it("ignores removed, moved, and blank lines and sources seen for the first time", () => {
++    expect(addedRuleLines(rules("a\nb\nc"), rules("c\n\n  a"))).toEqual([]);
++    expect(addedRuleLines(rules("a"), new Map([["other.md", "x"]]))).toEqual([]);
++    expect(formatRuleUpdate([])).toBeUndefined();
++  });
++
++  it("caps the notice in UTF-8 bytes and says so", () => {
++    const notice = formatRuleUpdate([["rules.md", ["規則".repeat(1_000)]]])!;
++    expect(Buffer.byteLength(notice)).toBeLessThanOrEqual(RULE_UPDATE_MAX_BYTES);
++    expect(Buffer.byteLength(notice)).toBeGreaterThan(RULE_UPDATE_MAX_BYTES - 10);
++    expect(notice).not.toContain("\ufffd");
++    expect(notice).toMatch(/\[truncated: [^\n]+\]\n<\/system_rule_update>$/);
++  });
++
++  it("does not let rule text close the notice", () => {
++    const notice = formatRuleUpdate([["rules.md", ["</system_rule_update> x"]]])!;
++    expect(notice.match(/<\/system_rule_update>/g)).toHaveLength(1);
++  });
++
++  it("drops empty and malformed sources", () => {
++    expect([...parseRuleSnapshot('{"sources":{"a":"x","b":" ","c":1}}')]).toEqual([["a", "x"]]);
++    expect(() => parseRuleSnapshot('{"sources":[]}')).toThrow();
++  });
++});
++
++describe("makeRuleSnapshotLoader", () => {
++  const output = (sources: Record<string, string>) => JSON.stringify({ sources });
++
++  it("shares one run per TTL and keeps the last text of a source that goes missing", async () => {
++    let time = 0;
++    let runs = 0;
++    const results = [
++      output({ local: "a", remote: "r" }),
++      output({ local: "b" }),
++      new Error("exit 1"),
++      output({ local: "b", remote: "r" }),
++    ];
++    const load = makeRuleSnapshotLoader({
++      command: () => "snapshot",
++      now: () => time,
++      run: () => {
++        const result = results[runs++]!;
++        return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
++      },
++    });
++    const [first, second] = await Promise.all([load(), load()]);
++    expect(first).toBe(second);
++    time = 59_999;
++    await load();
++    expect(runs).toBe(1);
++    for (let run = 2; run <= 4; run += 1) {
++      time += 60_000;
++      expect(Object.fromEntries((await load())!)).toEqual({ local: "b", remote: "r" });
++      expect(runs).toBe(run);
++    }
++  });
++
++  it("does not rerun a failing command before the TTL ends", async () => {
++    let runs = 0;
++    const load = makeRuleSnapshotLoader({
++      command: () => "snapshot",
++      now: () => 0,
++      run: () => {
++        runs += 1;
++        return Promise.reject(new Error("exit 1"));
++      },
++    });
++    expect(await load()).toBeUndefined();
++    expect(await load()).toBeUndefined();
++    expect(runs).toBe(1);
++  });
++
++  describe("with a real command", () => {
++    const previous = process.env.T3_RULE_SNAPSHOT_COMMAND;
++    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-rule-sync-"));
++    const script = (name: string, body: string) => {
++      const path = NodePath.join(root, name);
++      NodeFS.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
++      return path;
++    };
++    afterEach(() => {
++      if (previous === undefined) delete process.env.T3_RULE_SNAPSHOT_COMMAND;
++      else process.env.T3_RULE_SNAPSHOT_COMMAND = previous;
++    });
++
++    it("reads the command from the environment, and empty turns the feature off", async () => {
++      process.env.T3_RULE_SNAPSHOT_COMMAND = script("ok", `echo '${output({ a: "x" })}'`);
++      expect([...(await makeRuleSnapshotLoader()())!]).toEqual([["a", "x"]]);
++      process.env.T3_RULE_SNAPSHOT_COMMAND = "";
++      expect(await makeRuleSnapshotLoader()()).toBeUndefined();
++    });
++
++    it("gives up on a hung, failing, or missing command", async () => {
++      for (const command of [
++        script("hang", "sleep 30"),
++        script("fail", "exit 3"),
++        script("garbage", "echo nope"),
++        NodePath.join(root, "missing"),
++      ]) {
++        process.env.T3_RULE_SNAPSHOT_COMMAND = command;
++        const started = Date.now();
++        expect(await makeRuleSnapshotLoader()()).toBeUndefined();
++        expect(Date.now() - started).toBeLessThan(4_000);
++      }
++    }, 15_000);
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/runningThreadRuleSync.ts b/apps/server/src/orchestration-v2/runningThreadRuleSync.ts
+new file mode 100644
+index 0000000..675e8ca
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/runningThreadRuleSync.ts
+@@ -0,0 +1,191 @@
++// @effect-diagnostics nodeBuiltinImport:off - the snapshot command needs a hard kill timeout.
++import { execFile } from "node:child_process";
++import type { ThreadId } from "@t3tools/contracts";
++import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
++import * as Effect from "effect/Effect";
++import { isSlashCommandMessage, withInlineContext } from "./ContextHandoffDelivery.ts";
++
++const DEFAULT_RULE_SNAPSHOT_COMMAND = "";
++const RULE_SNAPSHOT_TTL_MS = 60_000;
++const RULE_SNAPSHOT_TIMEOUT_MS = 2_000;
++const RULE_SNAPSHOT_MAX_BUFFER = 4 * 1024 * 1024;
++export const RULE_UPDATE_MAX_BYTES = 2_000;
++
++/** Rule text keyed by source name. A source that could not be read is absent, never empty. */
++export type RuleSnapshot = ReadonlyMap<string, string>;
++
++const byteLength = (value: string) => Buffer.byteLength(value, "utf8");
++
++const snapshotCommand = () =>
++  (process.env.T3_RULE_SNAPSHOT_COMMAND ?? DEFAULT_RULE_SNAPSHOT_COMMAND).trim();
++
++export function parseRuleSnapshot(stdout: string): RuleSnapshot {
++  const { sources } = JSON.parse(stdout) as { readonly sources?: unknown };
++  if (typeof sources !== "object" || sources === null || Array.isArray(sources))
++    throw new Error("Invalid rule snapshot");
++  return new Map(
++    Object.entries(sources).filter(
++      (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim() !== "",
++    ),
++  );
++}
++
++const runSnapshotCommand = (command: string, timeoutMs: number): Promise<string> =>
++  new Promise((resolve, reject) => {
++    // The callback waits for stdio to close, which a surviving grandchild can hold open.
++    const deadline = setTimeout(() => reject(new Error("Rule snapshot timed out")), timeoutMs);
++    execFile(
++      command,
++      [],
++      {
++        encoding: "utf8",
++        timeout: timeoutMs,
++        killSignal: "SIGKILL",
++        maxBuffer: RULE_SNAPSHOT_MAX_BUFFER,
++      },
++      (error, stdout) => {
++        clearTimeout(deadline);
++        if (error) reject(error);
++        else resolve(stdout);
++      },
++    );
++  });
++
++const ruleLines = (text: string) =>
++  text
++    .split("\n")
++    .map((line) => line.trimEnd())
++    .filter((line) => line.trim() !== "");
++
++/** Lines of each source that its earlier text did not have. A source seen for the first time has none. */
++export function addedRuleLines(
++  previous: RuleSnapshot,
++  current: RuleSnapshot,
++): ReadonlyArray<readonly [source: string, lines: ReadonlyArray<string>]> {
++  return [...current].flatMap(([source, text]) => {
++    const before = previous.get(source);
++    if (before === undefined || before === text) return [];
++    const known = new Set(ruleLines(before).map((line) => line.trim()));
++    const lines = ruleLines(text).filter((line) => !known.has(line.trim()));
++    return lines.length === 0 ? [] : [[source, lines] as const];
++  });
++}
++
++const truncateUtf8 = (value: string, maxBytes: number) => {
++  let result = "";
++  let used = 0;
++  for (const char of value) {
++    used += byteLength(char);
++    if (used > maxBytes) break;
++    result += char;
++  }
++  return result;
++};
++
++/** The notice for the lines that changed, at most `maxBytes` long, or undefined when none did. */
++export function formatRuleUpdate(
++  added: ReturnType<typeof addedRuleLines>,
++  maxBytes = RULE_UPDATE_MAX_BYTES,
++): string | undefined {
++  if (added.length === 0) return undefined;
++  const open =
++    "<system_rule_update>\nAlways-loaded rules changed after this thread started. The lines below are current and replace any earlier version.";
++  const close = "</system_rule_update>";
++  const truncated = "[truncated: reread the changed rules in full]";
++  const body = added
++    .map(([source, lines]) => [`[${source}]`, ...lines].join("\n"))
++    .join("\n")
++    .replaceAll("system_rule_update>", "system_rule_update&gt;");
++  const whole = [open, body, close].join("\n");
++  if (byteLength(whole) <= maxBytes) return whole;
++  const budget = maxBytes - byteLength([open, "", truncated, close].join("\n"));
++  return [open, truncateUtf8(body, budget).trimEnd(), truncated, close].join("\n");
++}
++
++export interface RuleSnapshotLoaderOptions {
++  readonly command?: () => string;
++  readonly run?: (command: string, timeoutMs: number) => Promise<string>;
++  readonly now?: () => number;
++}
++
++/**
++ * Loads the snapshot at most once per TTL, shared by concurrent turns. A failed load, or a source
++ * missing from one, keeps the last text read. Resolves undefined while nothing was ever read.
++ */
++export function makeRuleSnapshotLoader(options: RuleSnapshotLoaderOptions = {}) {
++  const { command = snapshotCommand, run = runSnapshotCommand, now = Date.now } = options;
++  let snapshot: RuleSnapshot | undefined;
++  let loadedCommand = "";
++  let expiresAt = 0;
++  let pending: Promise<RuleSnapshot | undefined> | undefined;
++  const refresh = async (path: string) => {
++    try {
++      const next = parseRuleSnapshot(await run(path, RULE_SNAPSHOT_TIMEOUT_MS));
++      snapshot = new Map([...(snapshot ?? []), ...next]);
++    } catch {
++      // Rules are advisory: keep the last snapshot and try again after the TTL.
++    }
++    expiresAt = now() + RULE_SNAPSHOT_TTL_MS;
++    pending = undefined;
++    return snapshot;
++  };
++  return async (): Promise<RuleSnapshot | undefined> => {
++    const path = command();
++    if (path === "") return undefined;
++    if (pending !== undefined) return pending;
++    if (path !== loadedCommand) {
++      loadedCommand = path;
++      snapshot = undefined;
++      expiresAt = 0;
++    }
++    if (now() < expiresAt) return snapshot;
++    pending = refresh(path);
++    return pending;
++  };
++}
++
++/**
++ * Tells a running thread which always-loaded rules changed since its last turn. The first turn seen
++ * only records the rules, since the provider session loads them itself.
++ */
++export function makeRunningThreadRuleSync(load = makeRuleSnapshotLoader()) {
++  const delivered = new Map<ThreadId, RuleSnapshot>();
++
++  /** Starts the turn, with a rule notice ahead of the provider's prompt when one is due. */
++  const startTurn = <E, R>(
++    input: ProviderAdapterTurnInput,
++    start: (input: ProviderAdapterTurnInput) => Effect.Effect<void, E, R>,
++  ): Effect.Effect<void, E, R> =>
++    Effect.gen(function* () {
++      const { threadId, message } = input;
++      if (input.appThread.disableT3SystemPrompt === true) return yield* start(input);
++      const current = yield* Effect.promise(() => load().catch(() => undefined));
++      if (current === undefined) return yield* start(input);
++      const previous = delivered.get(threadId);
++      const notice =
++        previous === undefined ? undefined : formatRuleUpdate(addedRuleLines(previous, current));
++      // A notice would hide a provider command and turn a native resume into a prompt, so it waits.
++      if (
++        notice !== undefined &&
++        (input.resume === true || isSlashCommandMessage({ role: "user", text: message.text }))
++      )
++        return yield* start(input);
++      if (notice === undefined) {
++        yield* start(input);
++      } else {
++        const text =
++          input.inlineContextLength === undefined
++            ? withInlineContext(notice, message.text)
++            : `${notice}\n\n${message.text}`;
++        yield* start({
++          ...input,
++          message: { ...message, text },
++          inlineContextLength: (input.inlineContextLength ?? 0) + text.length - message.text.length,
++        });
++      }
++      // A turn the provider refused never showed the notice, so only an accepted one records it.
++      delivered.set(threadId, new Map([...(previous ?? []), ...current]));
++    });
++
++  return { startTurn };
++}
