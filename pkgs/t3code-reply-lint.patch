@@ -1,0 +1,503 @@
+diff --git a/apps/server/src/orchestration-v2/RunExecutionService.outputFilter.test.ts b/apps/server/src/orchestration-v2/RunExecutionService.outputFilter.test.ts
+index a95f3be..d14ccc9 100644
+--- a/apps/server/src/orchestration-v2/RunExecutionService.outputFilter.test.ts
++++ b/apps/server/src/orchestration-v2/RunExecutionService.outputFilter.test.ts
+@@ -1,3 +1,7 @@
++// @effect-diagnostics nodeBuiltinImport:off - the reply lint log is a plain file.
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
+ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+ import { assert, it } from "@effect/vitest";
+@@ -125,7 +129,13 @@ const settleRootRun = Effect.fn("settleRootRun")(function* (input: {
+         input.outputFilterLayers,
+       ),
+     ),
+-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}))),
++    Layer.provide(
++      Layer.mergeAll(
++        NodeServices.layer,
++        NodeCrypto.layer,
++        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
++      ),
++    ),
+   );
+   yield* Effect.gen(function* () {
+     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+@@ -148,6 +158,7 @@ const settleRootRun = Effect.fn("settleRootRun")(function* (input: {
+         threadId: ids.threadId,
+         ordinal: 1,
+         providerInstanceId,
++        modelSelection: { instanceId: providerInstanceId, model: "test-model" },
+       } as OrchestrationV2Run,
+       rootNode: { id: ids.rootNodeId } as OrchestrationV2ExecutionNode,
+       checkpointScope: {
+@@ -346,3 +357,115 @@ for (const scenario of [
+     }),
+   );
+ }
++
++for (const scenario of [
++  "filter off",
++  "filtered",
++  "clean",
++  "child",
++  "interrupted",
++  "disabled",
++] as const) {
++  it.effect(`lints the final root reply without editing it (${scenario})`, () =>
++    Effect.gen(function* () {
++      const ids = scenarioIds(`reply-lint:${scenario}`);
++      const now = yield* DateTime.now;
++      const root = rootAppThread(ids.threadId);
++      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
++      const written = scenario === "clean" ? "All done." : "Done \u2014 see `https://example.com`";
++      const thread: OrchestrationV2AppThread = {
++        ...root,
++        title: "Reply lint test",
++        modelSelection,
++        ...(scenario === "filtered" ? { outputFilterOptionId: "neon-high" } : {}),
++        lineage:
++          scenario === "child"
++            ? {
++                ...root.lineage,
++                parentThreadId: ThreadId.make("parent"),
++                relationshipToParent: "subagent",
++              }
++            : root.lineage,
++      };
++      const message = {
++        id: MessageId.make("final"),
++        runId: ids.runId,
++        threadId: ids.threadId,
++        nodeId: null,
++        role: "assistant",
++        createdBy: "agent",
++        creationSource: "provider",
++        createdAt: now,
++        updatedAt: now,
++        attachments: [],
++        text: written,
++        streaming: false,
++      } satisfies OrchestrationV2ConversationMessage;
++      const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-reply-lint-run-"));
++      const log = NodePath.join(directory, "log.jsonl");
++      const previous = [process.env.T3_REPLY_LINT_LOG_PATH, process.env.T3_REPLY_LINT_DISABLED];
++      process.env.T3_REPLY_LINT_LOG_PATH = log;
++      process.env.T3_REPLY_LINT_DISABLED = scenario === "disabled" ? "1" : "";
++      let stored: OrchestrationV2ConversationMessage = message;
++      const finalized: OrchestrationV2DomainEvent[] = [];
++      yield* settleRootRun({
++        ids,
++        appThread: thread,
++        status: scenario === "interrupted" ? "interrupted" : "completed",
++        outputFilterLayers: Layer.mergeAll(
++          Layer.mock(ProjectionStore.ProjectionStoreV2)({
++            getThreadRecords: (() =>
++              Effect.sync(() => ({
++                thread,
++                messages: [stored],
++                turnItems: [],
++              }))) as unknown as ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"],
++            getMessagesBefore: () => Effect.succeed([]),
++          }),
++          Layer.succeed(PromptFilter.PromptFilterService, {
++            manifest: Effect.succeed({ available: true, options: [] }),
++            apply: () => Effect.succeed({ text: "Clean text", changed: true }),
++          }),
++        ),
++        onFinalized: (events) => {
++          finalized.push(...events);
++          for (const event of events) if (event.type === "message.updated") stored = event.payload;
++        },
++      }).pipe(
++        Effect.ensuring(
++          Effect.sync(() => {
++            for (const [index, name] of (
++              ["T3_REPLY_LINT_LOG_PATH", "T3_REPLY_LINT_DISABLED"] as const
++            ).entries()) {
++              if (previous[index] === undefined) delete process.env[name];
++              else process.env[name] = previous[index];
++            }
++          }),
++        ),
++      );
++      const records = NodeFS.existsSync(log)
++        ? NodeFS.readFileSync(log, "utf8")
++            .trimEnd()
++            .split("\n")
++            .map((line) => JSON.parse(line) as Record<string, unknown>)
++        : [];
++      NodeFS.rmSync(directory, { recursive: true });
++      if (scenario === "filter off" || scenario === "filtered") {
++        assert.lengthOf(records, 1);
++        assert.deepInclude(records[0], {
++          threadId: ids.threadId,
++          turnId: ids.rootProviderTurnId,
++          providerInstanceId: "codex",
++          model: "test-model",
++          counts: { middleDot: 0, emDash: 1, inlineCodeUrl: 1 },
++        });
++      } else {
++        assert.deepEqual(records, []);
++      }
++      assert.lengthOf(
++        finalized.filter((event) => event.type === "message.updated"),
++        scenario === "filtered" ? 1 : 0,
++      );
++    }),
++  );
++}
+diff --git a/apps/server/src/orchestration-v2/RunExecutionService.ts b/apps/server/src/orchestration-v2/RunExecutionService.ts
+index fc63d91..520596d 100644
+--- a/apps/server/src/orchestration-v2/RunExecutionService.ts
++++ b/apps/server/src/orchestration-v2/RunExecutionService.ts
+@@ -64,6 +64,7 @@ import * as Path from "effect/Path";
+ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+ import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+ import { ProjectionStoreV2, type ProjectionStoreV2Error } from "./ProjectionStore.ts";
++import * as ReplyLint from "./replyLint.ts";
+ import {
+   knownProviderFailureMessage,
+   makeProviderFailure,
+@@ -934,6 +935,42 @@ export const layer: Layer.Layer<
+       );
+     });
+ 
++    /** Logs rule violations in a settled root run's final reply, as the agent wrote it. Never edits it. */
++    const lintFinalReply = Effect.fn("RunExecutionService.lintFinalReply")(
++      function* (run: OrchestrationV2Run, turnId: string) {
++        if (Option.isNone(projectionStore) || ReplyLint.isReplyLintDisabled()) return;
++        const { messages } = yield* projectionStore.value.getThreadRecords(
++          run.threadId,
++          ["messages"],
++          { messageRoles: ["assistant"], messageRunIds: [run.id] },
++        );
++        const message = messages.findLast((message) => message.text.trim().length > 0);
++        if (message === undefined) return;
++        const context = {
++          threadId: run.threadId,
++          turnId,
++          providerInstanceId: run.providerInstanceId,
++          model: run.modelSelection.model,
++        };
++        const record = ReplyLint.replyViolationRecord(message.originalText ?? message.text, {
++          timestamp: DateTime.formatIso(yield* DateTime.now),
++          ...context,
++        });
++        if (record === undefined) return;
++        yield* Effect.logWarning("Assistant reply breaks the reply rules", {
++          ...context,
++          counts: record.counts,
++        });
++        yield* Effect.promise(() => ReplyLint.appendReplyViolation(record));
++      },
++      Effect.timeoutOption("2 seconds"),
++      Effect.catchCause((cause) =>
++        Cause.hasInterruptsOnly(cause)
++          ? Effect.interrupt
++          : Effect.logWarning("Reply lint failed", { cause }),
++      ),
++    );
++
+     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
+       function* (input: {
+         readonly run: OrchestrationV2Run;
+@@ -1310,6 +1347,8 @@ export const layer: Layer.Layer<
+           childrenRunning: hasOpenSubagentProjection && cascadedSubagentEvents.length === 0,
+         });
+         yield* input.refreshAfterTurn;
++        if (input.filterOutput === true && input.terminal.status === "completed")
++          yield* lintFinalReply(input.run, input.terminal.providerTurnId);
+         return true;
+       },
+     );
+diff --git a/apps/server/src/orchestration-v2/replyLint.test.ts b/apps/server/src/orchestration-v2/replyLint.test.ts
+new file mode 100644
+index 0000000..2fe0f51
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/replyLint.test.ts
+@@ -0,0 +1,138 @@
++// @effect-diagnostics nodeBuiltinImport:off - the log is a plain file outside the server's state.
++import * as NodeFS from "node:fs";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++import { afterEach, describe, expect, it } from "vite-plus/test";
++
++import {
++  appendReplyViolation,
++  isReplyLintDisabled,
++  lintReply,
++  replyViolationRecord,
++} from "./replyLint.ts";
++
++const context = {
++  timestamp: "2026-01-02T03:04:05.000Z",
++  threadId: "thread",
++  turnId: "turn",
++  providerInstanceId: "claude",
++  model: "model",
++};
++const ENV = ["T3_REPLY_LINT_DISABLED", "T3_REPLY_LINT_LOG_PATH", "XDG_STATE_HOME"] as const;
++const previous = ENV.map((name) => [name, process.env[name]] as const);
++
++afterEach(() => {
++  for (const [name, value] of previous) {
++    if (value === undefined) delete process.env[name];
++    else process.env[name] = value;
++  }
++});
++
++describe("lintReply", () => {
++  // The cases of test_check_reply_* in pkgs/tests/t3-prompt-filter.py.
++  it.each([
++    ["a\u00b7b", [["middle_dot", 1]]],
++    ["ok\n赤\u30fb青", [["middle_dot", 4]]],
++    ["a \u2014 b", [["em_dash", 2]]],
++    ["[a\u30fbb](https://example.com)", [["middle_dot", 2]]],
++    ["see `https://example.com/a`", [["inline_code_url", 4]]],
++    ["``https://example.com``", [["inline_code_url", 0]]],
++    [
++      "`https://example.com` a\u2014b",
++      [
++        ["inline_code_url", 0],
++        ["em_dash", 23],
++      ],
++    ],
++    ["```\n\u30fb\n```\n\u30fb", [["middle_dot", 10]]],
++    ["a ` b\n\n\u30fb ` c", [["middle_dot", 7]]],
++    ["\\`\u30fb\\`", [["middle_dot", 2]]],
++    ["😀\u2014", [["em_dash", 2]]],
++    ["```\r\n\u30fb\r\n```\r\n\u30fb", [["middle_dot", 13]]],
++  ])("finds the violations in %j", (reply, expected) => {
++    expect(lintReply(reply).map(({ kind, offset }) => [kind, offset])).toEqual(expected);
++  });
++
++  it.each([
++    "",
++    "Plain text, https://example.com and <https://example.com/\u30fb>",
++    "`\u30fb` and ``a ` \u2014``",
++    "`curl https://example.com`",
++    "[`https://example.com`](https://example.com)",
++    "[a](https://example.com/\u30fb) and [b](<./x \u00b7 y.md>)",
++    "[a](https://example.com/x_(\u30fb))",
++    "[a]: https://example.com/\u30fb",
++    "```text\n\u30fb `https://example.com`\n```",
++    "~~~\n```\n\u2014\n~~~",
++    "````\n```\n\u2014\n````",
++    "- item\n\n  ```\n  \u30fb\n  ```",
++    "> ```\n> \u30fb\n> ```",
++    "```\n\u30fb",
++  ])("accepts %j", (reply) => {
++    expect(lintReply(reply)).toEqual([]);
++  });
++});
++
++describe("replyViolationRecord", () => {
++  it("counts every kind and keeps at most three samples", () => {
++    const reply = "a\u00b7b c\u30fbd e\u2014f `https://example.com/x`";
++    expect(replyViolationRecord(reply, context)).toEqual({
++      ...context,
++      counts: { middleDot: 2, emDash: 1, inlineCodeUrl: 1 },
++      samples: expect.toSatisfy((samples: string[]) => samples.length === 3),
++    });
++    expect(replyViolationRecord("Nothing wrong.", context)).toBeUndefined();
++  });
++
++  it("keeps samples short, on one line, and free of secrets", () => {
++    const token = "k1".repeat(12);
++    const reply = [
++      `\`https://user:pass@example.com/x?token=${token}#part\``,
++      `key ${token}\t\u2014 mail me@example.com`,
++      `${"long ".repeat(50)}\u30fb${" tail".repeat(50)}`,
++    ].join("\n");
++    const { samples } = replyViolationRecord(reply, context)!;
++    expect(samples[0]).toBe("`https://example.com/x`");
++    expect(samples[1]).toBe("key [redacted] \u2014 mail [redacted]");
++    for (const sample of samples) expect(sample.length).toBeLessThanOrEqual(80);
++    expect(samples.join()).not.toMatch(/k1k1|pass|me@|\n/);
++  });
++});
++
++describe("appendReplyViolation", () => {
++  const record = replyViolationRecord("a\u2014b", context)!;
++  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-reply-lint-"));
++
++  it("appends one private JSON line per reply and creates the directory", async () => {
++    const path = NodePath.join(root, "nested/log.jsonl");
++    process.env.T3_REPLY_LINT_LOG_PATH = path;
++    await appendReplyViolation(record);
++    await appendReplyViolation(record);
++    const lines = NodeFS.readFileSync(path, "utf8").split("\n");
++    expect(lines.pop()).toBe("");
++    expect(lines.map((line) => JSON.parse(line))).toEqual([record, record]);
++    expect(NodeFS.statSync(path).mode & 0o777).toBe(0o600);
++  });
++
++  it("defaults to the state directory", async () => {
++    delete process.env.T3_REPLY_LINT_LOG_PATH;
++    process.env.XDG_STATE_HOME = root;
++    await appendReplyViolation(record);
++    expect(NodeFS.existsSync(NodePath.join(root, "t3-prompt-filter/reply-violations.jsonl"))).toBe(
++      true,
++    );
++  });
++
++  it("ignores an unwritable log", async () => {
++    process.env.T3_REPLY_LINT_LOG_PATH = NodePath.join(root, "file/log.jsonl");
++    NodeFS.writeFileSync(NodePath.join(root, "file"), "");
++    await expect(appendReplyViolation(record)).resolves.toBeUndefined();
++  });
++
++  it("is disabled only by 1", () => {
++    process.env.T3_REPLY_LINT_DISABLED = "1";
++    expect(isReplyLintDisabled()).toBe(true);
++    process.env.T3_REPLY_LINT_DISABLED = "0";
++    expect(isReplyLintDisabled()).toBe(false);
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/replyLint.ts b/apps/server/src/orchestration-v2/replyLint.ts
+new file mode 100644
+index 0000000..6b0115c
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/replyLint.ts
+@@ -0,0 +1,138 @@
++// @effect-diagnostics nodeBuiltinImport:off - appends to a log outside the server's own state.
++import * as NodeFSP from "node:fs/promises";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++export type ReplyViolationKind = "middle_dot" | "em_dash" | "inline_code_url";
++
++export interface ReplyViolation {
++  readonly kind: ReplyViolationKind;
++  readonly offset: number;
++  readonly length: number;
++}
++
++// Keep these in step with check_reply in pkgs/t3-prompt-filter/t3-prompt-filter.py. Python's `.` and
++// `^` treat only \n as a line break, so they are spelled out here.
++const FORBIDDEN_SYMBOLS = /[\u00b7\u30fb\u2014]/gu;
++const FENCE = /^[ \t>]*(?:(?:[-*+]|\p{Nd}+[.)])[ \t]+)*(`{3,}|~{3,})([^\n]*)$/u;
++const CODE_SPAN = /(?<![`\\])(`+)(?!`)((?:(?!\n[ \t]*\n)[^])+?)(?<!`)\1(?!`)/gu;
++const CODE_URL = /^\s*<?https?:\/\/[^\s<>]+>?\s*$/u;
++const LINK_TARGET =
++  /(?<=\]\()\s*(?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)|(?<![^\n])[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\S+|<https?:\/\/[^\s<>]+>/gu;
++
++const MAX_SAMPLES = 3;
++const SAMPLE_CONTEXT = 20;
++const SAMPLE_MAX_LENGTH = 80;
++
++/** Blanks UTF-16 units one for one, so offsets into the result match the reply. */
++const blank = (text: string) => text.replace(/[^\n]/g, " ");
++
++function blankFences(text: string): string {
++  let fence = "";
++  return text
++    .split("\n")
++    .map((line) => {
++      const [, marker = "", info = ""] = FENCE.exec(line) ?? [];
++      if (fence !== "") {
++        if (marker.startsWith(fence) && info.trim() === "") fence = "";
++        return blank(line);
++      }
++      if (marker === "" || (marker.startsWith("`") && info.includes("`"))) return line;
++      fence = marker;
++      return blank(line);
++    })
++    .join("\n");
++}
++
++/** Forbidden symbols in prose and URLs that inline code makes unclickable, in reply order. */
++export function lintReply(reply: string): ReadonlyArray<ReplyViolation> {
++  const text = blankFences(reply);
++  const violations: Array<ReplyViolation> = [];
++  const prose = text
++    .replace(CODE_SPAN, (span: string, _ticks: string, code: string, offset: number) => {
++      const isLinkText = text[offset - 1] === "[" && text.startsWith("](", offset + span.length);
++      if (CODE_URL.test(code) && !isLinkText)
++        violations.push({ kind: "inline_code_url", offset, length: span.length });
++      return blank(span);
++    })
++    .replace(LINK_TARGET, blank);
++  for (const { 0: symbol, index } of prose.matchAll(FORBIDDEN_SYMBOLS))
++    violations.push({
++      kind: symbol === "\u2014" ? "em_dash" : "middle_dot",
++      offset: index,
++      length: symbol.length,
++    });
++  return violations.sort((a, b) => a.offset - b.offset);
++}
++
++/** A short one-line excerpt without URL credentials, queries, or token-like strings. */
++function sampleOf(reply: string, { kind, offset, length }: ReplyViolation): string {
++  const context = kind === "inline_code_url" ? 0 : SAMPLE_CONTEXT;
++  // Redact whole words before cutting, or a cut could leave part of a secret unrecognized.
++  const lineStart = reply.lastIndexOf("\n", offset - 1) + 1;
++  const lineEnd = reply.indexOf("\n", offset + length);
++  const redact = (text: string) =>
++    text
++      .replace(/(https?:\/\/)[^\s/@`]*@/gu, "$1")
++      .replace(/(https?:\/\/[^\s?#`]*)[?#][^\s`]*/gu, "$1")
++      .replace(/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[redacted]")
++      .replace(/(?=[\w+=-]*\d)[\w+=-]{20,}/gu, "[redacted]")
++      .replace(/[\s\p{C}]+/gu, " ");
++  const before = Array.from(redact(reply.slice(lineStart, offset))).slice(
++    context === 0 ? Infinity : -context,
++  );
++  const match = redact(reply.slice(offset, offset + length));
++  const after = Array.from(
++    redact(reply.slice(offset + length, lineEnd === -1 ? undefined : lineEnd)),
++  ).slice(0, context);
++  return Array.from([...before, match, ...after].join("").trim())
++    .slice(0, SAMPLE_MAX_LENGTH)
++    .join("");
++}
++
++export interface ReplyLintContext {
++  readonly timestamp: string;
++  readonly threadId: string;
++  readonly turnId: string;
++  readonly providerInstanceId: string;
++  readonly model: string;
++}
++
++/** The log record for a reply, or undefined when it follows the rules. */
++export function replyViolationRecord(reply: string, context: ReplyLintContext) {
++  const violations = lintReply(reply);
++  if (violations.length === 0) return undefined;
++  const count = (kind: ReplyViolationKind) =>
++    violations.filter((violation) => violation.kind === kind).length;
++  return {
++    ...context,
++    counts: {
++      middleDot: count("middle_dot"),
++      emDash: count("em_dash"),
++      inlineCodeUrl: count("inline_code_url"),
++    },
++    samples: violations.slice(0, MAX_SAMPLES).map((violation) => sampleOf(reply, violation)),
++  };
++}
++
++export const isReplyLintDisabled = () => process.env.T3_REPLY_LINT_DISABLED === "1";
++
++const replyLintLogPath = () =>
++  process.env.T3_REPLY_LINT_LOG_PATH ||
++  NodePath.join(
++    process.env.XDG_STATE_HOME || NodePath.join(NodeOS.homedir(), ".local/state"),
++    "t3-prompt-filter/reply-violations.jsonl",
++  );
++
++/** Appends one line. An unwritable log is ignored: it must never affect the run. */
++export async function appendReplyViolation(
++  record: NonNullable<ReturnType<typeof replyViolationRecord>>,
++): Promise<void> {
++  try {
++    const path = replyLintLogPath();
++    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
++    await NodeFSP.appendFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
++  } catch {
++    // Best effort.
++  }
++}

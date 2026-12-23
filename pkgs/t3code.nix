@@ -17,6 +17,12 @@ let
       exec ${pkgs.python3}/bin/python3 "$script" "$@"
     fi
   '';
+  ruleSnapshotCmd = pkgs.writeShellScript "t3-rule-snapshot" ''
+    script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/t3-rule-sync/t3-rule-sync.py"
+    if [ -f "$script" ]; then
+      exec ${pkgs.python3}/bin/python3 "$script"
+    fi
+  '';
   delegateRouteCmd = pkgs.writeShellScript "t3-delegate-route" ''
     script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py"
     if [ -f "$script" ]; then
@@ -100,6 +106,8 @@ let
         ./t3code-delegate-task-auto-route.patch
         ./t3code-tokens-per-second.patch
         ./t3code-alt-menu-right-alt-only.patch
+        ./t3code-running-thread-rule-sync.patch
+        ./t3code-reply-lint.patch
       ];
       postPatch = (old.postPatch or "") + ''
         substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
@@ -110,6 +118,10 @@ let
           --replace-fail \
             'const DEFAULT_PROMPT_FILTER_COMMAND = "";' \
             'const DEFAULT_PROMPT_FILTER_COMMAND = "${promptFilterCmd}";'
+        substituteInPlace apps/server/src/orchestration-v2/runningThreadRuleSync.ts \
+          --replace-fail \
+            'const DEFAULT_RULE_SNAPSHOT_COMMAND = "";' \
+            'const DEFAULT_RULE_SNAPSHOT_COMMAND = "${ruleSnapshotCmd}";'
         substituteInPlace packages/provider-core/src/server/mcpToolPolicy.ts \
           --replace-fail \
             'const DEFAULT_MCP_DISABLED_TOOLS = "";' \
