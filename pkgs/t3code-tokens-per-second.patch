@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
-index 00663ae50c..3f1e958fe3 100644
+index 00663ae5..3f1e958f 100644
 --- a/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts
 @@ -1567,6 +1567,35 @@ describe("AcpAdapter", () => {
@@ -39,7 +39,7 @@ index 00663ae50c..3f1e958fe3 100644
      {
        label: "a brand-new interleaved tool call arrives mid-inline-code token",
 diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
-index cef04c3e76..000ea3d8ec 100644
+index cef04c3e..000ea3d8 100644
 --- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 @@ -59,6 +59,7 @@ import {
@@ -137,7 +137,7 @@ index cef04c3e76..000ea3d8ec 100644
    it.effect("ends a subagent whose process a Stop closed while a new turn replaced it", () =>
      Effect.gen(function* () {
 diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
-index b67e4c6b49..07d5e845fc 100644
+index b67e4c6b..07d5e845 100644
 --- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
 @@ -16,7 +16,14 @@ import {
@@ -288,7 +288,7 @@ index b67e4c6b49..07d5e845fc 100644
                    registered,
                    new Map(current).set(message.task_id, {
 diff --git a/apps/server/src/orchestration-v2/EventSink.ts b/apps/server/src/orchestration-v2/EventSink.ts
-index 9651fd59a0..266375c9a9 100644
+index 9651fd59..266375c9 100644
 --- a/apps/server/src/orchestration-v2/EventSink.ts
 +++ b/apps/server/src/orchestration-v2/EventSink.ts
 @@ -753,7 +753,10 @@ const layerBase: Layer.Layer<
@@ -304,7 +304,7 @@ index 9651fd59a0..266375c9a9 100644
            const insert = yield* prepareInsert(event, position?.ordinal, input.skipUnchangedNode);
            const projections = yield* projectionStore.prepareProgress(
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.test.ts b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
-index c833ce5e8b..6b706a5f8a 100644
+index c833ce5e..2ce5e6f3 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.test.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.test.ts
 @@ -15,6 +15,8 @@ import {
@@ -316,7 +316,7 @@ index c833ce5e8b..6b706a5f8a 100644
    type OrchestrationV2TurnItem,
    type OrchestrationV2ThreadHistoryPage,
    type OrchestrationV2ThreadShellSnapshot,
-@@ -5389,6 +5391,168 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
+@@ -5389,6 +5391,196 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
      }),
    );
  
@@ -400,7 +400,7 @@ index c833ce5e8b..6b706a5f8a 100644
 +      assert.deepEqual(yield* shells, [undefined, undefined, undefined]);
 +
 +      // A turn from before the server stored throughput is worked out from its items.
-+      const tool = (ordinal: number, startedAt: number, completedAt: number) =>
++      const tool = (ordinal: number, startedAt: number, updatedAt: number, closed = true) =>
 +        store.apply({
 +          id: EventId.make(`event:token-throughput:tool:${ordinal}:${startedAt}`),
 +          type: "turn-item.updated",
@@ -416,11 +416,11 @@ index c833ce5e8b..6b706a5f8a 100644
 +            nativeItemRef: null,
 +            parentItemId: null,
 +            ordinal: startedAt,
-+            status: "completed",
++            status: closed ? "completed" : "running",
 +            title: null,
 +            startedAt: at(startedAt),
-+            completedAt: at(completedAt),
-+            updatedAt: at(completedAt),
++            completedAt: closed ? at(updatedAt) : null,
++            updatedAt: at(updatedAt),
 +            type: "command_execution",
 +            input: "sleep 6",
 +          },
@@ -479,6 +479,34 @@ index c833ce5e8b..6b706a5f8a 100644
 +        decodeDurationMs: 4_800,
 +        ttftTurnCount: 2,
 +      });
++
++      // A stored turn of several model calls, and one whose tool was never closed after its wait.
++      yield* store.apply(
++        turn(14, {
++          throughput: {
++            outputTokens: 100,
++            effectiveDurationMs: 2_000,
++            totalDurationMs: 10_000,
++            ttftMs: 900,
++            ttftCallCount: 3,
++            decodeOutputTokens: 80,
++            decodeDurationMs: 1_000,
++          },
++        }),
++      );
++      yield* tool(15, 2, 8, false);
++      yield* store.apply(turn(15, {}));
++      assert.deepEqual(yield* readShell, {
++        outputTokens: 1_400,
++        effectiveDurationMs: 108_000,
++        totalDurationMs: 140_000,
++        turnCount: 14,
++        ttftMs: 4_100,
++        ttftCallCount: 5,
++        decodeOutputTokens: 263,
++        decodeDurationMs: 5_800,
++        ttftTurnCount: 3,
++      });
 +    }),
 +  );
 +
@@ -486,7 +514,7 @@ index c833ce5e8b..6b706a5f8a 100644
      Effect.gen(function* () {
        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index a916055d9e..a563f907b5 100644
+index a916055d..956c5128 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
 @@ -57,6 +57,7 @@ import type {
@@ -611,7 +639,7 @@ index a916055d9e..a563f907b5 100644
            itemCount,
            updatedAt: thread.updatedAt,
          } satisfies ShellThreadState;
-@@ -12828,6 +12875,147 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -12828,6 +12875,154 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
        };
      };
  
@@ -622,8 +650,9 @@ index a916055d9e..a563f907b5 100644
 +        readonly type: string;
 +        readonly started_at: string;
 +        readonly completed_at: string | null;
++        readonly updated_at: string;
 +      }>`
-+        SELECT turn_item_id, provider_turn_id, type,
++        SELECT turn_item_id, provider_turn_id, type, updated_at,
 +          json_extract(payload_json, '$.startedAt') AS started_at,
 +          json_extract(payload_json, '$.completedAt') AS completed_at
 +        FROM orchestration_v2_projection_turn_items
@@ -638,6 +667,7 @@ index a916055d9e..a563f907b5 100644
 +            type: row.type,
 +            startedAtMs: Date.parse(row.started_at),
 +            completedAtMs: row.completed_at === null ? null : Date.parse(row.completed_at),
++            updatedAtMs: Date.parse(row.updated_at),
 +          })),
 +        ),
 +      );
@@ -671,6 +701,7 @@ index a916055d9e..a563f907b5 100644
 +        readonly effective_duration_ms: number | null;
 +        readonly total_duration_ms: number | null;
 +        readonly ttft_ms: number | null;
++        readonly ttft_call_count: number | null;
 +        readonly decode_output_tokens: number | null;
 +        readonly decode_duration_ms: number | null;
 +      }>`
@@ -687,6 +718,7 @@ index a916055d9e..a563f907b5 100644
 +          json_extract(payload_json, '$.throughput.effectiveDurationMs') AS effective_duration_ms,
 +          json_extract(payload_json, '$.throughput.totalDurationMs') AS total_duration_ms,
 +          json_extract(payload_json, '$.throughput.ttftMs') AS ttft_ms,
++          json_extract(payload_json, '$.throughput.ttftCallCount') AS ttft_call_count,
 +          json_extract(payload_json, '$.throughput.decodeOutputTokens') AS decode_output_tokens,
 +          json_extract(payload_json, '$.throughput.decodeDurationMs') AS decode_duration_ms
 +        FROM orchestration_v2_projection_provider_turns
@@ -742,6 +774,9 @@ index a916055d9e..a563f907b5 100644
 +                  ? {}
 +                  : {
 +                      ttftMs: row.ttft_ms,
++                      ...(row.ttft_call_count === null
++                        ? {}
++                        : { ttftCallCount: row.ttft_call_count }),
 +                      decodeOutputTokens: row.decode_output_tokens,
 +                      decodeDurationMs: row.decode_duration_ms,
 +                    }),
@@ -759,7 +794,7 @@ index a916055d9e..a563f907b5 100644
      const shellSnapshotReadError = (cause: unknown) =>
        new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
  
-@@ -12850,6 +13038,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -12850,6 +13045,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
  
      const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
        threadRows: ReadonlyArray<ShellThreadRow>,
@@ -767,7 +802,7 @@ index a916055d9e..a563f907b5 100644
      ) {
        if (threadRows.length === 0) return null;
        const threadIds: Array<ThreadId> = [];
-@@ -12871,6 +13060,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -12871,6 +13067,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
          shellItemCountRows: yield* selectShellItemCounts(threadIds),
          providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
          pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
@@ -775,7 +810,7 @@ index a916055d9e..a563f907b5 100644
        };
      });
  
-@@ -12888,6 +13078,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -12888,6 +13085,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
          const state = yield* shellThreadStateFromRow({
            row,
            itemCount: itemCounts.get(row.thread_id) ?? 0,
@@ -783,7 +818,7 @@ index a916055d9e..a563f907b5 100644
            ...background,
          });
          let visibleItemCount = state.itemCount;
-@@ -12919,7 +13110,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -12919,7 +13117,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
            (row.worktree_path !== null &&
              normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
        );
@@ -795,7 +830,7 @@ index a916055d9e..a563f907b5 100644
        const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
          SELECT MAX(sequence) AS snapshot_sequence
          FROM orchestration_events
-@@ -13162,8 +13356,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -13162,8 +13363,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
          const threads = yield* Effect.forEach(threadRows, (row) =>
            shellThreadStateFromRow({
              row,
@@ -806,7 +841,7 @@ index a916055d9e..a563f907b5 100644
              providerThreadsByThreadId,
              pendingTurnItemsByThreadId,
            }).pipe(
-@@ -13544,7 +13739,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -13544,7 +13746,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
      }, Effect.mapError(shellSnapshotReadError));
  
      const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
@@ -815,7 +850,7 @@ index a916055d9e..a563f907b5 100644
          Effect.flatMap(decodeShells),
          Effect.map((shells) => shells[0] ?? null),
          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
-@@ -13637,6 +13832,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+@@ -13637,6 +13839,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
        hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
        getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
        getTurnItem: readOnReader(getTurnItem),
@@ -824,7 +859,7 @@ index a916055d9e..a563f907b5 100644
        getForkSourceRunIds: readOnReader(getForkSourceRunIds),
        getMessagesBefore: (threadId, messageId, limit) =>
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
-index 8f949fcb34..fbfdbdd226 100644
+index 8f949fcb..a15b5804 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
 @@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -853,7 +888,7 @@ index 8f949fcb34..fbfdbdd226 100644
  const instanceId = ProviderInstanceId.make("acp");
  const originRunId = RunId.make("run:ingest-plan:origin");
  const laterRunId = RunId.make("run:ingest-plan:later");
-@@ -130,3 +134,148 @@ describe("ProviderEventIngestor plan updates", () => {
+@@ -130,3 +134,158 @@ describe("ProviderEventIngestor plan updates", () => {
      }).pipe(Effect.provide(layer)),
    );
  });
@@ -904,10 +939,10 @@ index 8f949fcb34..fbfdbdd226 100644
 +          event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
 +        });
 +      return {
-+        command: (startedAt: number, completedAt: number | null) =>
++        command: (startedAt: number, completedAt: number | null, updatedAt?: number) =>
 +          ingestItem({
 +            ...base("command", startedAt, completedAt),
-+            updatedAt: at(completedAt ?? startedAt),
++            updatedAt: at(updatedAt ?? completedAt ?? startedAt),
 +            type: "command_execution",
 +            input: "sleep 258",
 +          }),
@@ -1000,10 +1035,20 @@ index 8f949fcb34..fbfdbdd226 100644
 +    yield* hidden.output("reasoning", "", 241, 241);
 +    yield* hidden.command(1, 259);
 +    assert.deepEqual(yield* hidden.end, rated(251, 239));
++
++    // A command moved to the background is updated when its result arrives, and never closed.
++    const open = makeTurn("open", 5);
++    yield* open.command(1, null);
++    yield* open.command(1, null, 259);
++    assert.deepEqual(yield* open.end, {
++      outputTokens: 1_200,
++      effectiveDurationMs: 12_000,
++      totalDurationMs: 270_000,
++    });
 +  }).pipe(Effect.provide(layer)),
 +);
 diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
-index a6715f834e..67416b5545 100644
+index a6715f83..67416b55 100644
 --- a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
 +++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
 @@ -8,6 +8,7 @@ import {
@@ -1177,7 +1222,7 @@ index a6715f834e..67416b5545 100644
                    completedTurnAnalytics.add(key);
                    if (completedTurnAnalytics.size > 4096) {
 diff --git a/apps/server/src/orchestration-v2/WireProjection.test.ts b/apps/server/src/orchestration-v2/WireProjection.test.ts
-index de90aeb345..24a929eab3 100644
+index de90aeb3..24a929ea 100644
 --- a/apps/server/src/orchestration-v2/WireProjection.test.ts
 +++ b/apps/server/src/orchestration-v2/WireProjection.test.ts
 @@ -131,6 +131,7 @@ describe("orchestration V2 wire projection", () => {
@@ -1190,7 +1235,7 @@ index de90aeb345..24a929eab3 100644
        plans: [],
 diff --git a/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts b/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts
 new file mode 100644
-index 0000000000..2c949ef605
+index 00000000..2c949ef6
 --- /dev/null
 +++ b/apps/server/src/orchestration-v2/workflowAgentAnswers.test.ts
 @@ -0,0 +1,70 @@
@@ -1265,7 +1310,7 @@ index 0000000000..2c949ef605
 +  });
 +});
 diff --git a/apps/server/src/orchestration-v2/workflowAgentAnswers.ts b/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
-index d96f3684a4..459bef5a1b 100644
+index d96f3684..459bef5a 100644
 --- a/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
 +++ b/apps/server/src/orchestration-v2/workflowAgentAnswers.ts
 @@ -1,4 +1,4 @@
@@ -1366,7 +1411,7 @@ index d96f3684a4..459bef5a1b 100644
 +  return usage.outputTokens > 0 && usage.durationMs > 0 ? usage : undefined;
 +}
 diff --git a/apps/web/src/components/chat/SubagentTooltipContent.tsx b/apps/web/src/components/chat/SubagentTooltipContent.tsx
-index d3a9ea4403..f1ddd4f16f 100644
+index d3a9ea44..f1ddd4f1 100644
 --- a/apps/web/src/components/chat/SubagentTooltipContent.tsx
 +++ b/apps/web/src/components/chat/SubagentTooltipContent.tsx
 @@ -12,7 +12,9 @@ import {
@@ -1422,7 +1467,7 @@ index d3a9ea4403..f1ddd4f16f 100644
        {metadata.map(({ label, value }, index) => {
          const Icon =
 diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
-index d26e4a1bc0..8dbdbf2266 100644
+index d26e4a1b..8dbdbf22 100644
 --- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
 @@ -43,7 +43,7 @@ import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
@@ -1458,7 +1503,7 @@ index d26e4a1bc0..8dbdbf2266 100644
            machineLoad: visible.machineLoad ? (
              <ThreadDetailsMachineLoad environmentId={props.environmentId} />
 diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
-index fba8123878..d07d9bb6b2 100644
+index fba81238..d07d9bb6 100644
 --- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 @@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
@@ -1519,7 +1564,7 @@ index fba8123878..d07d9bb6b2 100644
      </ThreadDetailsSection>
    );
 diff --git a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
-index 4264fba3d1..f415f1b825 100644
+index 4264fba3..f415f1b8 100644
 --- a/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
 +++ b/apps/web/src/components/chat/ThreadLineageWorkflowRow.tsx
 @@ -124,6 +124,7 @@ function WorkflowMemberRow({
@@ -1531,7 +1576,7 @@ index 4264fba3d1..f415f1b825 100644
              result={member.result ?? member.error}
              progress={member.progress}
 diff --git a/apps/web/src/components/chat/ThreadRelationshipsControl.tsx b/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
-index e19563e803..d78ce0a795 100644
+index e19563e8..d78ce0a7 100644
 --- a/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
 +++ b/apps/web/src/components/chat/ThreadRelationshipsControl.tsx
 @@ -1012,6 +1012,7 @@ export function ThreadRelationshipsPanel(props: {
@@ -1543,7 +1588,7 @@ index e19563e803..d78ce0a795 100644
          result={agent.result}
          progress={agent.progress}
 diff --git a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
-index a8fc8e8792..309426f0a3 100644
+index a8fc8e87..309426f0 100644
 --- a/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
 +++ b/apps/web/src/components/chat/ThreadSubagentsPanel.tsx
 @@ -596,6 +596,7 @@ function SubagentRowItem(props: {
@@ -1563,7 +1608,7 @@ index a8fc8e8792..309426f0a3 100644
                  result={subagent.result}
                  progress={subagent.progress}
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-index ab2bd01cb6..865a4299e8 100644
+index ab2bd01c..865a4299 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
 +++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
 @@ -25,6 +25,7 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -1622,7 +1667,7 @@ index ab2bd01cb6..865a4299e8 100644
  }
 diff --git a/apps/web/src/components/chat/TokenThroughput.tsx b/apps/web/src/components/chat/TokenThroughput.tsx
 new file mode 100644
-index 0000000000..a6c39037c1
+index 00000000..16e97e4c
 --- /dev/null
 +++ b/apps/web/src/components/chat/TokenThroughput.tsx
 @@ -0,0 +1,96 @@
@@ -1662,7 +1707,7 @@ index 0000000000..a6c39037c1
 +    <div className="flex flex-col gap-0.5 tabular-nums">
 +      {split === null ? null : (
 +        <span>
-+          {"ttftTurnCount" in throughput
++          {"ttftTurnCount" in throughput || (throughput.ttftCallCount ?? 1) > 1
 +            ? gt`Average TTFT: ${{ duration: split.ttft }}`
 +            : gt`TTFT: ${{ duration: split.ttft }}`}
 +        </span>
@@ -1723,7 +1768,7 @@ index 0000000000..a6c39037c1
 +  );
 +}
 diff --git a/apps/web/src/components/chat/V2LifecycleRow.tsx b/apps/web/src/components/chat/V2LifecycleRow.tsx
-index f028df5782..8b0f9810d0 100644
+index f028df57..8b0f9810 100644
 --- a/apps/web/src/components/chat/V2LifecycleRow.tsx
 +++ b/apps/web/src/components/chat/V2LifecycleRow.tsx
 @@ -568,6 +568,7 @@ function SubagentTimelineLink(props: {
@@ -1751,7 +1796,7 @@ index f028df5782..8b0f9810d0 100644
        result={props.result}
        progress={props.progress}
 diff --git a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
-index 985b569492..2462051e57 100644
+index 985b5694..2462051e 100644
 --- a/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
 +++ b/apps/web/src/components/chat/WorkflowOpeningBlock.tsx
 @@ -200,6 +200,7 @@ function WorkflowMemberRow(props: {
@@ -1763,7 +1808,7 @@ index 985b569492..2462051e57 100644
              result={member.result ?? member.error}
              progress={member.progress}
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 357990dcfd..a7e0bc1de8 100644
+index 357990dc..a7e0bc1d 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
 @@ -81,6 +81,15 @@
@@ -1783,7 +1828,7 @@ index 357990dcfd..a7e0bc1de8 100644
    "6df173423afc9e8e": "Bevor der Cache abläuft (Beta)",
    "1606ea78606fccb5": "Nie",
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 99b7ae8a4c..86acaec86a 100644
+index 99b7ae8a..86acaec8 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
 @@ -68,6 +68,15 @@
@@ -1803,7 +1848,7 @@ index 99b7ae8a4c..86acaec86a 100644
    "6df173423afc9e8e": "Before the cache expires (beta)",
    "1606ea78606fccb5": "Never",
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 56a7174ac9..0884fcbcb7 100644
+index 56a7174a..0884fcbc 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
 @@ -78,6 +78,15 @@
@@ -1823,7 +1868,7 @@ index 56a7174ac9..0884fcbcb7 100644
    "6df173423afc9e8e": "Antes de que caduque la caché (beta)",
    "1606ea78606fccb5": "Nunca",
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index 7490f342de..cb3f9d69ee 100644
+index 7490f342..cb3f9d69 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
 @@ -81,6 +81,15 @@
@@ -1843,7 +1888,7 @@ index 7490f342de..cb3f9d69ee 100644
    "6df173423afc9e8e": "Avant l’expiration du cache (bêta)",
    "1606ea78606fccb5": "Jamais",
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index 2c7d860b77..f132114955 100644
+index 2c7d860b..f1321149 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
 @@ -78,6 +78,15 @@
@@ -1863,7 +1908,7 @@ index 2c7d860b77..f132114955 100644
    "6df173423afc9e8e": "キャッシュの期限切れ前 (ベータ)",
    "1606ea78606fccb5": "しない",
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index c5e674c3f8..47a96403a2 100644
+index c5e674c3..47a96403 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
 @@ -68,6 +68,15 @@
@@ -1883,7 +1928,7 @@ index c5e674c3f8..47a96403a2 100644
    "6df173423afc9e8e": "캐시가 만료되기 전(베타)",
    "1606ea78606fccb5": "안 함",
 diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
-index 53857c5268..492a4dc411 100644
+index 53857c52..492a4dc4 100644
 --- a/apps/web/src/i18n/translations/pl.json
 +++ b/apps/web/src/i18n/translations/pl.json
 @@ -81,6 +81,15 @@
@@ -1903,7 +1948,7 @@ index 53857c5268..492a4dc411 100644
    "6df173423afc9e8e": "Zanim wygaśnie pamięć podręczna (beta)",
    "1606ea78606fccb5": "Nigdy",
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index f5e77013b5..e42655cc36 100644
+index f5e77013..e42655cc 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
 @@ -78,6 +78,15 @@
@@ -1923,7 +1968,7 @@ index f5e77013b5..e42655cc36 100644
    "6df173423afc9e8e": "Antes de o cache expirar (beta)",
    "1606ea78606fccb5": "Nunca",
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 24b8f04340..5c478f5dba 100644
+index 24b8f043..5c478f5d 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
 @@ -70,6 +70,15 @@
@@ -1943,7 +1988,7 @@ index 24b8f04340..5c478f5dba 100644
    "6df173423afc9e8e": "До истечения кеша (бета)",
    "1606ea78606fccb5": "Никогда",
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 8cf2aa7e13..d079fc1e7e 100644
+index 8cf2aa7e..d079fc1e 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
 @@ -77,6 +77,15 @@
@@ -1963,7 +2008,7 @@ index 8cf2aa7e13..d079fc1e7e 100644
    "6df173423afc9e8e": "Innan cachen går ut (beta)",
    "1606ea78606fccb5": "Aldrig",
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index f5fea93f62..5ea8ac2134 100644
+index f5fea93f..5ea8ac21 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
 @@ -59,6 +59,15 @@
@@ -1983,7 +2028,7 @@ index f5fea93f62..5ea8ac2134 100644
    "6df173423afc9e8e": "缓存过期前（测试版）",
    "1606ea78606fccb5": "从不",
 diff --git a/apps/web/src/state/v2ItemSupport.ts b/apps/web/src/state/v2ItemSupport.ts
-index bcd3025bcf..64be55a507 100644
+index bcd3025b..64be55a5 100644
 --- a/apps/web/src/state/v2ItemSupport.ts
 +++ b/apps/web/src/state/v2ItemSupport.ts
 @@ -1,11 +1,18 @@
@@ -2059,10 +2104,10 @@ index bcd3025bcf..64be55a507 100644
 +}
 diff --git a/packages/client-runtime/src/state/itemSupport.test.ts b/packages/client-runtime/src/state/itemSupport.test.ts
 new file mode 100644
-index 0000000000..2b2660c505
+index 00000000..461af380
 --- /dev/null
 +++ b/packages/client-runtime/src/state/itemSupport.test.ts
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,113 @@
 +import {
 +  NodeId,
 +  ProviderThreadId,
@@ -2138,6 +2183,15 @@ index 0000000000..2b2660c505
 +    });
 +  });
 +
++  it("ends an older server's open tool at its last update", () => {
++    const open = { ...commandItem, startedAt: at(1), updatedAt: at(7) };
++    expect(resolveTurnThroughput({ turnItems: [open] }, turn)).toEqual({
++      outputTokens: 300,
++      effectiveDurationMs: 4_000,
++      totalDurationMs: 10_000,
++    });
++  });
++
 +  it("splits an older server's turn at its first output", () => {
 +    const thought = {
 +      ...tool,
@@ -2168,7 +2222,7 @@ index 0000000000..2b2660c505
 +  });
 +});
 diff --git a/packages/client-runtime/src/state/itemSupport.ts b/packages/client-runtime/src/state/itemSupport.ts
-index 901d86bfed..f82161d055 100644
+index 901d86bf..f82161d0 100644
 --- a/packages/client-runtime/src/state/itemSupport.ts
 +++ b/packages/client-runtime/src/state/itemSupport.ts
 @@ -1,4 +1,9 @@
@@ -2206,7 +2260,7 @@ index 901d86bfed..f82161d055 100644
    return left.length === right.length && left.every((value, index) => value === right[index]);
  }
 diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
-index 3a1fa5f00b..3dcd8960eb 100644
+index 3a1fa5f0..3dcd8960 100644
 --- a/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
 +++ b/packages/client-runtime/src/state/orchestrationV2Projection.test.ts
 @@ -16,6 +16,7 @@ import {
@@ -2276,7 +2330,7 @@ index 3a1fa5f00b..3dcd8960eb 100644
      const archivedAt = DateTime.makeUnsafe("2026-06-20T01:00:00.000Z");
      const event = {
 diff --git a/packages/client-runtime/src/state/subagentRuntime.test.ts b/packages/client-runtime/src/state/subagentRuntime.test.ts
-index 9ab5bb39aa..4490e804c2 100644
+index 9ab5bb39..4490e804 100644
 --- a/packages/client-runtime/src/state/subagentRuntime.test.ts
 +++ b/packages/client-runtime/src/state/subagentRuntime.test.ts
 @@ -119,6 +119,12 @@ describe("projectedSubagentsToRuntime workflow expansion", () => {
@@ -2293,7 +2347,7 @@ index 9ab5bb39aa..4490e804c2 100644
      "settles unfinished members when the coordinator is %s",
      (status) => {
 diff --git a/packages/client-runtime/src/state/subagentRuntime.ts b/packages/client-runtime/src/state/subagentRuntime.ts
-index ab0b07d73a..526f73483b 100644
+index ab0b07d7..526f7348 100644
 --- a/packages/client-runtime/src/state/subagentRuntime.ts
 +++ b/packages/client-runtime/src/state/subagentRuntime.ts
 @@ -26,7 +26,7 @@ export type RuntimeSubagentStatus =
@@ -2323,10 +2377,10 @@ index ab0b07d73a..526f73483b 100644
        lastToolName: null,
        result: subagent.result,
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index 8e4166ef12..f08210775a 100644
+index 8e4166ef..ca3817cc 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -334,6 +334,30 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
+@@ -334,6 +334,33 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
  export type OrchestrationV2ProviderTurnTokenUsage =
    typeof OrchestrationV2ProviderTurnTokenUsage.Type;
  
@@ -2336,10 +2390,13 @@ index 8e4166ef12..f08210775a 100644
 +  effectiveDurationMs: NonNegativeInt,
 +  totalDurationMs: NonNegativeInt,
 +  /**
-+   * Time to the turn's first output, then the output after it and the time that took. All three are
-+   * absent when the rest of the turn is too short to rate, and from older servers.
++   * Time to first output, summed over the model calls it is known for, then the output after it and
++   * the time that took. All three are absent when that time is too short to rate, and from older
++   * servers.
 +   */
 +  ttftMs: Schema.optional(NonNegativeInt),
++  /** Model calls summed in `ttftMs`. When absent, only each turn's first call is. */
++  ttftCallCount: Schema.optional(PositiveInt),
 +  decodeOutputTokens: Schema.optional(NonNegativeInt),
 +  decodeDurationMs: Schema.optional(NonNegativeInt),
 +});
@@ -2357,7 +2414,7 @@ index 8e4166ef12..f08210775a 100644
  export const OrchestrationV2ContextTransfer = Schema.Struct({
    id: ContextTransferId,
    type: OrchestrationV2ContextTransferType,
-@@ -1217,6 +1241,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
+@@ -1217,6 +1244,10 @@ export const OrchestrationV2Subagent = Schema.Struct({
     */
    parked: Schema.optional(Schema.Literal(true)),
    progress: Schema.optional(Schema.String),
@@ -2368,7 +2425,7 @@ index 8e4166ef12..f08210775a 100644
    workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
    result: Schema.NullOr(Schema.String),
    startedAt: Schema.NullOr(Schema.DateTimeUtc),
-@@ -1545,6 +1573,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
+@@ -1545,6 +1576,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
    completedAt: Schema.NullOr(Schema.DateTimeUtc),
    tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
    turnTokenUsage: Schema.optional(TurnTokenUsage),
@@ -2377,7 +2434,7 @@ index 8e4166ef12..f08210775a 100644
    /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
    model: Schema.optional(TrimmedNonEmptyString),
    /** True when the provider dropped this turn's request before persisting it to native history. */
-@@ -2796,6 +2826,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
+@@ -2796,6 +2829,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
      Schema.withDecodingDefault(Effect.succeed([])),
    ),
    goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)),
@@ -2386,7 +2443,7 @@ index 8e4166ef12..f08210775a 100644
    itemCount: NonNegativeInt,
    visibleItemCount: NonNegativeInt,
    createdAt: Schema.DateTimeUtc,
-@@ -2894,6 +2926,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+@@ -2894,6 +2929,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
    runningSubagentCount: OrchestrationV2ThreadShell.fields.runningSubagentCount,
    providerInstanceHistory: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
    goal: OrchestrationV2ThreadShell.fields.goal,
@@ -2395,7 +2452,7 @@ index 8e4166ef12..f08210775a 100644
    visibleItemCount: Schema.optionalKey(OrchestrationV2ThreadShell.fields.visibleItemCount),
    createdAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdAt),
 diff --git a/packages/contracts/src/orchestrationV2ShellWire.ts b/packages/contracts/src/orchestrationV2ShellWire.ts
-index 4184d8dd7e..c7d5012411 100644
+index 4184d8dd..c7d50124 100644
 --- a/packages/contracts/src/orchestrationV2ShellWire.ts
 +++ b/packages/contracts/src/orchestrationV2ShellWire.ts
 @@ -108,6 +108,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
@@ -2407,7 +2464,7 @@ index 4184d8dd7e..c7d5012411 100644
    visibleItemCount: "derived",
    createdAt: "keep",
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 2ac76b4774..27b9d6403c 100644
+index 2ac76b47..27b9d640 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -2014,6 +2014,9 @@ interface ActiveTextSegment {
@@ -2495,7 +2552,7 @@ index 2ac76b4774..27b9d6403c 100644
            yield* publishTextSegment(context, kind);
          });
 diff --git a/packages/shared/package.json b/packages/shared/package.json
-index 5d605bbd65..2c4f41de9d 100644
+index 5d605bbd..2c4f41de 100644
 --- a/packages/shared/package.json
 +++ b/packages/shared/package.json
 @@ -762,6 +762,10 @@
@@ -2510,7 +2567,7 @@ index 5d605bbd65..2c4f41de9d 100644
        "types": "./src/orchestrationTimingCopy.ts",
        "import": "./src/orchestrationTimingCopy.ts"
 diff --git a/packages/shared/src/orchestrationV2Timeline.ts b/packages/shared/src/orchestrationV2Timeline.ts
-index 19907b38e0..c4f536227d 100644
+index 19907b38..c4f53622 100644
 --- a/packages/shared/src/orchestrationV2Timeline.ts
 +++ b/packages/shared/src/orchestrationV2Timeline.ts
 @@ -6,20 +6,28 @@ import type {
@@ -2551,10 +2608,10 @@ index 19907b38e0..c4f536227d 100644
  type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
 diff --git a/packages/shared/src/tokenThroughput.test.ts b/packages/shared/src/tokenThroughput.test.ts
 new file mode 100644
-index 0000000000..bbe1a15adc
+index 00000000..11f596a0
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.test.ts
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,573 @@
 +import { describe, expect, it } from "@effect/vitest";
 +import * as DateTime from "effect/DateTime";
 +
@@ -2565,6 +2622,7 @@ index 0000000000..bbe1a15adc
 +  formatTokensPerSecond,
 +  formatTokenThroughputSummary,
 +  providerTurnThroughput,
++  turnItemTimings,
 +  type TurnItemTiming,
 +  turnWaitingDurationMs,
 +} from "./tokenThroughput.ts";
@@ -2614,6 +2672,95 @@ index 0000000000..bbe1a15adc
 +    ],
 +  ])("%s", (_name, items, expected) => {
 +    expect(turnWaitingDurationMs(0, 10_000, items)).toBe(expected);
++  });
++});
++
++describe("a tool that the provider never closes", () => {
++  const open = (type: string, startedAtMs: number, updatedAtMs?: number): TurnItemTiming => ({
++    ...item(type, startedAtMs, null),
++    ...(updatedAtMs === undefined ? {} : { updatedAtMs }),
++  });
++
++  it.each<[string, ReadonlyArray<TurnItemTiming>, number]>([
++    ["was waited for until its last update", [open("command_execution", 2_000, 7_000)], 5_000],
++    ["can be a dynamic tool", [open("dynamic_tool", 2_000, 7_000)], 5_000],
++    ["can end within the turn's whole-second end", [open("dynamic_tool", 2_000, 10_900)], 8_000],
++    [
++      "was waited for when its call's text and parallel calls trail its start",
++      [
++        item("reasoning", 1_900, 2_160),
++        open("command_execution", 2_000, 7_000),
++        open("command_execution", 2_000, 7_300),
++        item("dynamic_tool", 2_700, 3_000),
++        item("reasoning", 9_000, 9_500),
++      ],
++      5_300,
++    ],
++    ["runs in the background as a subagent", [open("subagent", 2_000, 7_000)], 0],
++    ["runs in the background without an update", [open("command_execution", 2_000)], 0],
++    ["runs in the background when never updated", [open("command_execution", 2_000, 2_000)], 0],
++    ["outlives the turn", [open("command_execution", 2_000, 12_000)], 0],
++    ["began before the turn", [open("command_execution", -5_000, 7_000)], 0],
++    [
++      "runs beside output",
++      [open("command_execution", 2_000, 7_000), item("reasoning", 4_000, 5_000)],
++      0,
++    ],
++    [
++      "runs beside finished thoughts",
++      [open("command_execution", 2_000, 7_000), item("reasoning", 4_000, 4_000)],
++      0,
++    ],
++    [
++      "runs beside a message that goes on",
++      [item("assistant_message", 1_000, 6_000), open("command_execution", 2_000, 7_000)],
++      0,
++    ],
++    [
++      "runs beside later calls that show only tools",
++      [open("command_execution", 2_000, 7_000), item("file_change", 4_000, 4_500)],
++      500,
++    ],
++  ])("%s", (_name, items, expected) => {
++    expect(turnWaitingDurationMs(0, 10_000, items)).toBe(expected);
++  });
++
++  it("does not slow down the turn", () => {
++    // Part of a real OpenCode turn that waited ten minutes for two commands.
++    const throughput = computeTokenThroughput({
++      outputTokens: 4_529,
++      reasoningTokens: 1_395,
++      startedAtMs: 0,
++      completedAtMs: 636_684,
++      items: [
++        item("reasoning", 21_117, 21_351),
++        open("command_execution", 21_192, 627_723),
++        open("command_execution", 21_192, 628_060),
++        item("reasoning", 631_871, 631_999),
++        item("command_execution", 631_999, 632_737),
++        item("reasoning", 634_501, 634_569),
++        item("assistant_message", 634_563, 634_576),
++      ],
++    });
++    expect(throughput?.effectiveDurationMs).toBe(636_684 - 606_868 - 738);
++    expect(formatTokensPerSecond(throughput)).toBe("156 tok/s");
++  });
++
++  it("keeps when an item last changed, if the client knows", () => {
++    const at = DateTime.makeUnsafe;
++    expect(
++      turnItemTimings([{ type: "reasoning", startedAt: at(1_000), completedAt: at(2_000) }]),
++    ).toEqual([item("reasoning", 1_000, 2_000)]);
++    expect(
++      turnItemTimings([
++        {
++          type: "command_execution",
++          startedAt: at(1_000),
++          completedAt: null,
++          updatedAt: at(4_000),
++        },
++      ]),
++    ).toEqual([open("command_execution", 1_000, 4_000)]);
 +  });
 +});
 +
@@ -2768,6 +2915,133 @@ index 0000000000..bbe1a15adc
 +    expect(compute(items)).toEqual(expected);
 +  });
 +
++  describe("of the calls after a wait", () => {
++    const first = item("reasoning", 2_000, 4_000);
++    const tool = item("command_execution", 4_000, 8_000);
++    const end = 16_000;
++    const later = (
++      items: ReadonlyArray<TurnItemTiming>,
++      input: Partial<Parameters<typeof computeTokenThroughput>[0]> = {},
++    ) => {
++      const { ttftMs, ttftCallCount, decodeDurationMs } = computeTokenThroughput({
++        outputTokens: 1_000,
++        startedAtMs: 0,
++        completedAtMs: 20_000,
++        items,
++        ...input,
++      })!;
++      return [ttftMs, ttftCallCount, decodeDurationMs];
++    };
++
++    it.each<[string, ReadonlyArray<TurnItemTiming>, ReadonlyArray<number | undefined>]>([
++      ["counts a streamed message", [item("assistant_message", 11_000, end)], [5_000, 2, 7_000]],
++      ["counts a streamed plan", [item("proposed_plan", 11_000, end)], [5_000, 2, 7_000]],
++      ["counts streamed reasoning", [item("reasoning", 11_000, end)], [5_000, 2, 7_000]],
++      [
++        // OpenCode streams short thoughts this fast.
++        "counts reasoning streamed within 48ms",
++        [item("reasoning", 11_000, 11_048), item("assistant_message", 11_048, end)],
++        [5_000, 2, 7_000],
++      ],
++      [
++        "counts reasoning that is still open",
++        [item("reasoning", 11_000, null)],
++        [5_000, 2, 11_000],
++      ],
++      [
++        // Antigravity shows a thought once it is done, so the gap is thinking.
++        "keeps the time before a finished thought",
++        [item("reasoning", 11_000, 11_005), item("assistant_message", 11_005, end)],
++        [2_000, undefined, 10_000],
++      ],
++      [
++        // Codex and Claude write the arguments of the next tool in the gap.
++        "keeps the time before another tool",
++        [item("file_change", 11_000, 12_000), item("assistant_message", 12_000, end)],
++        [2_000, undefined, 9_000],
++      ],
++      [
++        "keeps the time before a tool that then runs in the background",
++        [item("subagent", 11_000, null), item("assistant_message", 13_000, end)],
++        [2_000, undefined, 10_000],
++      ],
++      [
++        "keeps the time before a tool and a message that start together",
++        [item("assistant_message", 11_000, end), item("file_search", 11_000, 11_000)],
++        [2_000, undefined, 10_000],
++      ],
++      [
++        "counts no wait for output that is already running",
++        [item("assistant_message", 7_000, end)],
++        [2_000, undefined, 11_000],
++      ],
++      [
++        "counts only the last of two waits in a row",
++        [item("approval_request", 9_000, 13_000), item("assistant_message", 14_000, end)],
++        [3_000, 2, 5_000],
++      ],
++      [
++        "sums every call",
++        [
++          item("assistant_message", 9_000, 10_000),
++          item("command_execution", 10_000, 12_000),
++          item("reasoning", 12_500, 13_000),
++          item("command_execution", 13_000, 14_000),
++          item("assistant_message", 15_500, end),
++        ],
++        [5_000, 4, 4_000],
++      ],
++      ["ignores a wait that ends the turn", [], [2_000, undefined, 2_000]],
++    ])("%s", (_name, items, expected) => {
++      expect(later([first, tool, ...items])).toEqual(expected);
++    });
++
++    it("counts a call that starts right after the wait as part of the output", () => {
++      expect(later([first, tool, item("assistant_message", 8_000, end)])).toEqual([
++        2_000,
++        undefined,
++        10_000,
++      ]);
++    });
++
++    it("falls back to the overall speed when little output is left", () => {
++      const throughput = computeTokenThroughput({
++        outputTokens: 100,
++        startedAtMs: 0,
++        completedAtMs: 6_000,
++        items: [
++          item("reasoning", 1_000, 1_100),
++          item("command_execution", 1_100, 2_000),
++          item("assistant_message", 4_000, 4_100),
++        ],
++      });
++      expect(throughput).toEqual({
++        outputTokens: 100,
++        effectiveDurationMs: 5_100,
++        totalDurationMs: 6_000,
++      });
++      expect(formatTokenThroughputSummary(throughput)).toBe("19.6 tok/s");
++    });
++
++    it("requires enough decode time per counted call", () => {
++      const throughput = computeTokenThroughput({
++        outputTokens: 1_000,
++        startedAtMs: 0,
++        completedAtMs: 6_000,
++        items: [
++          item("reasoning", 1_000, 1_200),
++          item("command_execution", 1_200, 2_000),
++          item("assistant_message", 4_000, 4_200),
++        ],
++      });
++      expect(throughput).toEqual({
++        outputTokens: 1_000,
++        effectiveDurationMs: 5_200,
++        totalDurationMs: 6_000,
++      });
++    });
++  });
++
 +  it("falls back to the overall speed for a short reply", () => {
 +    const throughput = computeTokenThroughput({
 +      outputTokens: 5,
@@ -2892,13 +3166,31 @@ index 0000000000..bbe1a15adc
 +      "5.8 s + 100 tok/s",
 +    );
 +  });
++
++  it("averages the wait over the calls of turns with several", () => {
++    const steps = { ...turn(6_000), ttftCallCount: 4 };
++    expect(formatTokenThroughputSummary(steps)).toBe("1.5 s + 100 tok/s");
++    const thread = aggregateTokenThroughput([steps, turn(4_000), overall]);
++    expect(thread).toEqual({
++      outputTokens: 1_500,
++      effectiveDurationMs: 30_000,
++      totalDurationMs: 30_000,
++      turnCount: 3,
++      ttftMs: 10_000,
++      ttftCallCount: 5,
++      decodeOutputTokens: 800,
++      decodeDurationMs: 8_000,
++      ttftTurnCount: 2,
++    });
++    expect(formatTokenThroughputSummary(thread)).toBe("2.0 s + 100 tok/s");
++  });
 +});
 diff --git a/packages/shared/src/tokenThroughput.ts b/packages/shared/src/tokenThroughput.ts
 new file mode 100644
-index 0000000000..5c42f18d47
+index 00000000..d551e346
 --- /dev/null
 +++ b/packages/shared/src/tokenThroughput.ts
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,573 @@
 +import type {
 +  OrchestrationV2ProviderTurn,
 +  OrchestrationV2ThreadTokenThroughput,
@@ -2950,10 +3242,23 @@ index 0000000000..5c42f18d47
 +/** Codex reports a turn's start and end in whole seconds, so its items can cross either by less. */
 +const TURN_EDGE_TOLERANCE_MS = 1_000;
 +
++/**
++ * Output this soon after a tool starts still belongs to the model call that asked for the tool:
++ * parallel calls start one by one, and the text before them can close a moment later.
++ */
++const SAME_CALL_OUTPUT_MS = 1_000;
++
 +/** Reasoning shown for less time than this arrived after the thinking was done, not during it. */
 +const STREAMED_REASONING_MIN_MS = 200;
 +
-+/** Shorter decode times say more about delivery than about generation. */
++/**
++ * One reasoning item shown for no longer than this arrived in one piece, so the time before it went
++ * into thinking. Antigravity delivers such items within a few milliseconds, and OpenCode streams
++ * short ones over tens of milliseconds.
++ */
++const UNSTREAMED_REASONING_MAX_MS = 10;
++
++/** Shorter decode times per model call say more about delivery than about generation. */
 +const MIN_DECODE_DURATION_MS = 250;
 +
 +export const TOKEN_THROUGHPUT_ITEM_TYPES: ReadonlyArray<string> = [
@@ -2967,6 +3272,8 @@ index 0000000000..5c42f18d47
 +  readonly startedAtMs: number;
 +  /** Null while the item runs; it then lasts until the turn ends. */
 +  readonly completedAtMs: number | null;
++  /** When the item last changed, which can be the only sign that an open tool is done. */
++  readonly updatedAtMs?: number;
 +}
 +
 +type Interval = readonly [start: number, end: number];
@@ -3014,6 +3321,41 @@ index 0000000000..5c42f18d47
 +  });
 +}
 +
++/**
++ * Ends tools that the model waited for but the provider left open, at their last update.
++ *
++ * OpenCode moves a long command to the background and only updates it when its result arrives. The
++ * model wrote nothing until then, unlike beside a tool that really runs in the background. Subagents
++ * stay open, because their updates report progress.
++ */
++function endOpenWaits(
++  startedAtMs: number,
++  completedAtMs: number,
++  items: ReadonlyArray<TurnItemTiming>,
++): ReadonlyArray<TurnItemTiming> {
++  const outputBetween = (from: number, to: number) =>
++    items.some((item) => {
++      if (item.startedAtMs >= to) return false;
++      const sameCallEndMs = from + SAME_CALL_OUTPUT_MS;
++      if (!isGeneration(item)) {
++        return TOOL_ITEM_TYPES.has(item.type) && item.startedAtMs > sameCallEndMs;
++      }
++      return item.startedAtMs >= from || (item.completedAtMs ?? completedAtMs) > sameCallEndMs;
++    });
++  return items.map((item) => {
++    const { type, startedAtMs: from, updatedAtMs: to } = item;
++    return item.completedAtMs === null &&
++      (type === "command_execution" || type === "dynamic_tool") &&
++      from >= startedAtMs - TURN_EDGE_TOLERANCE_MS &&
++      to !== undefined &&
++      to > from &&
++      to <= completedAtMs + TURN_EDGE_TOLERANCE_MS &&
++      !outputBetween(from, to)
++      ? { ...item, completedAtMs: to }
++      : item;
++  });
++}
++
 +/** Whether a tool began before the turn or outlives it, so the turn went on without its result. */
 +function runsInBackground(startedAtMs: number, completedAtMs: number, item: TurnItemTiming) {
 +  return (
@@ -3041,11 +3383,12 @@ index 0000000000..5c42f18d47
 +
 +const isGeneration = (item: TurnItemTiming) => GENERATION_ITEM_TYPES.has(item.type);
 +
-+function waitingWithin(
++/** Merged times in a period when the model could wait, and when it wrote, which can overlap. */
++function waitsAndOutput(
 +  startMs: number,
 +  endMs: number,
 +  items: ReadonlyArray<TurnItemTiming>,
-+): number {
++): { readonly waits: ReadonlyArray<Interval>; readonly output: ReadonlyArray<Interval> } {
 +  const waiting = intervalsWithin(
 +    startMs,
 +    endMs,
@@ -3059,7 +3402,7 @@ index 0000000000..5c42f18d47
 +      while (next < waitingStarts.length && waitingStarts[next]! <= start) next += 1;
 +      return [start, Math.min(end, waitingStarts[next] ?? end)];
 +    });
-+  return uncoveredDuration(mergeIntervals(waiting), mergeIntervals(output));
++  return { waits: mergeIntervals(waiting), output: mergeIntervals(output) };
 +}
 +
 +/**
@@ -3075,11 +3418,66 @@ index 0000000000..5c42f18d47
 +  completedAtMs: number,
 +  items: ReadonlyArray<TurnItemTiming>,
 +): number {
-+  return waitingWithin(
++  const { waits, output } = waitsAndOutput(
 +    startedAtMs,
 +    completedAtMs,
-+    items.filter((item) => !runsInBackground(startedAtMs, completedAtMs, item)),
++    endOpenWaits(startedAtMs, completedAtMs, items).filter(
++      (item) => !runsInBackground(startedAtMs, completedAtMs, item),
++    ),
 +  );
++  return uncoveredDuration(waits, output);
++}
++
++/**
++ * Times to first output of the model calls that follow the turn's waits.
++ *
++ * Only output that streams from its first token shows when a call began to write. The time before a
++ * tool also covers writing its arguments, and the time before reasoning that arrives in one piece
++ * covers the thinking itself, so both stay in the generation time.
++ */
++function laterCallTtfts(input: {
++  readonly startedAtMs: number;
++  readonly completedAtMs: number;
++  readonly firstOutputMs: number;
++  readonly waits: ReadonlyArray<Interval>;
++  readonly output: ReadonlyArray<Interval>;
++  readonly items: ReadonlyArray<TurnItemTiming>;
++}): ReadonlyArray<number> {
++  const { startedAtMs, completedAtMs, firstOutputMs, waits, output, items } = input;
++  const isStreamed = (item: TurnItemTiming) =>
++    isGeneration(item) &&
++    (item.type !== "reasoning" ||
++      (item.completedAtMs ?? Number.POSITIVE_INFINITY) - item.startedAtMs >
++        UNSTREAMED_REASONING_MAX_MS);
++  // Every tool of the turn is output when it starts, even one that then runs in the background.
++  const events = items
++    .filter(
++      (item) =>
++        item.startedAtMs >= startedAtMs &&
++        item.startedAtMs <= completedAtMs &&
++        (isGeneration(item) || TOOL_ITEM_TYPES.has(item.type)),
++    )
++    .map((item) => ({ startMs: item.startedAtMs, streamed: isStreamed(item) }))
++    // At the same time, the one that hides when its call began comes first.
++    .sort(
++      (left, right) =>
++        left.startMs - right.startMs || Number(left.streamed) - Number(right.streamed),
++    );
++  const ttfts: Array<number> = [];
++  let nextEvent = 0;
++  let nextOutput = 0;
++  for (const [index, [waitStart, waitEnd]] of waits.entries()) {
++    if (waitStart <= firstOutputMs) continue;
++    while (nextOutput < output.length && output[nextOutput]![1] <= waitEnd) nextOutput += 1;
++    if (nextOutput < output.length && output[nextOutput]![0] < waitEnd) continue;
++    while (nextEvent < events.length && events[nextEvent]!.startMs < waitEnd) nextEvent += 1;
++    const event = events[nextEvent];
++    if (event === undefined) break;
++    // The model writes nothing before the user or a compaction holds it up again.
++    if (event.startMs > (waits[index + 1]?.[0] ?? Number.POSITIVE_INFINITY)) continue;
++    if (event.streamed && event.startMs > waitEnd) ttfts.push(event.startMs - waitEnd);
++  }
++  return ttfts;
 +}
 +
 +/**
@@ -3115,11 +3513,16 @@ index 0000000000..5c42f18d47
 +
 +interface DecodeThroughput {
 +  readonly ttftMs: number;
++  /** Model calls summed in `ttftMs`, when there are several. */
++  readonly ttftCallCount?: number;
 +  readonly decodeOutputTokens: number;
 +  readonly decodeDurationMs: number;
 +}
 +
-+/** Splits the turn at its first output, or returns null when too little follows it to rate. */
++/**
++ * Splits the turn into its model calls' times to first output and the writing after them, or returns
++ * null when too little writing is left to rate.
++ */
 +function decodeThroughput(input: {
 +  readonly outputTokens: number;
 +  readonly reasoningTokens: number;
@@ -3144,14 +3547,22 @@ index 0000000000..5c42f18d47
 +    );
 +  }
 +  if (!(lastOutputMs > firstOutputMs)) return null;
++  const { waits, output } = waitsAndOutput(
++    firstOutputMs,
++    lastOutputMs,
++    items.filter((item) => !runsInBackground(startedAtMs, completedAtMs, item)),
++  );
++  const laterTtfts = laterCallTtfts({
++    startedAtMs,
++    completedAtMs,
++    firstOutputMs,
++    waits,
++    output,
++    items,
++  });
++  const laterTtftMs = laterTtfts.reduce((total, ttft) => total + ttft, 0);
 +  const decodeDurationMs = Math.round(
-+    lastOutputMs -
-+      firstOutputMs -
-+      waitingWithin(
-+        firstOutputMs,
-+        lastOutputMs,
-+        items.filter((item) => !runsInBackground(startedAtMs, completedAtMs, item)),
-+      ),
++    lastOutputMs - firstOutputMs - uncoveredDuration(waits, output) - laterTtftMs,
 +  );
 +  const decodeOutputTokens = Math.round(
 +    outputTokens -
@@ -3159,9 +3570,13 @@ index 0000000000..5c42f18d47
 +        ? reasoningTokensBeforeFirstOutput({ ...input, firstOutputMs })
 +        : 0),
 +  );
-+  if (decodeDurationMs < MIN_DECODE_DURATION_MS || decodeOutputTokens <= 0) return null;
++  const ttftCallCount = laterTtfts.length + 1;
++  if (decodeDurationMs < MIN_DECODE_DURATION_MS * ttftCallCount || decodeOutputTokens <= 0) {
++    return null;
++  }
 +  return {
-+    ttftMs: Math.round(firstOutputMs - startedAtMs),
++    ttftMs: Math.round(firstOutputMs - startedAtMs + laterTtftMs),
++    ...(ttftCallCount > 1 ? { ttftCallCount } : {}),
 +    decodeOutputTokens,
 +    decodeDurationMs,
 +  };
@@ -3185,7 +3600,12 @@ index 0000000000..5c42f18d47
 +    outputTokens,
 +    effectiveDurationMs: effectiveDurationMs > 0 ? effectiveDurationMs : totalDurationMs,
 +    totalDurationMs,
-+    ...decodeThroughput({ ...input, outputTokens, reasoningTokens: input.reasoningTokens ?? 0 }),
++    ...decodeThroughput({
++      ...input,
++      outputTokens,
++      reasoningTokens: input.reasoningTokens ?? 0,
++      items: endOpenWaits(input.startedAtMs, input.completedAtMs, input.items),
++    }),
 +  };
 +}
 +
@@ -3228,7 +3648,11 @@ index 0000000000..5c42f18d47
 +}
 +
 +export function turnItemTimings(
-+  items: ReadonlyArray<Pick<OrchestrationV2TurnItem, "type" | "startedAt" | "completedAt">>,
++  items: ReadonlyArray<
++    Pick<OrchestrationV2TurnItem, "type" | "startedAt" | "completedAt"> &
++      // Clients leave this out of streamed text, and only tools need it.
++      Partial<Pick<OrchestrationV2TurnItem, "updatedAt">>
++  >,
 +): ReadonlyArray<TurnItemTiming> {
 +  return items.flatMap((item) =>
 +    item.startedAt === null
@@ -3239,17 +3663,25 @@ index 0000000000..5c42f18d47
 +            startedAtMs: DateTime.toEpochMillis(item.startedAt),
 +            completedAtMs:
 +              item.completedAt === null ? null : DateTime.toEpochMillis(item.completedAt),
++            ...(item.updatedAt === undefined
++              ? {}
++              : { updatedAtMs: DateTime.toEpochMillis(item.updatedAt) }),
 +          },
 +        ],
 +  );
 +}
 +
-+/** The turn's parts from its first output on, or null unless all of them are known. */
++/** The time to first output and the writing after it, or null unless all of them are known. */
 +function decodeFields(throughput: SummarizableThroughput): DecodeThroughput | null {
-+  const { ttftMs, decodeOutputTokens, decodeDurationMs } = throughput;
++  const { ttftMs, ttftCallCount, decodeOutputTokens, decodeDurationMs } = throughput;
 +  return ttftMs === undefined || decodeOutputTokens === undefined || decodeDurationMs === undefined
 +    ? null
-+    : { ttftMs, decodeOutputTokens, decodeDurationMs };
++    : {
++        ttftMs,
++        ...(ttftCallCount === undefined ? {} : { ttftCallCount }),
++        decodeOutputTokens,
++        decodeDurationMs,
++      };
 +}
 +
 +/**
@@ -3261,6 +3693,7 @@ index 0000000000..5c42f18d47
 +): OrchestrationV2ThreadTokenThroughput | undefined {
 +  const total = { outputTokens: 0, effectiveDurationMs: 0, totalDurationMs: 0, turnCount: 0 };
 +  const decode = { ttftMs: 0, decodeOutputTokens: 0, decodeDurationMs: 0, ttftTurnCount: 0 };
++  let ttftCallCount = 0;
 +  for (const turn of turns) {
 +    total.outputTokens += turn.outputTokens;
 +    total.effectiveDurationMs += turn.effectiveDurationMs;
@@ -3272,9 +3705,15 @@ index 0000000000..5c42f18d47
 +    decode.decodeOutputTokens += part.decodeOutputTokens;
 +    decode.decodeDurationMs += part.decodeDurationMs;
 +    decode.ttftTurnCount += 1;
++    ttftCallCount += part.ttftCallCount ?? 1;
 +  }
 +  if (total.turnCount === 0) return undefined;
-+  return decode.ttftTurnCount === 0 ? total : { ...total, ...decode };
++  if (decode.ttftTurnCount === 0) return total;
++  return {
++    ...total,
++    ...decode,
++    ...(ttftCallCount === decode.ttftTurnCount ? {} : { ttftCallCount }),
++  };
 +}
 +
 +export function tokensPerSecond(throughput: {
@@ -3300,7 +3739,7 @@ index 0000000000..5c42f18d47
 +type SummarizableThroughput = Parameters<typeof tokensPerSecond>[0] &
 +  Partial<Pick<OrchestrationV2ThreadTokenThroughput, keyof DecodeThroughput | "ttftTurnCount">>;
 +
-+/** Time to first output, averaged over a thread's turns, and the speed after it. */
++/** Time to first output, averaged over the model calls it is known for, and the speed after it. */
 +export function splitTokenThroughput(
 +  throughput: SummarizableThroughput | null | undefined,
 +): { readonly ttft: string; readonly speed: string } | null {
@@ -3311,7 +3750,8 @@ index 0000000000..5c42f18d47
 +    effectiveDurationMs: part.decodeDurationMs,
 +  });
 +  if (speed === null) return null;
-+  const seconds = part.ttftMs / (throughput.ttftTurnCount ?? 1) / 1_000;
++  const callCount = part.ttftCallCount ?? throughput.ttftTurnCount ?? 1;
++  const seconds = part.ttftMs / callCount / 1_000;
 +  // Round first so 59.96 reads as 60, not 60.0.
 +  const tenths = Math.round(seconds * 10) / 10;
 +  return { ttft: `${tenths < 60 ? tenths.toFixed(1) : Math.round(seconds)} s`, speed };
