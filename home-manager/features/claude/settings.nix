@@ -15,6 +15,7 @@ let
     printf '%s | %s | %s' "$email" "$model_info" "$(${pkgs.coreutils}/bin/basename "$dir")"
   '';
   ciWaitHook = import ./ci-wait/hook.nix { inherit pkgs; };
+  opGuardHook = import ./op-guard/hook.nix { inherit pkgs; };
   agentModelHook = import ./agent-model/hook.nix { inherit pkgs; };
   prBodyLintHook = import ./pr-body-lint/hook.nix { inherit pkgs; };
 in
@@ -110,6 +111,10 @@ in
               {
                 type = "command";
                 command = "${ciWaitHook}";
+              }
+              {
+                type = "command";
+                command = "${opGuardHook}";
               }
             ];
           }

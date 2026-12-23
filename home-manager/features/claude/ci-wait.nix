@@ -1,6 +1,7 @@
 { pkgs, lib, ... }:
 let
   hook = import ./ci-wait/hook.nix { inherit pkgs; };
+  opGuardHook = import ./op-guard/hook.nix { inherit pkgs; };
   devinHooks = {
     PreToolUse = [
       {
@@ -9,6 +10,11 @@ let
           {
             type = "command";
             command = "${hook} devin";
+            timeout = 10;
+          }
+          {
+            type = "command";
+            command = "${opGuardHook} devin";
             timeout = 10;
           }
         ];
@@ -29,7 +35,10 @@ in
 
   home.file.".cursor/hooks.json".text = builtins.toJSON {
     version = 1;
-    hooks.beforeShellExecution = [ { command = "${hook} cursor"; } ];
+    hooks.beforeShellExecution = [
+      { command = "${hook} cursor"; }
+      { command = "${opGuardHook} cursor"; }
+    ];
   };
 
   home.activation.devinCiWaitHook = lib.hm.dag.entryAfter [ "linkGeneration" ] ''

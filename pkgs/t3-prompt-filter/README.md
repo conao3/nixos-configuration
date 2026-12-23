@@ -89,3 +89,16 @@ description = "Thorough output filter (Gemini 4 Neon, medium effort)"
 t3-prompt-filter --model hydrogen "また手抜きしてるじゃん、テスト通るように直して"
 t3-prompt-filter --direction output --model neon-medium "申し訳ありません。先ほどは..."
 ```
+
+## Reply Check
+
+`--check-reply`, as the first argument, checks a Markdown reply from the remaining arguments or stdin. It does not call a model or change the text.
+
+```sh
+t3-prompt-filter --check-reply < reply.md
+```
+
+It prints one `line:column: message` per problem and exits with 1, or prints nothing and exits with 0. It reports:
+
+- U+00B7, U+30FB, and U+2014 outside fenced code blocks, inline code, and link targets.
+- Inline code outside fenced code blocks whose whole content is an HTTP(S) URL. Commands that contain a URL and code used as link text are accepted.

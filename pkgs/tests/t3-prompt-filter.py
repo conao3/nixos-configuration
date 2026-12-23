@@ -276,6 +276,57 @@ model = "gemini-4-neon-high"
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"text": "   ", "changed": False})
 
+    def test_default_prompts_have_no_forbidden_symbols(self) -> None:
+        for prompt in (tpf.DEFAULT_INPUT_SYSTEM_PROMPT, tpf.DEFAULT_OUTPUT_SYSTEM_PROMPT):
+            self.assertNotRegex(prompt, tpf.FORBIDDEN_SYMBOLS)
+
+    def test_check_reply_detects_problems(self) -> None:
+        url = "URL in inline code is not clickable"
+        for text, expected in [
+            ("a\u00b7b", [(1, 2, "forbidden symbol U+00B7")]),
+            ("ok\n赤\u30fb青", [(2, 2, "forbidden symbol U+30FB")]),
+            ("a \u2014 b", [(1, 3, "forbidden symbol U+2014")]),
+            ("[a\u30fbb](https://example.com)", [(1, 3, "forbidden symbol U+30FB")]),
+            ("see `https://example.com/a`", [(1, 5, url)]),
+            ("``https://example.com``", [(1, 1, url)]),
+            (
+                "`https://example.com` a\u2014b",
+                [(1, 1, url), (1, 24, "forbidden symbol U+2014")],
+            ),
+            ("```\n\u30fb\n```\n\u30fb", [(4, 1, "forbidden symbol U+30FB")]),
+            ("a ` b\n\n\u30fb ` c", [(3, 1, "forbidden symbol U+30FB")]),
+            ("\\`\u30fb\\`", [(1, 3, "forbidden symbol U+30FB")]),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(tpf.check_reply(text), expected)
+
+    def test_check_reply_accepts_code_and_links(self) -> None:
+        for text in [
+            "",
+            "Plain text, https://example.com and <https://example.com/\u30fb>",
+            "`\u30fb` and ``a ` \u2014``",
+            "`curl https://example.com`",
+            "[`https://example.com`](https://example.com)",
+            "[a](https://example.com/\u30fb) and [b](<./x \u00b7 y.md>)",
+            "[a](https://example.com/x_(\u30fb))",
+            "[a]: https://example.com/\u30fb",
+            "```text\n\u30fb `https://example.com`\n```",
+            "~~~\n```\n\u2014\n~~~",
+            "````\n```\n\u2014\n````",
+            "- item\n\n  ```\n  \u30fb\n  ```",
+            "> ```\n> \u30fb\n> ```",
+            "```\n\u30fb",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(tpf.check_reply(text), [])
+
+    def test_check_reply_cli_needs_no_model_or_config(self) -> None:
+        (self.root / "config.toml").write_text("invalid", encoding="utf-8")
+        code, out, _ = self.run_cli(["--check-reply"], stdin_text="ok\na\u30fbb\n")
+        self.assertEqual((code, out), (1, "2:2: forbidden symbol U+30FB\n"))
+        code, out, _ = self.run_cli(["--check-reply", "all", "good"])
+        self.assertEqual((code, out), (0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

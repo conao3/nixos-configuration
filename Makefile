@@ -11,6 +11,7 @@ switch:
 ifeq ($(UNAME_S),Darwin)
 	sudo -H nix run nix-darwin -- switch --flake . --show-trace |& $(NOM)
 else
+	@if [ -z "$$TMUX" ]; then echo 'error: run "make switch" inside tmux (for example, session nixos-configuration-user)' >&2; exit 1; fi
 	nix flake archive >/dev/null
 	nix build --no-link ".#nixosConfigurations.$$(hostname -s).config.system.build.toplevel" --log-format internal-json -v 2>&1 | $(NOM) --json
 	os_candidate=$$(/run/current-system/sw/bin/nix build --no-link --print-out-paths ".#nixosConfigurations.$$(hostname -s).config.system.build.toplevel"); \
