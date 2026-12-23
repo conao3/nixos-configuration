@@ -2,11 +2,11 @@
 
 callPackage (import ./make-brave.nix rec {
   pname = "brave";
-  version = "1.101.67";
+  version = "1.101.68";
   archives = {
     x86_64-linux = {
       url = "https://github.com/brave/brave-browser/releases/download/v${version}/brave-browser_${version}_amd64.deb";
-      hash = "sha256-LAZfkaFH3Srt2jjkXinUhaEbvx9Q9B5kQHtPQHVJajY=";
+      hash = "sha256-tCzUSlAAXEuul3nOY3YFEzZyLaPeBnL7UmDZxHKgyyU=";
     };
   };
   optStem = "brave";
