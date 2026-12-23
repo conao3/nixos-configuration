@@ -179,7 +179,7 @@ in
                   name = "Nexus Fireworks";
                   options = {
                     baseURL = "https://api.fireworks.ai/inference/v1";
-                    apiKey = "{file:${config.home.homeDirectory}/.config/nexus/agent001.key}";
+                    apiKey = "{file:${config.home.homeDirectory}/.config/nexus/agent002.key}";
                   };
                   models.auto = {
                     name = "Nexus Auto";

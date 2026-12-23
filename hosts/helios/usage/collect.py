@@ -851,8 +851,8 @@ def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
     )}
 
 
-def api_key(provider):
-    key = (Path.home() / ".config" / provider / "agent001.key").read_text().strip()
+def api_key(provider, account="agent001"):
+    key = (Path.home() / ".config" / provider / f"{account}.key").read_text().strip()
     if not key:
         raise ValueError("Empty API key")
     return key
@@ -1242,7 +1242,7 @@ def fetch_kaggle():
 
 
 def fetch_nexus():
-    key = api_key("nexus")
+    key = api_key("nexus", "agent002")
 
     def fetch(path):
         return api_json(f"https://api.fireworks.ai/v1/{path}", key)

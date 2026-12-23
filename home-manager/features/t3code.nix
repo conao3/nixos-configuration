@@ -360,7 +360,7 @@ in
     secrets = {
       "cgpu-modal-api-key" = { };
       "exa-api-key" = { };
-      "nexus-agent001-api-key" = { };
+      "nexus-agent002-api-key" = { };
       "boundless-agent001-api-key" = { };
       "gcp-pick-model-decision-sa" = { };
       "kaggle-api-token" = { };
@@ -408,8 +408,8 @@ in
         } /home/conao/.config/cgpu/modal/api-key
         $DRY_RUN_CMD ln -sf ${config.[REDACTED-SECRET-TOOL].secrets."exa-api-key".path} /home/conao/.config/exa/key
         $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."nexus-agent001-api-key".path
-        } /home/conao/.config/nexus/agent001.key
+          config.[REDACTED-SECRET-TOOL].secrets."nexus-agent002-api-key".path
+        } /home/conao/.config/nexus/agent002.key
         $DRY_RUN_CMD ln -sf ${
           config.[REDACTED-SECRET-TOOL].secrets."boundless-agent001-api-key".path
         } /home/conao/.config/boundless/agent001.key
