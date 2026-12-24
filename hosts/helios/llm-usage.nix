@@ -44,7 +44,9 @@ in
           echo "$raw" | ${pkgs.jq}/bin/jq -c --arg now "$now" '
             .Raw.RateLimits |
             {time: $now, reset: .SevenDay.ResetsAt,
-             used: ([.SevenDayBreakdown.Rows[]? | select(.Key == "claude_duet") | .PercentOfLimit] | first)}
+             used: (if (.SevenDayBreakdown.Rows | type) == "array" and (.SevenDayBreakdown.Rows | length) > 0
+                    then ([.SevenDayBreakdown.Rows[] | select(.Key == "claude_duet")] | if length > 0 then .[0].PercentOfLimit else 0 end)
+                    else null end)}
           ' > "$state_dir/duet.tmp" && ${pkgs.coreutils}/bin/mv "$state_dir/duet.tmp" "$state_dir/duet.json"
 
           util=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.seven_day.utilization')
