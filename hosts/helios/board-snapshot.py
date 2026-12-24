@@ -1,42 +1,34 @@
 #!/usr/bin/env python3
-"""Poll the local Vercel Board (work/ channels) via vb and print the
+"""Poll the local Vercel Board (work/ channels) over HTTP and print the
 snapshot JSON for the Boards monitoring dashboard: state tiles,
 per-repo state mix, and the most recent activity.
 
-Runs on helios against the local board instance (BOARD_URL is set by
-the systemd unit to http://127.0.0.1:4100/api/board). The unit pipes
-stdout into the dashboard Gist; nothing is written to disk here.
+Runs on helios against the local board instance; the systemd unit puts
+usage/board_tasks.py on PYTHONPATH and pipes stdout into the dashboard
+Gist. Nothing is written to disk here.
 Ported from the Muse VM's workspace/board-monitor/snapshot.py.
 """
 import json
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-VB = "/etc/profiles/per-user/conao/bin/vb"
+from board_tasks import task_page
+
 # canceled is not fetched: canceled tasks are excluded from the snapshot
 # (see the state == "canceled" skip below), and the canceled list grows
-# unboundedly, which made its vb query time out on 2026-11-23.
+# unboundedly, which makes its query time out.
 STATES = ["blocked", "claimed", "ready", "waiting", "failed", "completed"]
 TORONTO = ZoneInfo("America/Toronto")
 
 
 def fetch(state):
-    # vb lists tasks oldest first and pages at 50 by default; without
-    # following the cursor the snapshot only ever saw the oldest page,
-    # which hid every recent completion (found 2026-11-23: 197 completed
-    # tasks exist, the snapshot counted 50). Follow --after to the end.
+    # The board lists tasks oldest first, so follow the cursor to the end:
+    # the first page alone would hide the recent completions.
     tasks = []
     after = None
     for _ in range(40):
-        cmd = [VB, "tasks", "work/", "--state", state, "--json", "--limit", "500"]
-        if after is not None:
-            cmd += ["--after", str(after)]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if out.returncode != 0:
-            raise RuntimeError(f"vb tasks --state {state} failed: {out.stderr.strip()[:200]}")
-        page = json.loads(out.stdout)
+        page = task_page(state, after, timeout=120)
         tasks.extend(page["tasks"])
         after = page.get("cursor")
         if not after or not page["tasks"]:

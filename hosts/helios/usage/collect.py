@@ -1,6 +1,7 @@
 import argparse
 import base64
 import datetime
+import fcntl
 import hashlib
 import hmac
 import json
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
 
+from board_tasks import count_tasks
 from meters import monthly_period
 
 
@@ -40,9 +43,59 @@ def remaining(window):
     raise ValueError("Missing usage percentage")
 
 
+DOTS_CAPACITY = 6  # cwire.dots.queue/capacity
+DOTS_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def xdg_dir(variable, fallback):
+    path = Path(os.environ.get(variable, ""))
+    return path if path.is_absolute() else Path.home() / fallback
+
+
+def lock_held(path):
+    # Java's FileChannel locks are POSIX record locks, which flock(2) does not see.
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return True
+    finally:
+        os.close(fd)  # Closing also releases the lock.
+    return False
+
+
+def dots_status():
+    """Return what `cwire dots status` prints, without starting a JVM for a local queue."""
+    config = None
+    try:
+        config = json.loads((xdg_dir("XDG_CONFIG_HOME", ".config") / "cwire/dots-queue.json").read_text())
+    except (OSError, ValueError):
+        pass
+    profile = config.get("Profile") if isinstance(config, dict) and config.get("Host") is None else None
+    if not isinstance(profile, str) or not DOTS_PROFILE.fullmatch(profile):
+        # cwire reads a remote queue over SSH and reports an invalid config itself.
+        return get("cwire", "dots", "status")
+    root = xdg_dir("XDG_DATA_HOME", ".local/share") / "cwire/dots" / profile / "queue"
+    try:
+        jobs = json.loads((root / "active.json").read_text())
+    except FileNotFoundError:
+        jobs = []
+    if not isinstance(jobs, list):
+        raise ValueError("Invalid Dots queue")
+    return {
+        "Capacity": DOTS_CAPACITY,
+        "WorkerRunning": lock_held(root / "worker.lock"),
+        "Jobs": [{key: value for key, value in job.items() if key not in ("Text", "Token", "DotId")}
+                 for job in jobs],
+    }
+
+
 def read(name, gist):
     if name == "dots":
-        queue = get("cwire", "dots", "status")
+        queue = dots_status()
         return {
             "time": now(),
             "capacity": int(queue["Capacity"]),
@@ -76,8 +129,6 @@ def ms(text):
 
 BOARD_HISTORY_PATH = Path.home() / ".local/share/board-history/history.json"
 BOARD_GIST_ID = "b301f3d44372d4977df4b1df2849377c"
-BOARD_VB_PATH = Path("/etc/profiles/per-user/conao/bin/vb")
-BOARD_URL = "http://127.0.0.1:4100/api/board"
 
 
 def _recorded_board(path):
@@ -94,7 +145,7 @@ def _recorded_board(path):
         return {}
 
 
-def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH, meter_path=None):
+def fetch_board(history_path=BOARD_HISTORY_PATH, count=count_tasks, meter_path=None):
     recorded = _recorded_board(meter_path) if meter_path else {}
     try:
         data = json.loads(Path(history_path).read_text())
@@ -126,23 +177,13 @@ def fetch_board(history_path=BOARD_HISTORY_PATH, vb_path=BOARD_VB_PATH, meter_pa
         samples[at] = (at, *counts, stamp)
     samples = {**recorded, **samples}
 
-    def count(state):
-        raw = subprocess.check_output(
-            [str(vb_path), "tasks", "work/", "--state", state, "--limit", "500", "--json"],
-            env={**os.environ, "BOARD_URL": BOARD_URL}, timeout=10,
-        )
-        tasks = json.loads(raw)["tasks"]
-        if not isinstance(tasks, list):
-            raise ValueError("Invalid board tasks")
-        return len(tasks)
-
     try:
-        if vb_path and Path(vb_path).exists():
+        if count:
             waiting, ready, claimed, blocked = map(count, ("waiting", "ready", "claimed", "blocked"))
             stamp = now()
             at = ms(stamp)
             samples[at] = (at, waiting + ready, claimed, blocked, stamp)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
         pass  # Keep the latest complete snapshot if any state query failed.
     if not samples:
         raise ValueError("Empty board history")
@@ -1349,18 +1390,30 @@ def update_browser(state, attempt, keys, fetch):
     _update_groups(state, ((attempt, attempt, keys),), lambda _: {"items": fetch(), "errors": {}})
 
 
-def update_browsers(state, script):
+def load_browser_intervals(path):
+    """Return each browser target's refresh interval in seconds."""
+    minutes = tomllib.loads(Path(path).read_text())["interval_minutes"]
+    if set(minutes) != {target for _, target, _ in BROWSER_GROUPS}:
+        raise ValueError("Browser intervals must name every target")
+    if any(type(value) is not int or value <= 0 for value in minutes.values()):
+        raise ValueError("Browser intervals must be positive minutes")
+    return {target: value * 60 for target, value in minutes.items()}
+
+
+def update_browsers(state, script, intervals=None):
     def fetch(targets):
         return get(sys.executable, script, "batch", *targets, timeout=max(25, 18 * len(targets)))
 
-    _update_groups(state, BROWSER_GROUPS, fetch)
+    _update_groups(state, BROWSER_GROUPS, fetch, intervals)
 
 
-def _update_groups(state, groups, fetch):
+def _update_groups(state, groups, fetch, intervals=None):
     current = int(time.time())
     due = {}
     for attempt, target, keys in groups:
-        if current - state.get(attempt, 0) >= 14 * 60:
+        # A minute of slack keeps timer jitter from skipping a tick. A time in the future is due too.
+        wait = max(0, (intervals or {}).get(target, 15 * 60) - 60)
+        if not 0 <= current - state.get(attempt, 0) < wait:
             state[attempt] = current
             due[target] = keys
     if not due:
@@ -1637,14 +1690,28 @@ def update_api(widget, dashboard):
     export_data(dashboard)
 
 
-def update_browser_meters(dashboard, script):
+def load_browser_attempts(path):
+    try:
+        attempts = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(attempts, dict):
+        return {}
+    return {attempt: attempts[target] for attempt, target, _ in BROWSER_GROUPS
+            if type(attempts.get(target)) is int}
+
+
+def update_browser_meters(dashboard, script, intervals):
     meters_dir, legacy = dashboard / "meters", dashboard / "data.json"
     keys = [key for _, _, group in BROWSER_GROUPS for key in group]
     items = {key: load_meter(meters_dir, key, legacy) for key in keys}
-    state = {"items": {key: item for key, item in items.items() if item}}
-    update_browsers(state, script)  # No recorded attempts, so every target is due.
+    attempts_path = dashboard / "browser-attempts.json"
+    state = {**load_browser_attempts(attempts_path), "items": {key: item for key, item in items.items() if item}}
+    update_browsers(state, script, intervals)
     for key, item in state["items"].items():
         save_meter(meters_dir, key, item)
+    write_atomic(attempts_path, dump({
+        target: state[attempt] for attempt, target, _ in BROWSER_GROUPS if attempt in state}))
 
 
 LOCAL_FIELDS = {
@@ -1913,6 +1980,7 @@ def main(argv=None):
     browser = commands.add_parser("browser")
     browser.add_argument("dashboard", type=Path)
     browser.add_argument("script", type=Path)
+    browser.add_argument("intervals", type=Path)
     gcp = commands.add_parser("gcp")
     gcp.add_argument("dashboard", type=Path)
     local = commands.add_parser("local-loop")
@@ -1929,7 +1997,7 @@ def main(argv=None):
     if args.command == "api":
         update_api(args.widget, args.dashboard)
     elif args.command == "browser":
-        update_browser_meters(args.dashboard, args.script)
+        update_browser_meters(args.dashboard, args.script, load_browser_intervals(args.intervals))
     elif args.command == "gcp":
         refresh_meters(args.dashboard, ("gcp",), fetch_gcp)
     elif args.command == "sysmon-loop":
