@@ -2,6 +2,7 @@ import argparse
 import base64
 import datetime
 import fcntl
+import functools
 import hashlib
 import hmac
 import json
@@ -93,6 +94,28 @@ def dots_status():
     }
 
 
+GITHUB_TOKEN_LOCK = threading.Lock()
+
+
+@functools.cache
+def github_token():
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        token = subprocess.check_output(["gh", "auth", "token"], timeout=5, text=True).strip()
+    if not token:
+        raise ValueError("Missing GitHub token")
+    return token
+
+
+def gist_json(gist, filename):
+    with GITHUB_TOKEN_LOCK:
+        token = github_token()
+    file = api_json(f"https://api.github.com/gists/{gist}", token)["files"][filename]
+    if file.get("truncated"):
+        return api_json(file["raw_url"])
+    return json.loads(file["content"])
+
+
 def read(name, gist):
     if name == "dots":
         queue = dots_status()
@@ -103,7 +126,7 @@ def read(name, gist):
             "running": queue["WorkerRunning"],
         }
 
-    data = get("gh", "gist", "view", gist, "--raw", "--filename", f"{name}-usage.json")
+    data = gist_json(gist, f"{name}-usage.json")
     week = data.get("weekly") or data["seven_day"]
     period = int(week.get("window_seconds") or 604800)
     if period <= 0:
@@ -1195,6 +1218,16 @@ def fetch_cloudflare_account(label, profile, account_id, include_r2=False, confi
     return samples
 
 
+MODAL_INTERVAL_SECONDS = 15 * 60
+
+
+def modal_due(meter):
+    if not meter or meter.get("error"):
+        return True
+    age = (ms(now()) - ms(meter["time"])) / 1000
+    return not 0 <= age < MODAL_INTERVAL_SECONDS - 60
+
+
 def fetch_modal():
     data = get("modal", "billing", "summary", "--json")
     adjustments = data["adjustments"]
@@ -1681,6 +1714,8 @@ def export_data(dashboard):
 def update_api(widget, dashboard):
     jobs = api_jobs(widget, dashboard / "data.json")
     jobs[("duet",)] = fetch_duet
+    if not modal_due(load_meter(dashboard / "meters", "modal", dashboard / "data.json")):
+        del jobs[("modal",)]
     with ThreadPoolExecutor(max_workers=10) as pool:
         for future in [pool.submit(refresh_meters, dashboard, *job) for job in jobs.items()]:
             future.result()
