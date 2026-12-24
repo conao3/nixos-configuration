@@ -614,6 +614,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(board["blocked"], 0)
         self.assertEqual(board["boardHistory"], [[collect.ms(self.stamp), 0, 1]])
 
+    @patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""})
+    @patch("collect.subprocess.check_output", return_value="secret\n")
+    def test_gists_share_one_token(self, check_output):
+        collect.github_token.cache_clear()
+        self.addCleanup(collect.github_token.cache_clear)
+        week = dict(used_percent=30, resets_at=self.stamp)
+        usage = dict(updated_at=self.stamp, weekly=week)
+        self.api.side_effect = lambda url, key=None: (
+            usage if url == "https://raw.test/muse" else {"files": {
+                "codex-usage.json": {"truncated": False, "content": json.dumps(usage)},
+                "muse-usage.json": {"truncated": True, "content": "{", "raw_url": "https://raw.test/muse"},
+            }})
+        with collect.ThreadPoolExecutor(max_workers=5) as pool:
+            items = list(pool.map(lambda name: collect.read(name, "abc"), ("codex", "muse") * 5))
+        self.assertEqual({item["left"] for item in items}, {70})
+        check_output.assert_called_once_with(["gh", "auth", "token"], timeout=5, text=True)
+        self.api.assert_any_call("https://api.github.com/gists/abc", "secret")
+        self.api.assert_any_call("https://raw.test/muse")
+        with self.assertRaises(KeyError):
+            collect.read("devin", "abc")
+
+    @patch("collect.subprocess.check_output")
+    def test_github_token_sources(self, check_output):
+        self.addCleanup(collect.github_token.cache_clear)
+        for environ, expected in (({"GH_TOKEN": "a", "GITHUB_TOKEN": "b"}, "a"),
+                                  ({"GH_TOKEN": "", "GITHUB_TOKEN": "b"}, "b")):
+            collect.github_token.cache_clear()
+            with self.subTest(environ=environ), patch.dict(os.environ, environ):
+                self.assertEqual(collect.github_token(), expected)
+        check_output.assert_not_called()
+        for failure in ({"return_value": "\n"}, {"side_effect": subprocess.CalledProcessError(1, "gh")}):
+            collect.github_token.cache_clear()
+            check_output.configure_mock(**failure)
+            with (self.subTest(failure=failure), patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}),
+                  self.assertRaises(collect.FETCH_ERRORS)):
+                collect.gist_json("abc", "codex-usage.json")
+        self.api.assert_not_called()
+
     def test_board_invalid(self):
         point = dict(at=self.stamp, o=1, r=2)
         for changes in (dict(at="bad"), dict(o=-1), dict(r=True), dict(b=1.5), dict(o="2")):
@@ -2111,6 +2149,26 @@ class MeterFileTests(unittest.TestCase):
         self.assertEqual(set(exported), {"at", "items"})
         self.assertEqual(exported["items"], {p.stem: self.read(p.stem) for p in self.meters.glob("*.json")})
         self.assertEqual(exported["items"]["duetDay"], others["duetDay"])
+
+    def test_modal_waits_for_its_own_interval(self):
+        rate = dict(time=self.stamp, reset=None, period=1000)
+        fetched = {
+            "claude": self.sample(), "duet": dict(rate, used=1), "modal": dict(rate, used=2),
+            "boundless": {"boundlessRate": dict(rate, rate=1), "boundlessBucket": dict(rate, left=1)},
+        }
+
+        def at(seconds):
+            return (dt.datetime.fromisoformat(self.stamp) + dt.timedelta(seconds=seconds)).isoformat()
+
+        cases = ((None, 0, 2), (dict(rate, used=1), 839, 1), (dict(rate, used=1), 840, 2),
+                 (dict(rate, used=1), -1, 2), (dict(rate, used=1, error=True), 0, 2))
+        for meter, age, used in cases:
+            with self.subTest(meter=meter, age=age), patch("collect.now", return_value=at(age)):
+                (self.meters / "modal.json").unlink(missing_ok=True)
+                if meter:
+                    self.write("modal", meter)
+                self.run_api(fetched)
+                self.assertEqual(self.read("modal")["used"], used)
 
     def test_cloudflare_accounts_fail_independently(self):
         rate = dict(time=self.stamp, reset=None, period=1000)
