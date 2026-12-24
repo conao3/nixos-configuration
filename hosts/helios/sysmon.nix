@@ -6,6 +6,7 @@ let
   usage = pkgs.lib.fileset.toSource {
     root = ./usage;
     fileset = pkgs.lib.fileset.unions [
+      ./usage/board_tasks.py
       ./usage/collect.py
       ./usage/meters.py
     ];
