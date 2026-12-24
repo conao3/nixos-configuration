@@ -13,6 +13,7 @@ in
     ./hardware-configuration.nix
     ./board-history.nix
     ./board-snapshot.nix
+    ./chrome-devtools-reaper.nix
     ./contextforge.nix
     ./pick-model-prune.nix
     ./sana-x-daily.nix
