@@ -50,6 +50,8 @@
       autoStart = true;
       extraOptions = [
         "--network=host"
+        "--memory=2g"
+        "--memory-swap=2560m"
       ];
       volumes = [
         "/var/lib/contextforge:/data"
@@ -59,6 +61,7 @@
         PORT = "4446";
         DATABASE_URL = "sqlite:////data/mcp.db";
         GUNICORN_WORKERS = "1";
+        GUNICORN_MAX_REQUESTS = "1000";
         APP_DOMAIN = "https://mcp.conao3.com";
         ENVIRONMENT = "production";
         SECURE_COOKIES = "true";
