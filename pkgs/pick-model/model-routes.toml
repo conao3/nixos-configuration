@@ -10,7 +10,7 @@ launch = "agent"
 series = "fable"
 status = "limited"
 until = "2026-12-26T20:00:00Z"
-note = "Fable limit reached (resets Dec 26 3pm EST)"
+note = "Fable limit resets 2026-12-27 05:00 JST"
 
 [[route]]
 id = "fable-codex"
