@@ -193,7 +193,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     OpenAI: ["codex", "dots"],
     Google: [
       "antigravity", "geminiFiveHour", "geminiWeek", "notebookFiveHour", "notebookWeek",
-      "googleAiCredits", "gcp", "colab", "kaggleGpu",
+      "googleAiCredits", "gcp", "gcpCredit", "colab", "kaggleGpu",
     ],
     Boundless: ["boundlessRate", "boundlessBucket"],
     Fireworks: ["nexusFiveHour", "nexus"],
@@ -213,7 +213,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 41);
+  assert.equal(Object.values(groups).flat().length, 42);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 17);
@@ -222,7 +222,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Array.from(columns[4]), ["AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [8, 7, 9, 9, 8],
+    [8, 7, 10, 9, 8],
   );
 });
 
@@ -948,12 +948,12 @@ test("multi-select supports Ctrl/Cmd additive clicks, mobile toggle mode, and pe
   assert.doesNotMatch(page.focusItem(built.claude, false), /data-remove=/);
 });
 
-test("GCP refills $5 monthly and uses gross spending for pace even with credits", () => {
+test("GCP refills $5 monthly and uses post-credit charges for pace", () => {
   const start = Date.parse("2026-12-01T00:00Z");
   const reset = Date.parse("2027-01-01T00:00Z");
   const gcp = (fields = {}) => page.buildMeters({ gcp: {
     time: iso(end), reset: iso(reset), period: reset - start, budget: 5,
-    spent: 0, credit: 0, net: 0, spentHistory: [[start, 0, reset]], ...fields,
+    spent: 0, gross: 0, credit: 0, net: 0, spentHistory: [[start, 0, reset]], ...fields,
   } }).gcp;
   const full = gcp();
   assert.equal(full.periodName, "予算");
@@ -962,10 +962,11 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
   assert.equal(full.next, `${page.fmt(iso(reset))} 予算リセット`);
   assert.equal(gcp({ pending: true }).next, `初回集計待ち、${full.next}`);
   assert.equal(gcp({ spent: 2.9 }).tone, "var(--blue)");
-  const covered = gcp({ spent: 3, credit: 3 });
-  assert.equal(covered.tone, "var(--red)");
-  assert.equal(covered.extra, "当月課金 $3.00 / 予算 $5、均等目安 $2.10、クレジット適用 $3.00 / 実費 $0.00");
-  const over = gcp({ spent: 6.2, net: 6.2 });
+  const covered = gcp({ spent: 0, gross: 3, credit: 3, net: 0 });
+  assert.equal(covered.value, "$5.00");
+  assert.equal(covered.tone, "var(--blue)");
+  assert.equal(covered.extra, "当月実課金 $0.00 / 予算 $5、均等目安 $2.10、クレジット適用前 $3.00 / クレジット $3.00");
+  const over = gcp({ spent: 6.2, gross: 6.2, net: 6.2 });
   assert.equal(over.value, "-$1.20");
   assert.equal(over.tone, "var(--red)");
   for (const expanded of [false, true]) {
@@ -975,6 +976,30 @@ test("GCP refills $5 monthly and uses gross spending for pace even with credits"
     assert.match(guide(plot), / M3 48\.30H317$/);
     assert.doesNotMatch(plot, /<circle/);
   }
+});
+
+test("GCP Welcome Credit burns down to its expiry at even pace", () => {
+  const start = Date.parse("2026-12-03T00:00:00Z");
+  const reset = Date.parse("2027-01-28T23:59:59Z");
+  const period = reset - start;
+  const data = {
+    time: iso(end), reset: iso(reset), period, left: 75,
+    remaining: 35369.25, limit: 47159,
+    history: [[start, 100, reset], [end, 75, reset]],
+  };
+  const meter = (fields = {}) => page.buildMeters({ gcpCredit: { ...data, ...fields } }).gcpCredit;
+  const m = meter();
+  assert.equal(m.periodName, "残高");
+  assert.equal(m.value, "75%");
+  assert.equal(m.extra, "残り 35,369.25 / 47,159 円");
+  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.tone, "var(--blue)");
+  assert.equal(meter({ left: 69 }).tone, "var(--red)");
+  const plot = page.plot(m, true);
+  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.match(plot, /<polyline/);
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
+  assert.equal(page.validReading("gcpCredit", data), true);
 });
 
 test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
@@ -1504,11 +1529,11 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 17);
-  assert.equal(rows.length, 41);
+  assert.equal(rows.length, 42);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
-    rate: 1, refill: 3, budget: 10, spent: 2, credit: 2, net: 0,
+    rate: 1, refill: 3, budget: 10, spent: 2, gross: 2, credit: 2, net: 0,
     jobs: 1, capacity: 2, open: 4, running: key === "board" || key === "t3Threads" ? 1 : true,
     done: 2,
     ...(specs[key].kind === "pick" ? {
