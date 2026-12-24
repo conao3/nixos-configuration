@@ -13,22 +13,8 @@ in
       Environment = "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin";
       ExecStart = "${pkgs.writeShellScript "board-history-update" ''
         set -u
-        # The board is the local vb serve instance: BOARD_URL points
-        # at 127.0.0.1:4100 (the same value the user session carries)
-        # and vb authenticates with its local token. The tailnet URL
-        # instead takes the remote path, which rejects this host.
-        export BOARD_URL="http://127.0.0.1:4100/api/board"
-        vb=/etc/profiles/per-user/conao/bin/vb
-
-        count() {
-          n=$("$vb" tasks work/ --state "$1" --limit 500 --json 2>/dev/null | ${pkgs.jq}/bin/jq '.tasks | length') || return 1
-          [ -n "$n" ] || return 1
-          echo "$n"
-        }
-        waiting=$(count waiting) || exit 1
-        ready=$(count ready) || exit 1
-        blocked=$(count blocked) || exit 1
-        running=$(count claimed) || exit 1
+        counts=$(${pkgs.python3}/bin/python3 ${./usage/board_tasks.py} waiting ready blocked claimed) || exit 1
+        { read -r waiting && read -r ready && read -r blocked && read -r running; } <<< "$counts" || exit 1
         open=$((waiting + ready))
 
         state_dir="$HOME/.local/share/board-history"

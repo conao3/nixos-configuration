@@ -8,12 +8,16 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
+import board_tasks
 import collect
 import meters
 import serve
@@ -576,31 +580,30 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.fetch_fish_audio(key)
 
-    @patch("collect.subprocess.check_output")
-    def test_board_live_and_anchor(self, command):
+    def test_board_live_and_anchor(self):
         path = self.root / "history.json"
         points = [dict(at=f"2026-12-{day}T12:00:00Z", o=day, r=2) for day in (19, 18, 17, 20)]
         points.append(dict(points[0], r=3))
         path.write_text(json.dumps(dict(points=points)))
-        command.side_effect = [json.dumps(dict(tasks=[{}] * n)) for n in (1, 3, 1, 2)]
-        board = collect.fetch_board(path, path)["board"]
-        self.assertEqual([call.args[0][4] for call in command.call_args_list],
-                         ["waiting", "ready", "claimed", "blocked"])
-        self.assertEqual(command.call_args.kwargs["env"]["BOARD_URL"], collect.BOARD_URL)
+        counts = dict(waiting=1, ready=3, claimed=1, blocked=2)
+        board = collect.fetch_board(path, counts.pop)["board"]
+        self.assertEqual(counts, {})
         self.assertEqual(board["time"], self.stamp)
         self.assertEqual((board["open"], board["running"], board["blocked"]), (4, 1, 2))
         self.assertEqual(board["boardHistory"], [
             [collect.ms(points[i]["at"]), points[i]["o"], points[i]["r"]] for i in (1, 4, 3)
         ] + [[collect.ms(self.stamp), 4, 1]])
 
-    @patch("collect.subprocess.check_output", side_effect=OSError())
-    def test_board_live_failure(self, command):
+    def test_board_live_failure(self):
         point = dict(at=self.stamp, o=7, r=0, b=3)
         self.output.write_text(json.dumps(dict(points=[point])))
-        board = collect.fetch_board(self.output, self.output)["board"]
-        command.assert_called_once()
-        self.assertEqual(board["blocked"], 3)
-        self.assertEqual(board["boardHistory"], [[collect.ms(self.stamp), 7, 0]])
+        for error in (OSError(), http.client.IncompleteRead(b""), ValueError(), KeyError("token")):
+            with self.subTest(error=error):
+                count = Mock(side_effect=error)
+                board = collect.fetch_board(self.output, count)["board"]
+                count.assert_called_once_with("waiting")
+                self.assertEqual(board["blocked"], 3)
+                self.assertEqual(board["boardHistory"], [[collect.ms(self.stamp), 7, 0]])
 
     @patch("collect.get")
     def test_board_gist(self, get):
@@ -1844,8 +1847,132 @@ class SplitTests(unittest.TestCase):
                     self.assertEqual(published[field], [rows[3], rows[5]])
 
 
+class BoardTasksTests(unittest.TestCase):
+    def setUp(self):
+        self.config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.config)))
+        self.requests = requests = []
+        self.reply = reply = {"status": 200, "body": {"tasks": [{}, {}], "cursor": "9"}}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.path, self.headers["Authorization"]))
+                self.send_response(reply["status"])
+                self.end_headers()
+                self.wfile.write(json.dumps(reply["body"]).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/api/board"
+        self.enterContext(patch("board_tasks.BOARD_URL", self.url))
+
+    def write_token(self, token):
+        name = hashlib.sha256(self.url.encode()).hexdigest()[:32]
+        path = self.config / "board/local" / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(url=self.url, token=token)))
+
+    def test_request_matches_vb(self):
+        self.write_token("first")
+        self.assertEqual(board_tasks.count_tasks("ready"), 2)
+        self.write_token("second")  # vb serve restarted.
+        self.assertEqual(board_tasks.task_page("completed", after="9"), self.reply["body"])
+        self.assertEqual([auth for _, auth in self.requests], ["Bearer first", "Bearer second"])
+        urls = [urlsplit(path) for path, _ in self.requests]
+        self.assertEqual({url.path for url in urls}, {"/api/board/tasks"})
+        self.assertEqual([parse_qs(url.query) for url in urls], [
+            dict(channel=["work/"], state=["ready"], limit=["500"]),
+            dict(channel=["work/"], state=["completed"], limit=["500"], after=["9"]),
+        ])
+
+    def test_failures_raise(self):
+        with self.assertRaises(FileNotFoundError):
+            board_tasks.count_tasks("ready")
+        self.write_token("test")
+        self.reply["body"] = {"tasks": None}
+        with self.assertRaises(ValueError):
+            board_tasks.count_tasks("ready")
+        self.reply["status"] = 401
+        with self.assertRaises(HTTPError) as caught:
+            board_tasks.count_tasks("ready")
+        caught.exception.close()
+
+
+class DotsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(
+            os.environ, XDG_CONFIG_HOME=str(self.root / "config"), XDG_DATA_HOME=str(self.root / "data")))
+        self.get = self.enterContext(patch("collect.get"))
+        self.queue = self.root / "data/cwire/dots/agent001/queue"
+        self.queue.mkdir(parents=True)
+        self.configure('{"Profile":"agent001"}')
+
+    def configure(self, text):
+        path = self.root / "config/cwire/dots-queue.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_worker_lock(self):
+        lock = self.queue / "worker.lock"
+        self.assertFalse(collect.dots_status()["WorkerRunning"])
+        self.assertFalse(lock.exists())
+        lock.touch()
+        self.assertFalse(collect.dots_status()["WorkerRunning"])
+        # A record lock never conflicts within one process, so another one holds it.
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl, sys\n"
+             "lock = open(sys.argv[1], 'r+'); fcntl.lockf(lock, fcntl.LOCK_EX)\n"
+             "print('locked', flush=True); sys.stdin.read()", str(lock)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline(), "locked\n")
+            for _ in range(2):  # Checking leaves the holder's lock in place.
+                self.assertTrue(collect.dots_status()["WorkerRunning"])
+        finally:
+            holder.communicate()
+        self.assertFalse(collect.dots_status()["WorkerRunning"])
+        self.get.assert_not_called()
+
+    def test_jobs(self):
+        self.assertEqual(collect.dots_status(), {"Capacity": 6, "WorkerRunning": False, "Jobs": []})
+        jobs = [dict(JobId=str(i), Status="Running", Text="t", Token="k", DotId="d") for i in range(2)]
+        (self.queue / "active.json").write_text(json.dumps(jobs))
+        self.assertEqual(collect.dots_status()["Jobs"],
+                         [dict(JobId="0", Status="Running"), dict(JobId="1", Status="Running")])
+        sample = collect.read("dots", None)
+        self.assertEqual({key: sample[key] for key in ("jobs", "capacity", "running")},
+                         dict(jobs=2, capacity=6, running=False))
+        for text in ("[", "{}"):
+            (self.queue / "active.json").write_text(text)
+            with self.assertRaises(ValueError):
+                collect.dots_status()
+        self.get.assert_not_called()
+
+    def test_other_configs_run_cwire(self):
+        self.get.return_value = {"Capacity": 4, "WorkerRunning": True, "Jobs": [{}]}
+        for text in ('{"Host":"helios"}', '{"Host":"helios","Profile":"agent001"}', '{"Profile":"../x"}',
+                     '{"Profile":""}', "{}", "[]", "{", None):
+            with self.subTest(text=text):
+                if text is None:
+                    (self.root / "config/cwire/dots-queue.json").unlink()
+                else:
+                    self.configure(text)
+                self.assertEqual(collect.dots_status(), self.get.return_value)
+                self.get.assert_called_once_with("cwire", "dots", "status")
+                self.get.reset_mock()
+
+
 class MeterFileTests(unittest.TestCase):
     stamp = "2026-12-20T00:00:00+00:00"
+    intervals = Path(__file__).with_name("browser-intervals.toml")
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -2012,7 +2139,8 @@ class MeterFileTests(unittest.TestCase):
         before = self.files()
         good = {key: self.sample(marker=1) for key in keys if key not in ("exa", "duetDay")}
         get.return_value = {"items": good, "errors": {"exa": "TimeoutError"}}
-        collect.main(["browser", str(self.root), "meters.py"])
+        command = ["browser", str(self.root), "meters.py", str(self.intervals)]
+        collect.main(command)
         self.assertEqual(get.call_args.args[1:], (
             Path("meters.py"), "batch", "gemini", "notebook", "ai-credits", "exa", "colab", "duet"))
         for key in keys:
@@ -2023,10 +2151,47 @@ class MeterFileTests(unittest.TestCase):
                 self.assertNotIn("error", self.read(key))
         self.assertEqual(self.files()["claude.json"], before["claude.json"])
         self.assertEqual(set(self.files()), set(before))
+        (self.root / "browser-attempts.json").unlink()
         get.side_effect = subprocess.TimeoutExpired("meters", 1)
-        collect.main(["browser", str(self.root), "meters.py"])
+        collect.main(command)
         self.assertTrue(all(self.read(key)["error"] for key in keys))
         self.assertEqual(self.files()["claude.json"], before["claude.json"])
+
+    def test_browser_intervals_config(self):
+        seconds = collect.load_browser_intervals(self.intervals)
+        self.assertEqual(seconds, {
+            "gemini": 900, "duet": 900, "notebook": 3600, "ai-credits": 3600, "exa": 3600, "colab": 3600})
+        text = self.intervals.read_text()
+        path = self.root / "intervals.toml"
+        for changed in (text.replace("exa = 60\n", ""), text + "other = 60\n", text.replace("exa = 60", "exa = 0"),
+                        text.replace("exa = 60", "exa = 1.5"), text.replace("exa = 60", "exa = true")):
+            path.write_text(changed)
+            with self.assertRaises(ValueError):
+                collect.load_browser_intervals(path)
+
+    @patch("collect.time.time")
+    @patch("collect.get", return_value={"items": {}, "errors": {}})
+    def test_browser_targets_follow_their_intervals(self, get, clock):
+        def run(at):
+            get.reset_mock()
+            clock.return_value = at
+            collect.main(["browser", str(self.root), "meters.py", str(self.intervals)])
+            return get.call_args.args[3:] if get.called else ()
+
+        every = ("gemini", "notebook", "ai-credits", "exa", "colab", "duet")
+        attempts = self.root / "browser-attempts.json"
+        start, tick = 1_000_000, 900
+        self.assertEqual(run(start), every)
+        self.assertEqual(json.loads(attempts.read_text()), dict.fromkeys(every, start))
+        self.assertEqual(run(start + 60), ())
+        for n in (1, 2, 3):
+            self.assertEqual(run(start + n * tick - 5), ("gemini", "duet"))
+        self.assertEqual(json.loads(attempts.read_text()),
+                         {**dict.fromkeys(every, start), "gemini": start + 3 * tick - 5, "duet": start + 3 * tick - 5})
+        self.assertEqual(run(start + 4 * tick - 5), every)
+        for text in ("{", "[]", '{"gemini":"x"}', json.dumps(dict.fromkeys(every, start + 10 ** 6))):
+            attempts.write_text(text)
+            self.assertEqual(run(start + 4 * tick), every)
 
     def test_gcp_updates_only_its_own_meter(self):
         self.write("claude", self.sample(), age=100)

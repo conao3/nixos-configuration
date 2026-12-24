@@ -1,0 +1,9 @@
+# Minutes between scrapes of each llm-usage-browser target. The timer runs every
+# 15 minutes, so use multiples of 15.
+[interval_minutes]
+gemini = 15
+duet = 15
+notebook = 60
+ai-credits = 60
+exa = 60
+colab = 60

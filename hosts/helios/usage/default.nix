@@ -7,6 +7,8 @@ let
   usage = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
+      ./board_tasks.py
+      ./browser-intervals.toml
       ./collect.py
       ./meters.py
       ./serve.py
@@ -34,6 +36,7 @@ in
     description = "Collect Board tasks (10s), T3 Code threads (10s), Pick Model routes (10s), and Dots queue status (60s)";
     wantedBy = [ "default.target" ];
     unitConfig.ConditionUser = "conao";
+    # Only a remote Dots queue runs cwire, which reaches it over ssh.
     path = [
       cwire
       pkgs.openssh
@@ -75,7 +78,7 @@ in
     path = [ inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${collect} browser ${dashboard} ${usage}/meters.py";
+      ExecStart = "${collect} browser ${dashboard} ${usage}/meters.py ${usage}/browser-intervals.toml";
     };
   };
 
