@@ -1,7 +1,35 @@
 { anki }:
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   home = config.home.homeDirectory;
+  nixBuild = "/run/current-system/sw/bin/nix build --no-link --print-out-paths";
+  agent = pkgs.writeShellScript "sanimmerse-agent" ''
+    set -eu
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.xprop
+        pkgs.xprintidle
+        pkgs.playerctl
+      ]
+    }:$PATH"
+    ${lib.optionalString anki ''
+      SANIMMERSE_ANKI_PULL="$(${nixBuild} .#anki-pull)/bin/sanimmerse-anki-pull"
+      export SANIMMERSE_ANKI_PULL
+    ''}
+    native="$(${nixBuild} .#agent-native)"
+    exec ${pkgs.stdenv.cc.bintools.dynamicLinker} --library-path ${
+      lib.makeLibraryPath [
+        pkgs.glibc
+        pkgs.stdenv.cc.cc.lib
+        pkgs.zlib
+      ]
+    } "$native/bin/sanimmerse-linux-x64"
+  '';
 in
 {
   systemd.user.services.sanimmerse-agent = {
@@ -27,7 +55,7 @@ in
         "SANIMMERSE_ANKIWEB_USER=conao3@gmail.com"
         "SANIMMERSE_ANKIWEB_PASSWORD_FILE=${home}/.config/anki-sync/ankiweb.pass"
       ];
-      ExecStart = "/run/current-system/sw/bin/nix run .";
+      ExecStart = agent;
       Restart = "always";
       RestartSec = 30;
       TimeoutStartSec = 900;
