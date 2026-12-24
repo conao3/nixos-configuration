@@ -8,9 +8,9 @@ provider = "claude_conao3"
 bb_provider = "claude-code"
 launch = "agent"
 series = "fable"
-status = "available"
-until = ""
-note = ""
+status = "limited"
+until = "2026-12-26T20:00:00Z"
+note = "Fable limit reached (resets Dec 26 3pm EST)"
 
 [[route]]
 id = "fable-codex"
