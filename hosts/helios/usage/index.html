@@ -493,7 +493,7 @@
       まで過去方向に延ばします。各時点の残量がこの線を下回ると赤、それ以外は青で表示します。判定には四捨五入前の値を使います。
     </p>
     <p>
-      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用前の課金額です。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジットは GCP ウェルカムクレジット（Free Trial、47,159 円）の残額で、2027-01-28 の失効に向けた均等ペースを表示します。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
@@ -569,6 +569,7 @@
           ["notebookWeek", "Notebook", "週間"],
           ["googleAiCredits", "AI クレジット", "月間"],
           ["gcp", "GCP", "予算"],
+          ["gcpCredit", "GCP クレジット", "残高"],
           ["colab", "Colab", "CCU"],
           ["kaggleGpu", "Kaggle GPU", "週間"],
         ],
@@ -665,7 +666,14 @@
       },
       gcp: {
         kind: "aws",
-        about: "GCP / Vertex AI の月間予算 $5（毎月 UTC 1 日リセット、超過時はマイナス表示、約 1 時間更新）。均等ペースを下回ると赤表示",
+        about: "GCP / Vertex AI の月間予算 $5（毎月 UTC 1 日リセット、超過時はマイナス表示、約 1 時間更新）。クレジット適用後の実課金額で判定し、均等ペースを下回ると赤表示",
+      },
+      gcpCredit: {
+        kind: "quota",
+        about: "GCP ウェルカムクレジット（Free Trial、47,159 円、2027-01-28 失効）の残額。均等ペースを下回ると赤表示",
+        credits: ["remaining", "limit"],
+        creditsUnit: "円",
+        resetLabel: "失効",
       },
       codex: { kind: "quota" },
       dots: { kind: "queue" },
@@ -1362,13 +1370,16 @@
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;
         const paceNow = awsCycle(d).pace(Date.parse(d.time));
+        const charged = key === "gcp" ? "当月実課金" : "当月課金";
         return {
           value: signedDollars(left),
           tone: tone(left, paceNow),
           next: d.pending ? `初回集計待ち、${fmt(d.reset)} 予算リセット` : `${fmt(d.reset)} 予算リセット`,
-          extra: `当月課金 ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
+          extra: `${charged} ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
             (Number.isFinite(d.credit) && d.credit > 0
-              ? `、クレジット適用 ${dollars(d.credit)} / 実費 ${dollars(d.net)}`
+              ? (Number.isFinite(d.gross)
+                ? `、クレジット適用前 ${dollars(d.gross)} / クレジット ${dollars(d.credit)}`
+                : `、クレジット適用 ${dollars(d.credit)} / 実費 ${dollars(d.net)}`)
               : ""),
         };
       }
@@ -1418,7 +1429,7 @@
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
       let next = "リセット時刻未定";
       if (expires) next = fmt(planEnds) + " 契約終了";
-      else if (Number.isFinite(reset)) next = fmt(reset) + " リセット";
+      else if (Number.isFinite(reset)) next = fmt(reset) + " " + (spec.resetLabel || "リセット");
       else if (spec.unknownReset) next = spec.unknownReset;
       else if (d.refill) {
         const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";

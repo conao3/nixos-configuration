@@ -633,6 +633,10 @@ GCP_DATASET = "billing_export"
 GCP_TABLE = "gcp_billing_export_v1_01C3E2_9B6FFC_D8750B"
 GCP_LOCATION = "asia-northeast1"
 GCP_INTERVAL_SECONDS = 55 * 60
+GCP_CREDIT_GRANT_JPY = 47159.0
+GCP_CREDIT_START = "2026-12-03T00:00:00Z"
+GCP_CREDIT_RESET = "2027-01-28T23:59:59Z"
+GCP_CREDIT_PERIOD = ms(GCP_CREDIT_RESET) - ms(GCP_CREDIT_START)
 
 
 # Same stdlib RS256 signer as pkgs/pick-model (no openssl in the refresh service).
@@ -880,6 +884,8 @@ def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.re
 def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
     stamp = now()
     reset, period = calendar_month(stamp)
+    credit = dict(time=stamp, reset=GCP_CREDIT_RESET, period=GCP_CREDIT_PERIOD,
+                  left=100.0, remaining=GCP_CREDIT_GRANT_JPY, limit=GCP_CREDIT_GRANT_JPY)
     token = gcp_access_token(sa_path)
     base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{GCP_PROJECT}"
     try:
@@ -887,14 +893,21 @@ def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-        return {"gcp": dict(time=stamp, reset=reset, period=period, spent=0.0,
-                            budget=float(budget), credit=0.0, net=0.0, pending=True)}
+        return {
+            "gcp": dict(time=stamp, reset=reset, period=period, spent=0.0, budget=float(budget),
+                        gross=0.0, credit=0.0, net=0.0, pending=True),
+            "gcpCredit": {**credit, "pending": True},
+        }
 
     sql = f"""
         SELECT
           COALESCE(SUM(cost / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS gross_usd,
           COALESCE(SUM((SELECT COALESCE(SUM(c.amount), 0) FROM UNNEST(credits) c)
-            / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS credits_usd
+            / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS credits_usd,
+          (SELECT COALESCE(SUM(c.amount), 0)
+            FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`, UNNEST(credits) c
+            WHERE c.type = 'PROMOTION'
+              AND LOWER(COALESCE(c.full_name, c.name, '')) LIKE '%free trial%') AS free_trial_credits_jpy
         FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`
         WHERE invoice.month = FORMAT_TIMESTAMP('%Y%m', CURRENT_TIMESTAMP(), 'UTC')
     """
@@ -906,13 +919,20 @@ def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
     row = resp["rows"][0]["f"]
     gross_usd = float(row[0]["v"] or 0)
     credits_usd = float(row[1]["v"] or 0)
-    if not math.isfinite(gross_usd) or not math.isfinite(credits_usd):
+    free_trial_credits_jpy = float(row[2]["v"] or 0)
+    if not all(math.isfinite(value) for value in (gross_usd, credits_usd, free_trial_credits_jpy)):
         raise ValueError("Invalid billing amount")
-    return {"gcp": dict(
-        time=stamp, reset=reset, period=period, budget=float(budget),
-        spent=round(max(0.0, gross_usd), 2), credit=round(max(0.0, -credits_usd), 2),
-        net=round(max(0.0, gross_usd + credits_usd), 2),
-    )}
+    gross = round(max(0.0, gross_usd), 2)
+    credit_usd = round(max(0.0, -credits_usd), 2)
+    net = round(max(0.0, gross_usd + credits_usd), 2)
+    used_jpy = max(0.0, -free_trial_credits_jpy)
+    remaining_jpy = max(0.0, GCP_CREDIT_GRANT_JPY - used_jpy)
+    left = round(max(0.0, min(100.0, 100.0 * remaining_jpy / GCP_CREDIT_GRANT_JPY)), 2)
+    return {
+        "gcp": dict(time=stamp, reset=reset, period=period, budget=float(budget),
+                    spent=net, gross=gross, credit=credit_usd, net=net),
+        "gcpCredit": dict(credit, left=left, remaining=round(remaining_jpy, 2)),
+    }
 
 
 def api_key(provider, account="agent001"):
@@ -1397,7 +1417,7 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "nexus", "nexusFiveHour", "vercelGateway", "awsPersonal", "awsCompany",
-    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "duet",
+    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
     *CF_KEYS,
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
@@ -1662,10 +1682,11 @@ def update(widget, output, script):
         if (
             "gcp" not in items
             or "spent" not in items["gcp"]
+            or "gcpCredit" not in items
             or now_ts - state.get("gcpAttempt", 0) >= GCP_INTERVAL_SECONDS
         ):
             state["gcpAttempt"] = now_ts
-            futures[("gcp",)] = pool.submit(fetch_gcp)
+            futures[("gcp", "gcpCredit")] = pool.submit(fetch_gcp)
         for keys, future in futures.items():
             try:
                 result = future.result()
@@ -2034,7 +2055,7 @@ def main(argv=None):
     elif args.command == "browser":
         update_browser_meters(args.dashboard, args.script, load_browser_intervals(args.intervals))
     elif args.command == "gcp":
-        refresh_meters(args.dashboard, ("gcp",), fetch_gcp)
+        refresh_meters(args.dashboard, ("gcp", "gcpCredit"), fetch_gcp)
     elif args.command == "sysmon-loop":
         sysmon_loop(args.dashboard, args.state_dir, args.interval)
     elif args.once:
