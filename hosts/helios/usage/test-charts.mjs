@@ -219,11 +219,14 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 18);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
-  assert.deepEqual(Array.from(columns[0]), ["Host"]);
-  assert.deepEqual(Array.from(columns[4]), ["AWS", "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[0]), ["Host", "Cognition"]);
+  assert.deepEqual(Array.from(columns[1]), ["Anthropic", "OpenAI", "Fireworks", "Boundless"]);
+  assert.deepEqual(Array.from(columns[2]), ["Google"]);
+  assert.deepEqual(Array.from(columns[3]), ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"]);
+  assert.deepEqual(Array.from(columns[4]), ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [8, 7, 10, 9, 10],
+    [9, 9, 10, 9, 7],
   );
 });
 
@@ -1417,7 +1420,7 @@ function deltaPage(storage = {}) {
     fetch: async (url, options) => {
       assert.equal(options.cache, "no-cache");
       urls.push(url);
-      return context.respond(url);
+      return context.respond(url, options);
     },
   };
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
@@ -1579,6 +1582,136 @@ test("a slow load is not restarted by the next poll", async () => {
   await run;
   await p.context.interval.tick();
   assert.equal(p.urls.length, 2);
+});
+
+test("the default columns stay balanced and normalizeColumns repairs saved layouts", () => {
+  const {
+    DEFAULT_COMPANY_COLUMNS: fallback,
+    normalizeColumns,
+    moveCompany,
+    columnHeight,
+    names,
+  } = runInNewContext(
+    "({ DEFAULT_COMPANY_COLUMNS, normalizeColumns, moveCompany, columnHeight, names: companies.map((c) => c.name) })",
+    page,
+  );
+  const flat = Array.from(fallback.flat()).sort();
+  assert.equal(new Set(flat).size, flat.length);
+  assert.deepEqual(flat, Array.from(names).sort());
+  const heights = fallback.map(columnHeight);
+  assert(Math.max(...heights) - Math.min(...heights) <= 1.07, JSON.stringify(heights));
+  const fallbackCopy = JSON.parse(JSON.stringify(fallback));
+  assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(fallback))), fallbackCopy);
+  // Unknown names and duplicates are dropped and empty columns pruned; the
+  // remaining companies stay covered.
+  const repaired = JSON.parse(
+    JSON.stringify(normalizeColumns([["Unknown"], ["Host", "Host", "Cognition"], []])),
+  );
+  assert.ok(repaired.flat().includes("Cognition"));
+  assert.equal(repaired.flat().filter((name) => name === "Host").length, 1);
+  assert.ok(!repaired.flat().includes("Unknown"));
+  assert.equal(repaired.flat().length, 18);
+  // Invalid input falls back to the default.
+  for (const bad of [null, undefined, "x", [], [["Unknown"]]])
+    assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(bad))), fallbackCopy);
+  // A company missing from a saved layout joins the currently shortest column.
+  const partial = normalizeColumns([["Google"], ["Vercel"]]);
+  assert.deepEqual(Array.from(partial.flat()).sort(), Array.from(names).sort());
+  const grown = partial.map(columnHeight);
+  assert(Math.max(...grown) - Math.min(...grown) <= 3.53, JSON.stringify(grown));
+});
+
+test("moveCompany reorders within a column, moves across columns and prunes empties", () => {
+  const { moveCompany } = runInNewContext("({ moveCompany })", page);
+  const moved = (...args) => JSON.parse(JSON.stringify(moveCompany(...args)));
+  assert.deepEqual(moved([["A", "B", "C"]], "A", 0, 2), [["B", "C", "A"]]);
+  assert.deepEqual(moved([["A", "B"], ["C"]], "A", 1, 1), [["B"], ["C", "A"]]);
+  assert.deepEqual(moved([["A", "B"], ["C"]], "B", 0, 1), [["A", "B"], ["C"]]);
+  // Moving the only card of a column to a new column prunes the empty one.
+  assert.deepEqual(moved([["A"], ["B"]], "A", 2, 0), [["B"], ["A"]]);
+  assert.deepEqual(moved([["A", "B"]], "A", 1, 0), [["B"], ["A"]]);
+  // Pruning a column before the target shifts the target index.
+  assert.deepEqual(moved([["A"], ["B"], ["C"]], "C", 0, 0), [["C", "A"], ["B"]]);
+  // An unknown company leaves the layout untouched.
+  assert.deepEqual(moved([["A"]], "Z", 0, 0), [["A"]]);
+});
+
+test("a synced layout from the server rebuilds columns and nav without losing the selection", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const swapped = [
+    ["Google"],
+    ["Host", "Cognition"],
+    ["Anthropic", "OpenAI", "Fireworks", "Boundless"],
+    ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"],
+    ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"],
+  ];
+  const next = "1797890000123456999";
+  p.context.respond = (url) => url.startsWith("changes")
+    ? ok({ ver: next, at: sample.time, items: {}, layout: swapped })
+    : status(304);
+  await p.refresh();
+  const markup = p.nodes.columns.markup;
+  assert.ok(markup.indexOf('data-company="Google"') < markup.indexOf('data-company="Host"'));
+  assert.deepEqual(
+    JSON.parse(runInNewContext("JSON.stringify(companyColumns)", p.context)),
+    swapped,
+  );
+  assert.deepEqual(JSON.parse(p.context.localStorage.getItem("llm-usage-layout-v1")), swapped);
+  assert.match(p.nodes.companies.innerHTML, /<button data-col="0">Google<\/button>/);
+  assert.match(p.nodes.companies.innerHTML, /<button data-col="1">Host<\/button>/);
+  assert.match(p.nodes.focus.markup, /70%/, "claude stays selected");
+  assert.deepEqual(p.patches, []);
+  assert.equal(p.focusWrites(), 0);
+});
+
+test("the summary carries the layout so a first paint has no flash", async () => {
+  const p = deltaPage();
+  p.context.respond = (url) => url === "summary.json"
+    ? ok({ ver: version, at: sample.time, items: { claude: reading(70) }, layout: [["Google"], ["Vercel", "Host"]] })
+    : ok(reading(70));
+  await p.refresh();
+  const markup = p.nodes.columns.markup;
+  assert.ok(markup.startsWith('<div class="col"><section data-company="Google">'));
+  assert.ok(markup.indexOf('data-company="Vercel"') < markup.indexOf('data-company="Host"'));
+});
+
+test("a layout change is persisted with a relative PUT request", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const calls = [];
+  p.context.respond = (url, options) => {
+    calls.push(JSON.parse(JSON.stringify([url, options.method, options.headers, JSON.parse(options.body)])));
+    return ok({ ver: "3", columns: null });
+  };
+  await p.context.saveLayout();
+  assert.deepEqual(calls, [[
+    "layout",
+    "PUT",
+    { "Content-Type": "application/json" },
+    { columns: JSON.parse(runInNewContext("JSON.stringify(companyColumns)", p.context)) },
+  ]]);
+});
+
+test("the reset button deletes the saved layout and restores the default columns", async () => {
+  const p = deltaPage(storedPage());
+  p.reset();
+  const calls = [];
+  p.context.respond = (url, options) => {
+    calls.push([url, options.method]);
+    return ok({ ver: "2", columns: null });
+  };
+  runInNewContext("companyColumns = normalizeColumns([['Google'], ['Host']])", p.context);
+  await p.nodes.reset.onclick();
+  assert.deepEqual(calls, [["layout", "DELETE"]]);
+  assert.equal(
+    runInNewContext("JSON.stringify(companyColumns)", p.context),
+    runInNewContext("JSON.stringify(DEFAULT_COMPANY_COLUMNS)", p.context),
+  );
+  assert.ok(
+    p.nodes.columns.markup.indexOf('data-company="Host"') <
+      p.nodes.columns.markup.indexOf('data-company="Google"'),
+  );
 });
 
 test("every service has a spec and renders a reading, plot, cell and dialog", () => {

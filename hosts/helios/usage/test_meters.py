@@ -2859,3 +2859,143 @@ class DashboardTests(unittest.TestCase):
         response, body = self.request("/summary.json", **{"If-None-Match": f'"{version}"'})
         self.assertEqual((response.status, body), (304, b""))
         self.assertEqual(json.loads(self.request("/meters/history.json")[1])["history"], [[1, 2]])
+
+    def put_layout(self, columns=None, raw=None):
+        body = raw if raw is not None else json.dumps({"columns": columns}).encode()
+        self.client.request("PUT", "/layout", body=body, headers={"Content-Type": "application/json"})
+        response = self.client.getresponse()
+        data = response.read()
+        if data and response.headers.get("Content-Type", "").startswith("application/json"):
+            return response, json.loads(data)
+        return response, None
+
+    def test_layout_round_trip(self):
+        response, body = self.request("/layout")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["ETag"], '"0"')
+        self.assertEqual(json.loads(body), {"columns": None})
+        head, empty = self.request("/layout", method="HEAD")
+        self.assertEqual((head.status, empty), (200, b""))
+
+        columns = [["Host", "Cognition"], ["Google"], ["Anthropic"]]
+        response, saved = self.put_layout(columns)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(saved, {"ver": saved["ver"], "columns": columns})
+        self.assertRegex(saved["ver"], r"^[1-9]\d*$")
+        self.assertEqual(response.headers["ETag"], f'"{saved["ver"]}"')
+        self.assertEqual(json.loads((self.root / "layout.json").read_text()), {"columns": columns})
+        response, body = self.request("/layout")
+        self.assertEqual(json.loads(body), {"columns": columns})
+        self.assertEqual(response.headers["ETag"], f'"{saved["ver"]}"')
+        response, _ = self.request("/layout", **{"If-None-Match": f'"{saved["ver"]}"'})
+        self.assertEqual(response.status, 304)
+        self.assertTrue((self.root / "layout.json").exists())
+        # A null payload resets the columns but keeps the file and version.
+        response, saved = self.put_layout(None)
+        self.assertEqual(response.status, 200)
+        self.assertIsNone(saved["columns"])
+        response, body = self.request("/layout")
+        self.assertEqual(json.loads(body), {"columns": None})
+        self.assertNotEqual(response.headers["ETag"], '"0"')
+
+    def test_layout_delete_resets_to_the_default(self):
+        self.put_layout([["Host"]])
+        for _ in range(2):
+            self.client.request("DELETE", "/layout")
+            response = self.client.getresponse()
+            data = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertIsNone(data["columns"])
+            self.assertEqual(response.headers["ETag"], f'"{data["ver"]}"')
+            self.assertFalse((self.root / "layout.json").exists())
+        self.assertEqual(json.loads(self.request("/layout")[1]), {"columns": None})
+
+    def test_layout_validation(self):
+        for columns in (
+            [], [["Host"], []], ["Host"], [None], [["Host", 1]], [["Host"], ""],
+            [["x" * 81]], [[]] * 21, [[str(i)] for i in range(21)],
+            [["x"] * 101], {"columns": [["Host"]]},
+        ):
+            response, _ = self.put_layout(columns)
+            self.assertEqual(response.status, 400, columns)
+            self.client.close()
+        for raw in (b"{", b"null", b"[", b'{"no-columns": 1}', b""):
+            response, _ = self.put_layout(raw=raw)
+            self.assertEqual(response.status, 400, raw)
+            self.client.close()
+        response, _ = self.put_layout(raw=b'{"columns":' + b'"x"' * 16385 + b"}")
+        self.assertEqual(response.status, 413)
+        self.client.close()
+        self.assertEqual(json.loads(self.request("/layout")[1]), {"columns": None})
+
+    def test_layout_methods(self):
+        response, _ = self.request("/", method="POST")
+        self.assertEqual(response.status, 405)
+        self.assertEqual(response.headers["Allow"], "GET, HEAD")
+        self.client.close()
+        response, _ = self.request("/layout", method="POST")
+        self.assertEqual(response.status, 405)
+        self.assertEqual(response.headers["Allow"], "GET, HEAD, PUT, DELETE")
+        self.client.close()
+
+    def test_layout_survives_restart(self):
+        columns = [["Google"], ["Host"]]
+        self.put_layout(columns)
+        other = serve.DashboardServer(("127.0.0.1", 0), self.root)
+        self.addCleanup(other.server_close)
+        thread = threading.Thread(target=other.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(other.shutdown)
+        client = http.client.HTTPConnection(*other.server_address, timeout=3)
+        self.addCleanup(client.close)
+        client.request("GET", "/layout")
+        response = client.getresponse()
+        self.assertEqual(json.loads(response.read()), {"columns": columns})
+        self.assertNotEqual(response.headers["ETag"], '"0"')
+
+    def test_layout_propagates_through_changes_and_summary(self):
+        base = 1797890000123456789
+        self.write_meters(claude=(base, {"time": "2026-12-20T00:00:00+00:00", "left": 1}))
+        response, data = self.changes()
+        self.assertNotIn("layout", data)
+        since = data["ver"]
+        self.assertEqual(self.changes(since)[0].status, 304)
+
+        columns = [["Host"], ["Anthropic"]]
+        response, saved = self.put_layout(columns)
+        version = saved["ver"]
+        self.assertNotEqual(version, since)
+        response, data = self.changes(since)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["ETag"], f'"{version}"')
+        self.assertEqual(data, {"ver": version, "at": data["at"], "items": {}, "layout": columns})
+        self.assertEqual(self.changes(version)[0].status, 304)
+
+        self.client.request("DELETE", "/layout")
+        self.client.getresponse().read()
+        response, data = self.changes(version)
+        self.assertIsNone(data["layout"])
+        self.assertNotEqual(data["ver"], version)
+
+        self.put_layout(columns)
+        response, body = self.request("/summary.json")
+        data = json.loads(body)
+        self.assertEqual(data["layout"], columns)
+        self.assertEqual(response.headers["ETag"], f'"{data["ver"]}"')
+        response, _ = self.request("/summary.json", **{"If-None-Match": f'"{data["ver"]}"'})
+        self.assertEqual(response.status, 304)
+
+    def test_layout_edits_outside_the_server_are_picked_up(self):
+        path = self.root / "layout.json"
+        path.write_text(json.dumps({"columns": [["Host"]]}))
+        _, data = self.changes()
+        self.assertEqual(data["layout"], [["Host"]])
+        since = data["ver"]
+        self.assertEqual(self.changes(since)[0].status, 304)
+        path.write_text(json.dumps({"columns": [["Google"]]}))
+        stamp = 1797890000123456789
+        os.utime(path, ns=(stamp, stamp))
+        _, data = self.changes(since)
+        self.assertEqual(data["layout"], [["Google"]])
+        self.assertNotEqual(data["ver"], since)

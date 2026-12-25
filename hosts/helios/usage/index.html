@@ -50,7 +50,8 @@
     .legend,
     nav,
     #reload,
-    #multi {
+    #multi,
+    #reset {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -80,7 +81,8 @@
       min-height: 44px;
       gap: 6px;
     }
-    #multi {
+    #multi,
+    #reset {
       min-height: 38px;
       padding: 0 10px;
       border: 1px solid var(--edge);
@@ -154,9 +156,50 @@
       overflow: hidden;
     }
     section h2 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       padding: 8px;
       font-size: 16px;
       background: #242d33;
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    section h2 span {
+      flex: 1;
+      min-width: 0;
+    }
+    .grip {
+      flex: none;
+      color: #7a8d99;
+      touch-action: none;
+    }
+    section.dragging {
+      opacity: 0.4;
+      outline: 2px dashed var(--blue);
+      outline-offset: -2px;
+    }
+    .drop-mark {
+      flex: none;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--blue);
+    }
+    .drop-new {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed #3a4750;
+      border-radius: 3px;
+      color: #7a8d99;
+      font-size: 12px;
+    }
+    .drop-new.hover {
+      border-color: var(--blue);
+      color: #f3f6f5;
     }
     .cell {
       display: block;
@@ -453,6 +496,7 @@
     <h1>AI 利用枠</h1>
     <div class="actions">
       <button id="multi" type="button" aria-pressed="false">複数選択</button>
+      <button id="reset" type="button">配置リセット</button>
       <button id="reload" type="button" aria-label="再読み込み">
         <span id="collected"></span>
         <svg
@@ -485,7 +529,7 @@
   <details>
     <summary>グラフの見方と更新間隔</summary>
     <p>
-      見出しをタップするか、横にスワイプして列を移動できます。利用枠を選ぶと下にグラフが開きます。PC では Ctrl（Mac は Cmd）+ クリック、スマホでは右上の「複数選択」をオンにすると複数グラフを縦に並べて比較できます。
+      見出しをタップするか、横にスワイプして列を移動できます。各カードの見出しをドラッグするとカードを列内や列間で並び替えられ、並び順はサーバーに保存されてどの端末でも同じに表示されます。ヘッダーの「配置リセット」で既定の並びに戻ります。利用枠を選ぶと下にグラフが開きます。PC では Ctrl（Mac は Cmd）+ クリック、スマホでは右上の「複数選択」をオンにすると複数グラフを縦に並べて比較できます。
     </p>
     <p>
       残量グラフの右端は最新集計時刻、左端はそこから枠の周期を引いた時刻です。各枠の最新実測から右端までは最新の値を維持して水平に延ばします。灰色の破線は、各実測で取得したリセット時刻まで均等に使った場合の残量です。リセット時刻が無いところだけ、次に取得したリセット時刻の周期の始まり
@@ -1605,18 +1649,78 @@
     }
     const deck = el("columns"),
       nav = el("companies");
-    const companyColumns = [
-      ["Host"],
-      ["Anthropic", "OpenAI", "Boundless"],
-      ["Google"],
-      ["Fireworks", "Meta", "Cognition", "Cloudflare Main", "Cloudflare Sub"],
-      ["AWS", "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"],
-    ];
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
+    const DEFAULT_COMPANY_COLUMNS = [
+      ["Host", "Cognition"],
+      ["Anthropic", "OpenAI", "Fireworks", "Boundless"],
+      ["Google"],
+      ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"],
+      ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"],
+    ];
+    // Height of a column in card units: one cell plus a fixed share per section.
+    const columnHeight = (names) =>
+      names.reduce((height, name) => height + companyByName[name].rows.length + 0.53, 0);
+    function normalizeColumns(columns) {
+      const copy = () => DEFAULT_COMPANY_COLUMNS.map((column) => [...column]);
+      if (!Array.isArray(columns)) return copy();
+      const seen = new Set();
+      const next = columns
+        .filter(Array.isArray)
+        .map((column) =>
+          column.filter((name) => {
+            if (!companyByName[name] || seen.has(name)) return false;
+            seen.add(name);
+            return true;
+          }),
+        )
+        .filter((column) => column.length);
+      if (!next.length) return copy();
+      // Companies added to the page later land in the column that renders the
+      // shortest instead of disappearing from saved layouts.
+      for (const { name } of companies) {
+        if (seen.has(name)) continue;
+        const heights = next.map(columnHeight);
+        next[heights.indexOf(Math.min(...heights))].push(name);
+      }
+      return next;
+    }
+    function moveCompany(columns, name, targetCol, targetIndex) {
+      const source = columns.findIndex((column) => column.includes(name));
+      if (source < 0) return columns.map((column) => [...column]);
+      const next = columns.map((column) => [...column]);
+      next[source].splice(next[source].indexOf(name), 1);
+      const pruned = !next[source].length;
+      if (pruned) next.splice(source, 1);
+      const col = source < targetCol && pruned
+        ? Math.max(0, targetCol - 1)
+        : Math.min(targetCol, next.length);
+      if (col >= next.length) next.push([name]);
+      else next[col].splice(Math.max(0, Math.min(targetIndex, next[col].length)), 0, name);
+      return next;
+    }
+    const layoutKey = "llm-usage-layout-v1";
+    function readSavedLayout() {
+      try {
+        if (typeof localStorage !== "undefined")
+          return JSON.parse(localStorage.getItem(layoutKey) ?? "null");
+      } catch {
+        // Storage may be unavailable or contain a corrupt layout.
+      }
+      return null;
+    }
+    function writeSavedLayout() {
+      try {
+        if (typeof localStorage !== "undefined")
+          localStorage.setItem(layoutKey, JSON.stringify(companyColumns));
+      } catch {
+        // Private browsing or quota limits must not interrupt a layout change.
+      }
+    }
+    let companyColumns = normalizeColumns(readSavedLayout());
     function markVisible() {
       nav.hidden = deck.scrollWidth <= deck.clientWidth + 1;
       const bounds = deck.getBoundingClientRect();
-      const visible = Array.from(deck.children).map((column) => {
+      const visible = Array.from(deck.children || []).map((column) => {
         const rect = column.getBoundingClientRect();
         const center = (rect.left + rect.right) / 2;
         return center >= bounds.left && center <= bounds.right;
@@ -1626,9 +1730,30 @@
         button.classList.toggle("visible", Boolean(visible[col]));
       }
     }
-    nav.innerHTML = companyColumns
-      .flatMap((names, col) => names.map((name) => `<button data-col="${col}">${name}</button>`))
-      .join("");
+    const grip = '<svg class="grip" width="12" height="18" viewBox="0 0 12 18" aria-hidden="true"><path d="M3 4h1.6M7.4 4H9M3 9h1.6M7.4 9H9M3 14h1.6M7.4 14H9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    function renderNav() {
+      nav.innerHTML = companyColumns
+        .flatMap((names, col) => names.map((name) => `<button data-col="${col}">${name}</button>`))
+        .join("");
+    }
+    function renderColumns() {
+      const x = deck.scrollLeft;
+      deck.innerHTML = companyColumns
+        .map(
+          (names) =>
+            `<div class="col">${names
+              .map((name) => {
+                const c = companyByName[name];
+                return `<section data-company="${c.name}"><h2>${grip}<span>${c.name}</span></h2>${c.rows.map(([key]) => cellHtml.get(key)).join("")}</section>`;
+              })
+              .join("")}</div>`,
+        )
+        .join("");
+      if (deck.scrollLeft !== x) deck.scrollLeft = x;
+      renderNav();
+      scheduleVisible();
+      showFocus();
+    }
     nav.onclick = (e) => {
       const col = e.target.dataset.col;
       if (col == null || !deck.children[col]) return;
@@ -1650,6 +1775,7 @@
     }
     deck.addEventListener?.("scroll", scheduleVisible, { passive: true });
     window.addEventListener("resize", scheduleVisible, { passive: true });
+    renderNav();
     deck.onclick = (e) => {
       const button = e.target.closest(".cell");
       if (!button) return;
@@ -1676,6 +1802,135 @@
     el("multi").onclick = () => {
       multi = !multi;
       el("multi").setAttribute("aria-pressed", String(multi));
+    };
+    let dragState = null;
+    function applyLayout(layout) {
+      if (layout === undefined || dragState?.active) return;
+      const next = normalizeColumns(layout);
+      if (JSON.stringify(next) === JSON.stringify(companyColumns)) return;
+      companyColumns = next;
+      writeSavedLayout();
+      if (deck.children?.length) renderColumns();
+    }
+    async function saveLayout() {
+      try {
+        await fetch("layout", {
+          method: "PUT",
+          cache: "no-cache",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ columns: companyColumns }),
+        });
+      } catch {
+        // The layout is cached locally and saved again on the next change.
+      }
+    }
+    function showDrop(e) {
+      const bounds = deck.getBoundingClientRect();
+      const edge = Math.min(48, bounds.width / 4);
+      // Scroll the deck when the pointer nears a horizontal edge.
+      if (e.clientX < bounds.left + edge) deck.scrollLeft -= Math.ceil(bounds.left + edge - e.clientX) / 2;
+      else if (e.clientX > bounds.right - edge) deck.scrollLeft += Math.ceil(e.clientX - bounds.right + edge) / 2;
+      const columns = Array.from(deck.children).filter((child) => child.classList?.contains("col"));
+      const zone = dragState.zone ??= document.createElement("div");
+      zone.className = "drop-new";
+      zone.textContent = "新しい列";
+      const last = columns.at(-1)?.getBoundingClientRect();
+      let target;
+      if (last && e.clientX > last.right + 8 && columns.length < 20) {
+        if (zone.parentNode !== deck) deck.appendChild(zone);
+        zone.classList.add("hover");
+        target = { col: columns.length, index: 0 };
+      } else {
+        zone.classList.remove("hover");
+        zone.remove();
+        if (!columns.length) return;
+        let best = null;
+        let bestDistance = Infinity;
+        for (const [index, column] of columns.entries()) {
+          const rect = column.getBoundingClientRect();
+          const distance = e.clientX < rect.left ? rect.left - e.clientX
+            : e.clientX > rect.right ? e.clientX - rect.right : 0;
+          if (distance < bestDistance) [best, bestDistance] = [index, distance];
+        }
+        const others = Array.from(columns[best].children).filter(
+          (card) => card.tagName === "SECTION" && card !== dragState.section,
+        );
+        target = {
+          col: best,
+          index: others.filter((card) => {
+            const rect = card.getBoundingClientRect();
+            return e.clientY > (rect.top + rect.bottom) / 2;
+          }).length,
+        };
+      }
+      dragState.target = target;
+      const mark = dragState.mark ??= document.createElement("div");
+      mark.className = "drop-mark";
+      if (target.col >= columns.length) {
+        zone.appendChild(mark);
+        return;
+      }
+      const others = Array.from(columns[target.col].children).filter(
+        (card) => card.tagName === "SECTION" && card !== dragState.section,
+      );
+      columns[target.col].insertBefore(mark, others[target.index] ?? null);
+    }
+    function endDrag(cancel) {
+      const state = dragState;
+      if (!state) return;
+      dragState = null;
+      state.mark?.remove();
+      state.zone?.remove();
+      state.section?.classList.remove("dragging");
+      if (cancel || !state.active || !state.target) return;
+      const { col, index } = state.target;
+      const next = moveCompany(companyColumns, state.name, col, index);
+      if (JSON.stringify(next) === JSON.stringify(companyColumns)) return;
+      companyColumns = next;
+      writeSavedLayout();
+      renderColumns();
+      saveLayout();
+    }
+    deck.addEventListener?.("pointerdown", (e) => {
+      if (!e.isPrimary || dragState || (e.pointerType === "mouse" && e.button !== 0)) return;
+      const handle = e.target?.closest?.("h2");
+      const section = handle?.closest("section");
+      if (!section) return;
+      dragState = {
+        name: section.dataset.company,
+        section,
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        active: false,
+      };
+      handle.setPointerCapture?.(e.pointerId);
+    });
+    deck.addEventListener?.("pointermove", (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      if (!dragState.active) {
+        if (Math.hypot(e.clientX - dragState.x, e.clientY - dragState.y) < 6) return;
+        dragState.active = true;
+        dragState.section.classList.add("dragging");
+      }
+      showDrop(e);
+    });
+    deck.addEventListener?.("pointerup", (e) => {
+      if (dragState?.pointerId === e.pointerId) endDrag(false);
+    });
+    deck.addEventListener?.("pointercancel", (e) => {
+      if (dragState?.pointerId === e.pointerId) endDrag(true);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") endDrag(true);
+    });
+    el("reset").onclick = async () => {
+      try {
+        await fetch("layout", { method: "DELETE", cache: "no-cache" });
+      } catch {
+        // Reset locally even when the server is unreachable.
+      }
+      applyLayout(null);
     };
     const historyCache = new Map();
     const cellHtml = new Map();
@@ -1770,17 +2025,7 @@
         if (deck.scrollLeft !== x) deck.scrollLeft = x;
       } else {
         for (const [key, m] of Object.entries(meters)) cellHtml.set(key, cell(m));
-        deck.innerHTML = companyColumns
-          .map(
-            (names) =>
-              `<div class="col">${names
-                .map((name) => {
-                  const c = companyByName[name];
-                  return `<section><h2>${c.name}</h2>${c.rows.map(([key]) => cellHtml.get(key)).join("")}</section>`;
-                })
-                .join("")}</div>`,
-          )
-          .join("");
+        renderColumns();
       }
       scheduleVisible();
       showFocus();
@@ -1844,10 +2089,11 @@
       }
       if (res.status === 404) return null;
       if (!res.ok) throw Error();
-      const { ver, at, items: changed } = await res.json();
+      const { ver, at, items: changed, layout } = await res.json();
       if (gen !== loadGen) return [];
       if (!validVersion(ver) || !validCache(at, changed)) return null;
       clearNotice();
+      applyLayout(layout);
       for (const [key, item] of Object.entries(changed)) {
         if (historyFields(item).length) rememberHistory(key, item);
         else historyCache.delete(key);
@@ -1863,9 +2109,10 @@
       const split = res.ok;
       if (!split) res = await fetch("data.json", { cache: "no-cache" });
       if (!res.ok) throw Error();
-      const { items, at, ver } = await res.json();
+      const { items, at, ver, layout } = await res.json();
       if (gen !== loadGen) return [];
       lastVer = split ? validVersion(ver) : undefined;
+      applyLayout(layout);
       const merged = split ? mergeSummary(items, force) : items;
       clearNotice();
       if (!force && split && at === renderedAt && deck.children.length &&
