@@ -85,7 +85,7 @@ class CloudWaitTest(unittest.TestCase):
         self.assertIn("--no-link", prompt)
         self.assertIn("never run rm on a symlink", prompt)
         self.assertIn("standalone command", prompt)
-        self.assertIn("Sanmemory MCP is available", prompt)
+        self.assertIn("sanmemory-mcp", prompt)
         self.assertIn("git diff --binary", prompt)
 
     def test_cloud_session_retries_transient_timeout_and_stops_on_permanent_error(self):
