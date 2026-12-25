@@ -117,6 +117,10 @@ class CloudWaitTest(unittest.TestCase):
         self.assertEqual(once.call_count, 1)
         sleep.assert_not_called()
 
+    def test_t3_env_treats_local_machine_name_as_local(self):
+        self.assertEqual(self.server.t3_env("helios"), [])
+        self.assertEqual(self.server.t3_env("conao-nixos-helios"), [])
+
     def test_a_canceled_task_frees_its_slot_and_is_not_written_to(self):
         self.server.running[TASK] = ("claudecodeweb", "work/dev")
         self.server.save_task(TASK, "session_1", 10)
