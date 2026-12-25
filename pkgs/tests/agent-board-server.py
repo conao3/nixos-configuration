@@ -85,6 +85,37 @@ class CloudWaitTest(unittest.TestCase):
         self.assertIn("--no-link", prompt)
         self.assertIn("never run rm on a symlink", prompt)
         self.assertIn("standalone command", prompt)
+        self.assertIn("Sanmemory MCP is available", prompt)
+        self.assertIn("git diff --binary", prompt)
+
+    def test_cloud_session_retries_transient_timeout_and_stops_on_permanent_error(self):
+        with (
+            mock.patch.object(
+                self.server,
+                "cloud_session_once",
+                side_effect=[
+                    RuntimeError("claude --cloud started no session: Error: Cloud session create failed: timeout of 15000ms exceeded EXIT=1"),
+                    "session_recovered",
+                ],
+            ) as once,
+            mock.patch.object(self.server.time, "sleep") as sleep,
+        ):
+            self.assertEqual(self.server.cloud_session(TASK, "hi", ["--model", "opus"]), "session_recovered")
+        self.assertEqual(once.call_count, 2)
+        self.assertEqual(sleep.call_args_list, [mock.call(10), mock.call(1)])
+
+        with (
+            mock.patch.object(
+                self.server,
+                "cloud_session_once",
+                side_effect=RuntimeError("claude --cloud started no session: Invalid repository URL"),
+            ) as once,
+            mock.patch.object(self.server.time, "sleep") as sleep,
+            self.assertRaisesRegex(RuntimeError, "Invalid repository URL"),
+        ):
+            self.server.cloud_session(TASK, "hi", ["--model", "opus"])
+        self.assertEqual(once.call_count, 1)
+        sleep.assert_not_called()
 
     def test_a_canceled_task_frees_its_slot_and_is_not_written_to(self):
         self.server.running[TASK] = ("claudecodeweb", "work/dev")

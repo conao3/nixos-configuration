@@ -39,8 +39,15 @@ VB = f"BOARD_URL={VIEW}/api/board vb"
 CLOUD_ENV = {**os.environ, "CLAUDE_CONFIG_DIR": os.environ["AGENT_BOARD_CLAUDE_CONFIG_DIR"]}
 CLOUD_TMUX = ["tmux", "-L", "agent-board"]
 CLOUD_TIMEOUT = 6 * 3600
+CLOUD_SPAWN_ATTEMPTS = 3
+CLOUD_SPAWN_BACKOFF = 10
+CLOUD_TRANSIENT = re.compile(
+    r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session",
+    re.IGNORECASE,
+)
 pending_lock = threading.Lock()
 critical = threading.Lock()
+cloud_spawn_lock = threading.Lock()
 stopping = threading.Event()
 
 
@@ -192,7 +199,7 @@ Use BLOCKED instead of step 3 when you need a decision from the owner, and FAILE
 
 def intro(task, host, harness):
     if harness == CLOUD:
-        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel that has no write access to GitHub. Local memory and sanmemory MCP are not here: the thread is your whole request. Do not commit, push or add a repository: attach each file you change to the reply of step 3 with --attach <file> (one --attach per file), and the task's creator commits them. Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). The first vb call joins the tailnet and takes about 15 seconds."
+        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel. Sanmemory MCP is available when configured in the cloud environment; read only what your task needs, and treat the thread as your authoritative request. Unless the task explicitly instructs otherwise, do not commit, push or add a repository: register new files with git add -N, create one binary-safe patch with git diff --binary > /tmp/changes.patch, and attach it to the reply of step 3 with --attach /tmp/changes.patch so the task's creator commits it. Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). The first vb call joins the tailnet and takes about 15 seconds."
     where = f" This thread runs in its own git worktree of {repo_path(task)}, on a new branch from the default branch. Work and commit there: when your turn ends with DONE, the board server archives this thread and bb discards the worktree, keeping only the branch. When the task says to push to a branch, rebase onto it and push with git push origin HEAD:<branch>." if harness == "bb" else ""
     return f"You are a worker for board task #{task} on host {host}.{where} Before anything else, read {AGENTS_NOTE} and follow its section on workers."
 
@@ -281,7 +288,7 @@ def pick_model(task, labels, harness, skip=()):
     return model_args
 
 
-def cloud_session(task, prompt, model_args):
+def cloud_session_once(task, prompt, model_args):
     name = f"board-task-{task}"
     prompt_file = TASKS / f"{task}.prompt"
     prompt_file.write_text(prompt)
@@ -304,6 +311,25 @@ def cloud_session(task, prompt, model_args):
     finally:
         subprocess.run([*CLOUD_TMUX, "kill-session", "-t", name], capture_output=True)
         prompt_file.unlink(missing_ok=True)
+
+
+def cloud_session(task, prompt, model_args):
+    last_error = None
+    for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
+        try:
+            with cloud_spawn_lock:
+                session = cloud_session_once(task, prompt, model_args)
+                time.sleep(1)
+                return session
+        except RuntimeError as e:
+            last_error = e
+            if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
+                delay = CLOUD_SPAWN_BACKOFF * attempt
+                log(f"task {task}: transient cloud session start error (attempt {attempt}/{CLOUD_SPAWN_ATTEMPTS}), retrying in {delay}s: {e}")
+                time.sleep(delay)
+                continue
+            raise
+    raise last_error
 
 
 def spawn(task, host, harness, prompt, model_args):
@@ -611,8 +637,11 @@ def work(task, host, harness):
             log(f"task {task} resumes in {harness} thread {thread} on {host}")
         else:
             model_args = pick_model(task, task_root(task)["labels"], harness)
-            with critical:
+            if harness == CLOUD:
                 thread, before = start(task, host, harness, model_args)
+            else:
+                with critical:
+                    thread, before = start(task, host, harness, model_args)
             log(f"task {task} runs in {harness} thread {thread} on {host}")
     except (ValueError, RuntimeError, Unreachable) as e:
         return "failed", str(e)
