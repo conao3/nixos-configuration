@@ -22,7 +22,7 @@
           helios = 2;
           eos = 5;
           claudecodeweb = 20;
-          codexcloud = 10;
+          codexcloud = 30;
         };
       })
     ];
