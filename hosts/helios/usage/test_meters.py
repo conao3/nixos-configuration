@@ -723,7 +723,7 @@ class ApiTests(unittest.TestCase):
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
         keys = ("boundlessRate", "boundlessBucket", "nexus", "nexusFiveHour", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
-        keys += ("xcodeCloud", "vercelGateway", "awsPersonal", "awsCompany")
+        keys += ("xcodeCloud", "easBuildIos", "easBuildTotal", "vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
         retired = ("boundlessDay", "boundlessHour")
         self.output.write_text(json.dumps({"items": {k: previous for k in keys + retired}}))
@@ -768,6 +768,7 @@ class ApiTests(unittest.TestCase):
               patch("collect.update_browsers"), patch("collect.update_duet"),
               patch("collect.fetch_elevenlabs", side_effect=OSError()),
               patch("collect.fetch_xcode_cloud", side_effect=OSError()),
+              patch("collect.fetch_eas_build", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
               patch("collect.fetch_vercel_gateway", side_effect=OSError()),
@@ -938,6 +939,132 @@ class XcodeCloudTests(unittest.TestCase):
             result = collect.fetch_xcode_cloud(self.output)["xcodeCloud"]
             self.assertEqual((result["left"], result["runs"]), (100, 0))
             self.assertEqual(json.loads(self.cache.read_text()), {})
+
+
+class EasBuildTests(unittest.TestCase):
+    stamp = "2026-12-21T12:00:00+00:00"
+    start = "2026-12-01T00:00:00.000Z"
+    end = "2027-01-01T00:00:00.000Z"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.token = self.root / "expo-token"
+        self.token.write_text("  secret-token\n")
+        self.enterContext(patch("collect.now", return_value=self.stamp))
+        self.api = self.enterContext(patch("collect.api_json"))
+
+    def response(self, *, used=13, limit=30, builds=None, overage=None):
+        return {"data": {"account": {"byName": {
+            "usageMetrics": {"byBillingPeriod": {
+                "billingPeriod": {"start": self.start, "end": self.end},
+                "planMetrics": [
+                    {"serviceMetric": "LOCAL_BUILDS", "value": 0, "limit": 10},
+                    {"serviceMetric": "BUILDS", "value": used, "limit": limit},
+                ],
+                "overageMetrics": overage if overage is not None else [
+                    {"serviceMetric": "BUILDS", "value": 3,
+                     "metadata": {"__typename": "AccountUsageEASBuildMetadata",
+                                  "waiverType": "FAST_FAILED_BUILD"}},
+                ],
+            }},
+            "appsPaginated": {"edges": [
+                {"node": {"slug": "app", "builds": builds or []}},
+            ]},
+        }}}}
+
+    def test_normal_ios_and_total_remaining(self):
+        builds = [
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-12-08T17:26:28.640Z"},
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-12-08T05:52:08.277Z"},
+            {"platform": "IOS", "status": "ERRORED", "createdAt": "2026-12-08T04:52:07.745Z"},
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-12-01T00:00:00.000Z"},
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2027-01-01T00:00:00.000Z"},
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-11-30T23:59:59.999Z"},
+            {"platform": "ANDROID", "status": "FINISHED", "createdAt": "2026-12-08T17:00:00.000Z"},
+            {"platform": "IOS", "status": "IN_PROGRESS", "createdAt": "2026-12-08T18:00:00.000Z"},
+        ]
+        self.api.return_value = self.response(used=3, limit=30, builds=builds)
+        result = collect.fetch_eas_build(token_path=self.token)
+        period = collect.ms(self.end) - collect.ms(self.start)
+        ios = result["easBuildIos"]
+        total = result["easBuildTotal"]
+        self.assertEqual((ios["usedIos"], ios["limitIos"]), (3, 15.0))
+        self.assertEqual((ios["usedTotal"], ios["limitTotal"]), (3, 30.0))
+        self.assertEqual(ios["left"], 80.0)
+        self.assertEqual(total["left"], 90.0)
+        self.assertEqual((ios["reset"], ios["period"]), (self.end, period))
+        self.assertEqual((total["reset"], total["period"]), (self.end, period))
+        self.assertEqual(total["waived"], 3.0)
+        self.assertEqual(ios["time"], self.stamp)
+        # Boundary: start included, end and previous month excluded, errored and non-iOS ignored.
+
+    def test_clamps_ios_count_to_total_and_reads_waivers(self):
+        builds = [{"platform": "IOS", "status": "FINISHED",
+                   "createdAt": "2026-12-08T00:00:00.000Z"} for _ in range(10)]
+        self.api.return_value = self.response(used=5, limit=30, builds=builds, overage=[
+            {"serviceMetric": "BUILDS", "value": 2,
+             "metadata": {"waiverType": "FAST_FAILED_BUILD"}},
+            {"serviceMetric": "BUILDS", "value": 4, "metadata": {"waiverType": "OTHER"}},
+            {"serviceMetric": "LOCAL_BUILDS", "value": 9,
+             "metadata": {"waiverType": "FAST_FAILED_BUILD"}},
+        ])
+        result = collect.fetch_eas_build(token_path=self.token)
+        self.assertEqual(result["easBuildIos"]["usedIos"], 5)
+        self.assertEqual(result["easBuildIos"]["left"], 66.67)
+        self.assertEqual(result["easBuildTotal"]["left"], 83.33)
+        self.assertEqual(result["easBuildTotal"]["waived"], 6.0)
+
+    def test_waiver_and_errored_builds_are_excluded_from_ios_usage(self):
+        builds = [
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-12-02T00:00:00.000Z"},
+            {"platform": "IOS", "status": "ERRORED", "createdAt": "2026-12-03T00:00:00.000Z"},
+            {"platform": "IOS", "status": "FINISHED", "createdAt": "2026-12-04T00:00:00.000Z"},
+        ]
+        self.api.return_value = self.response(used=2, limit=30, builds=builds, overage=[
+            {"serviceMetric": "BUILDS", "value": 1,
+             "metadata": {"waiverType": "FAST_FAILED_BUILD"}},
+        ])
+        result = collect.fetch_eas_build(token_path=self.token)
+        self.assertEqual(result["easBuildIos"]["usedIos"], 2)
+        self.assertEqual(result["easBuildTotal"]["waived"], 1.0)
+        self.assertEqual(result["easBuildIos"]["usedTotal"], 2.0)
+
+    def test_query_and_headers(self):
+        self.api.return_value = self.response(builds=[])
+        result = collect.fetch_eas_build(token_path=self.token, account_name="custom-org", limit_ios=10.0)
+        args, kwargs = self.api.call_args
+        self.assertEqual(args[0], "https://api.expo.dev/graphql")
+        self.assertEqual(args[1], "secret-token")
+        self.assertEqual(kwargs["headers"], {"User-Agent": "llm-usage/1.0"})
+        self.assertEqual(kwargs["body"]["variables"], {
+            "accountName": "custom-org", "date": "2026-12-21T12:00:00.000Z",
+        })
+        self.assertIn("appsPaginated(first: 50)", kwargs["body"]["query"])
+        self.assertIn("byBillingPeriod", kwargs["body"]["query"])
+        self.assertEqual(result["easBuildIos"]["limitIos"], 10.0)
+        self.assertEqual(result["easBuildIos"]["left"], 100.0)
+        self.api.return_value = self.response(builds=[])
+        collect.fetch_eas_build(token_path=self.token)
+        self.assertEqual(self.api.call_args.kwargs["body"]["variables"]["accountName"], "sancode-org")
+
+    def test_missing_token_and_http_or_graphql_errors(self):
+        with self.assertRaises(OSError):
+            collect.fetch_eas_build(token_path=self.root / "missing")
+        self.token.write_text("  \n")
+        with self.assertRaises(ValueError):
+            collect.fetch_eas_build(token_path=self.token)
+        self.api.assert_not_called()
+        self.token.write_text("token")
+        self.api.side_effect = HTTPError(collect.EAS_GRAPHQL_URL, 403, "forbidden", {}, None)
+        with self.assertRaises(HTTPError):
+            collect.fetch_eas_build(token_path=self.token)
+        self.api.side_effect = None
+        self.api.return_value = {"errors": [{"message": "denied"}]}
+        with self.assertRaises(ValueError):
+            collect.fetch_eas_build(token_path=self.token)
+        self.api.return_value = {"data": {"account": {"byName": None}}}
+        with self.assertRaises(ValueError):
+            collect.fetch_eas_build(token_path=self.token)
 
 
 class ComputeTests(unittest.TestCase):
@@ -2122,7 +2249,12 @@ class MeterFileTests(unittest.TestCase):
                         fetch_elevenlabs="elevenLabs", fetch_fish_audio="fishAudio", fetch_xcode_cloud="xcodeCloud",
                         fetch_kaggle="kaggleGpu", fetch_duet="duet")
         patches = [patch(f"collect.{name}", side_effect=lambda *_, key=key: one(key)) for name, key in fetchers.items()]
+        def eas():
+            if isinstance(fetched.get("eas"), dict):
+                return fetched["eas"]
+            raise OSError("eas")
         patches += [
+            patch("collect.fetch_eas_build", side_effect=eas),
             patch("collect.read", side_effect=lambda name, gist: one(name)[name]),
             patch("collect.fetch_aws_budget", side_effect=lambda path, key: one(key)),
             patch("collect.fetch_boundless", side_effect=lambda output: fetched["boundless"]),
@@ -2165,6 +2297,16 @@ class MeterFileTests(unittest.TestCase):
         self.assertEqual(set(exported), {"at", "items"})
         self.assertEqual(exported["items"], {p.stem: self.read(p.stem) for p in self.meters.glob("*.json")})
         self.assertEqual(exported["items"]["duetDay"], others["duetDay"])
+
+    def test_api_writes_expo_build_meters(self):
+        ios = self.sample(left=13.33, usedIos=13, limitIos=15, usedTotal=13, limitTotal=30)
+        total = self.sample(left=56.67, usedTotal=13, limitTotal=30, waived=3)
+        self.run_api({
+            "claude": self.sample(), "duet": dict(time=self.stamp, reset=None, period=1000, used=1),
+            "eas": {"easBuildIos": ios, "easBuildTotal": total},
+        })
+        self.assertEqual(self.read("easBuildIos")["history"], [[self.at, 13.33, None]])
+        self.assertEqual(self.read("easBuildTotal")["history"], [[self.at, 56.67, None]])
 
     def test_modal_waits_for_its_own_interval(self):
         rate = dict(time=self.stamp, reset=None, period=1000)

@@ -864,6 +864,116 @@ def fetch_xcode_cloud(output, env_path=ASC_ENV_PATH, limit_hours=25.0):
     )}
 
 
+EAS_TOKEN_PATH = Path.home() / ".config/sanrecap/expo-token"
+EAS_GRAPHQL_URL = "https://api.expo.dev/graphql"
+EAS_USER_AGENT = "llm-usage/1.0"
+EAS_ACCOUNT_NAME = "sancode-org"
+EAS_IOS_BUILD_LIMIT = 15.0
+EAS_USAGE_QUERY = """
+query ExpoBuildUsage($accountName: String!, $date: DateTime!) {
+  account {
+    byName(accountName: $accountName) {
+      usageMetrics {
+        byBillingPeriod(date: $date, service: BUILDS) {
+          billingPeriod { start end }
+          planMetrics { serviceMetric value limit }
+          overageMetrics {
+            serviceMetric
+            value
+            metadata {
+              ... on AccountUsageEASBuildMetadata { waiverType }
+            }
+          }
+        }
+      }
+      appsPaginated(first: 50) {
+        edges {
+          node {
+            slug
+            builds(offset: 0, limit: 50) {
+              platform
+              status
+              createdAt
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_eas_build(token_path=EAS_TOKEN_PATH, account_name=EAS_ACCOUNT_NAME,
+                    limit_ios=EAS_IOS_BUILD_LIMIT):
+    token = Path(token_path).read_text().strip()
+    if not token:
+        raise ValueError("Missing Expo token")
+    stamp = now()
+    date = datetime.datetime.fromisoformat(stamp).astimezone(datetime.UTC).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z")
+    data = api_json(
+        EAS_GRAPHQL_URL,
+        token,
+        body={"query": EAS_USAGE_QUERY, "variables": {"accountName": account_name, "date": date}},
+        headers={"User-Agent": EAS_USER_AGENT},
+    )
+    if not isinstance(data, dict) or data.get("errors"):
+        raise ValueError("Expo GraphQL error")
+    try:
+        account = data["data"]["account"]["byName"]
+        metrics = account["usageMetrics"]["byBillingPeriod"]
+        billing = metrics["billingPeriod"]
+        start_ms, end_ms = ms(billing["start"]), ms(billing["end"])
+        period = end_ms - start_ms
+        if period <= 0:
+            raise ValueError("Invalid Expo billing period")
+        plan = next(
+            (row for row in metrics["planMetrics"] if row.get("serviceMetric") == "BUILDS"),
+            None,
+        )
+        if plan is None:
+            raise ValueError("Missing Expo build metric")
+        used_total = float(plan["value"])
+        limit_total = float(plan["limit"])
+        if not (math.isfinite(used_total) and math.isfinite(limit_total)
+                and used_total >= 0 and limit_total > 0):
+            raise ValueError("Invalid Expo build metric")
+        if not (isinstance(limit_ios, (int, float)) and math.isfinite(limit_ios) and limit_ios > 0):
+            raise ValueError("Invalid Expo iOS build limit")
+        waived = 0.0
+        for row in metrics.get("overageMetrics") or []:
+            metadata = row.get("metadata") or {}
+            waiver = metadata.get("waiverType") or row.get("waiverType")
+            if row.get("serviceMetric") == "BUILDS" and waiver:
+                waived += float(row.get("value") or 0)
+        used_ios = 0
+        for edge in (account.get("appsPaginated") or {}).get("edges") or []:
+            node = (edge or {}).get("node") or {}
+            for build in node.get("builds") or []:
+                if build.get("platform") != "IOS" or build.get("status") != "FINISHED":
+                    continue
+                created = build.get("createdAt")
+                if created and start_ms <= ms(created) < end_ms:
+                    used_ios += 1
+        used_ios = min(used_ios, used_total)
+        left_ios = round(max(0.0, min(100.0, 100.0 * (float(limit_ios) - used_ios) / float(limit_ios))), 2)
+        left_total = round(max(0.0, min(100.0, 100.0 * (limit_total - used_total) / limit_total)), 2)
+        reset = billing["end"]
+        common = dict(time=stamp, reset=reset, period=period)
+        return {
+            "easBuildIos": dict(
+                **common, left=left_ios, usedIos=used_ios, limitIos=float(limit_ios),
+                usedTotal=used_total, limitTotal=limit_total,
+            ),
+            "easBuildTotal": dict(
+                **common, left=left_total, usedTotal=used_total, limitTotal=limit_total, waived=waived,
+            ),
+        }
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Invalid Expo usage response") from exc
+
+
 def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.readonly"):
     sa = json.loads(Path(sa_path).read_text())
     issued = int(time.time())
@@ -1417,7 +1527,8 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "nexus", "nexusFiveHour", "vercelGateway", "awsPersonal", "awsCompany",
-    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "kaggleGpu", "gcp", "gcpCredit", "duet",
+    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
+    "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
     *CF_KEYS,
     *(key for _, _, keys in BROWSER_GROUPS for key in keys),
@@ -1662,6 +1773,7 @@ def api_jobs(widget, output):
     jobs[("elevenLabs",)] = fetch_elevenlabs
     jobs[("fishAudio",)] = fetch_fish_audio
     jobs[("xcodeCloud",)] = lambda: fetch_xcode_cloud(output)
+    jobs[("easBuildIos", "easBuildTotal")] = fetch_eas_build
     jobs[("kaggleGpu",)] = fetch_kaggle
     return jobs
 

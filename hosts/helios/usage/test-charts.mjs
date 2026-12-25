@@ -182,7 +182,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
     "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub",
-    "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
+    "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
   assert.deepEqual(groups, {
     Host: [
@@ -203,6 +203,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
     "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
     Apple: ["xcodeCloud"],
+    Expo: ["easBuildIos", "easBuildTotal"],
     Vercel: ["vercelGateway"],
     Exa: ["exa"],
     Modal: ["modal"],
@@ -213,16 +214,16 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 42);
+  assert.equal(Object.values(groups).flat().length, 44);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 17);
+  assert.equal(columns.flat().length, 18);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
   assert.deepEqual(Array.from(columns[0]), ["Host"]);
-  assert.deepEqual(Array.from(columns[4]), ["AWS", "Apple", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[4]), ["AWS", "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [8, 7, 10, 9, 8],
+    [8, 7, 10, 9, 10],
   );
 });
 
@@ -926,6 +927,62 @@ test("weekly and monthly quotas use their reset for pace", () => {
   }
 });
 
+test("Expo EAS Build iOS and total quotas use their own monthly limits and reset pace", () => {
+  const period = 31 * 24 * hour;
+  const reset = end + period * 0.5;
+  const ios = {
+    time: iso(end), period, reset: iso(reset), left: (100 * (15 - 13)) / 15,
+    usedIos: 13, limitIos: 15, usedTotal: 13, limitTotal: 30,
+  };
+  const total = {
+    time: iso(end), period, reset: iso(reset), left: (100 * (30 - 13)) / 30,
+    usedTotal: 13, limitTotal: 30, waived: 3,
+  };
+  const meters = page.buildMeters({ easBuildIos: ios, easBuildTotal: total });
+  const mi = meters.easBuildIos, mt = meters.easBuildTotal;
+  assert.equal(mi.company.name, "Expo");
+  assert.equal(mt.company.name, "Expo");
+  assert.equal(mi.title, "EAS Build iOS (月間)");
+  assert.equal(mt.title, "EAS Build 合計 (月間)");
+  assert.equal(mi.value, "13%");
+  assert.equal(mt.value, "57%");
+  assert.equal(mi.tone, "var(--red)");
+  assert.equal(mt.tone, "var(--blue)");
+  assert.equal(mi.next, page.fmt(reset) + " リセット");
+  assert.equal(mt.next, page.fmt(reset) + " リセット");
+  assert.equal(mi.extra, "残り 2 / 15 回 (使用 13 回)　合計 13 / 30 回");
+  assert.equal(mt.extra, "残り 17 / 30 回 (使用 13 回)　失敗免除 3 回");
+  assert.deepEqual(Array.from(page.selectService("easBuildIos")), ["easBuildIos"]);
+  assert.deepEqual(Array.from(page.selectService("easBuildTotal", true)), ["easBuildIos", "easBuildTotal"]);
+  assert.deepEqual(Array.from(page.removeSelected("easBuildIos")), ["easBuildTotal"]);
+  for (const m of [mi, mt]) {
+    const cell = page.cell(m);
+    assert.match(cell, /EAS Build/);
+    assert.doesNotMatch(cell, /<circle|NaN|undefined|Infinity/);
+    for (const expanded of [false, true]) {
+      const plot = page.plot(m, expanded);
+      assert.match(plot, /<polyline/);
+      assert(guide(plot));
+      assert.doesNotMatch(plot, /<circle|NaN|undefined|Infinity/);
+    }
+    const focus = page.focusItem(m, true);
+    assert.match(focus, new RegExp(`data-focus="${m.key}"`));
+    assert.match(focus, new RegExp(`data-remove="${m.key}"`));
+  }
+  elements.detail = { style: { setProperty() {} }, querySelector: () => ({}), showModal() {} };
+  page.showDetails(mi);
+  assert.match(elements.detail.innerHTML, /EAS Build iOS/);
+  assert.match(elements.detail.innerHTML, /15 回/);
+  assert.doesNotMatch(elements.detail.innerHTML, /sancode|サンコード|会社|法人|合同会社/i);
+  page.showDetails(mt);
+  assert.match(elements.detail.innerHTML, /30 回/);
+  assert.doesNotMatch(elements.detail.innerHTML, /sancode|サンコード|会社|法人|合同会社/i);
+  const low = page.buildMeters({ easBuildIos: { ...ios, left: 49.99 } }).easBuildIos;
+  const high = page.buildMeters({ easBuildIos: { ...ios, left: 50 } }).easBuildIos;
+  assert.equal(low.tone, "var(--red)");
+  assert.equal(high.tone, "var(--blue)");
+});
+
 test("multi-select supports Ctrl/Cmd additive clicks, mobile toggle mode, and per-card removal", () => {
   assert.deepEqual(Array.from(page.selectService("codex")), ["codex"]);
   // Additive click appends and toggles off without emptying selection.
@@ -1528,14 +1585,15 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 17);
-  assert.equal(rows.length, 42);
+  assert.equal(companies.length, 18);
+  assert.equal(rows.length, 44);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
     rate: 1, refill: 3, budget: 10, spent: 2, gross: 2, credit: 2, net: 0,
     jobs: 1, capacity: 2, open: 4, running: key === "board" || key === "t3Threads" ? 1 : true,
     done: 2,
+    ...(key.startsWith("eas") ? { usedIos: 2, limitIos: 15, usedTotal: 2, limitTotal: 30, waived: 1 } : {}),
     ...(specs[key].kind === "pick" ? {
       total: 6, recentTotal: 1, fallback: 1,
       keys: ["nexus"], totals: [6], recentTotals: [1], topRoutes: [["sonnet-nexus", 6]],
@@ -1641,6 +1699,15 @@ test("all charts extend their newest reading horizontally to the latest collecti
   // Restore renderedAt for subsequent tests.
   page.fetch = async () => ({ ok: true, json: () => ({ at: sample.time, items }) });
   await page.refresh(true);
+});
+
+test("all visible UI font sizes are at least 12px", () => {
+  const style = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const sizes = [...style.matchAll(/font-size:\s*([\d.]+)px/g)].map(([, value]) => Number(value));
+  assert(sizes.length > 0);
+  for (const size of sizes) assert(size >= 12, `font-size ${size}px is below 12px`);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotMatch(script, /font-size:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px/);
 });
 
 test("UI HTML contains no middle dots or em dashes", () => {
