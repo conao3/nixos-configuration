@@ -251,7 +251,7 @@ const PORT_CATALOG: PortCatalogEntry[] = [
     source: "home-manager/features/deepseek-harness.nix",
     access: "http://127.0.0.1:3080/ (tailnet: https://conao-nixos-helios.tail6dd115.ts.net:3080/)",
     href: "https://conao-nixos-helios.tail6dd115.ts.net:3080/",
-    note: "The startup URL with the process token is printed to the deepseek-harness systemd user journal.",
+    note: "Authenticates tailnet requests automatically via Tailscale-User-Login (conao3@gmail.com).",
     checkCurrentHostStatus: true,
   },
   {

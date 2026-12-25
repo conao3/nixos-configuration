@@ -10,6 +10,38 @@ let
 
   publicOrigin = "https://conao-nixos-helios.tail6dd115.ts.net:3080";
   publicAuthority = "conao-nixos-helios.tail6dd115.ts.net:3080";
+  allowedTailscaleLogin = "conao3@gmail.com";
+
+  tailscaleAuthPlugin = pkgs.writeText "dsh-tailscale-auth.mjs" ''
+    export const name = "tailscale-auth";
+    export const inject = ["connection", "connection.authentication"];
+
+    function header(headers, key) {
+      if (headers instanceof Headers) return headers.get(key) ?? undefined;
+      const value = headers?.[key];
+      return typeof value === "string" ? value : undefined;
+    }
+
+    export function apply(ctx, config = {}) {
+      const allowed = new Set(Array.isArray(config.allowedLogins) ? config.allowedLogins : []);
+      const peer = ctx.connection.createPeer({ principal: { kind: "owner" } });
+      ctx.connection.authentication.register({
+        authenticate(request) {
+          const login = header(request.headers, "tailscale-user-login");
+          return login !== undefined && allowed.has(login) ? peer : undefined;
+        },
+      });
+    }
+  '';
+
+  tailscaleAuthPatch = pkgs.writeText "deepseek-harness-tailscale-auth.patch.yml" ''
+    - insert:
+        - id: tailscale-auth
+          name: ${tailscaleAuthPlugin}
+          config:
+            allowedLogins:
+              - ${allowedTailscaleLogin}
+  '';
 
   seedPatch = pkgs.writeText "deepseek-harness-web-cordis.patch.yml" ''
     - id: llm-pi-ai
@@ -58,6 +90,7 @@ let
     set -euo pipefail
     export BOUNDLESS_API_KEY="$(< "$HOME/.config/boundless/agent001.key")"
     exec ${lib.getExe dsh} --profile web \
+      --patch ${tailscaleAuthPatch} \
       --host 127.0.0.1 \
       --port 3080 \
       --no-open \
@@ -78,7 +111,7 @@ in
   home.packages = [ dsh ];
 
   # DeepSeek Harness Web UI。127.0.0.1:3080 で待ち、tailnet へは `tailscale serve --bg --https=3080 http://127.0.0.1:3080` を
-  # 一度実行して出す。起動時のトークン付き URL は `journalctl --user -u deepseek-harness` で読む
+  # 一度実行して出す。Tailscale Serve が付与する `Tailscale-User-Login` で自動認証するため、トークン URL なしでそのまま開ける
   home.activation.deepseekHarnessSeed = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       patch="$HOME/.dsh/profiles/web/cordis.patch.yml"
