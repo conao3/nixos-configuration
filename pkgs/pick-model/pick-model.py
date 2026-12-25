@@ -13,6 +13,7 @@
     pick-model.py board opus --harness t3 [--effort medium]
     pick-model.py board opus --harness bb --bb /path/to/bb [--effort medium]
     pick-model.py board opus --harness claudecodeweb
+    pick-model.py board opus --harness codexcloud
     pick-model.py mark opus-codex limited --until 2026-11-19T21:02:00Z --note '...'
     pick-model.py mark --provider cwire_gemini limited --until 2026-11-19T21:02:00Z --note '...'
     pick-model.py mark opus-codex available [--no-sync]
@@ -40,6 +41,8 @@ is resolved from the instance's models_cache.json. bb resolves from `bb provider
 models`, and adds `effort` (default medium) when the model lists that level.
 Claude Code web (`claudecodeweb`) takes only the Claude routes, with `provider`
 `claude` and the series name as the alias for `claude --model`.
+Codex Cloud (`codexcloud`) takes only the Codex routes, resolving the model from
+the instance's models_cache.json for `codex exec --cloud -m`.
 `resolve` deterministically picks the highest-priority usable T3 Code delegate
 target for a capability class (strictly following model-routes.toml order,
 without round-robin state) and resolves its model and reasoning option from
@@ -1257,6 +1260,15 @@ def cmd_board(args):
                 print(json.dumps({"route": route["id"], "provider": "claude", "model": route.get("model", route["series"])}))
                 return
             continue
+        if args.harness == "codexcloud":
+            if route["provider"].startswith("codex_"):
+                model, _ = board_t3(route)
+                if not model:
+                    continue
+                remember(route)
+                print(json.dumps({"route": route["id"], "provider": route["provider"], "model": model}))
+                return
+            continue
         if args.harness == "t3":
             model, efforts = board_t3(route)
             if not model:
@@ -1882,7 +1894,7 @@ def main():
     prompt.set_defaults(func=cmd_prompt)
     board = sub.add_parser("board")
     board.add_argument("cls", metavar="CLASS")
-    board.add_argument("--harness", choices=("t3", "bb", "claudecodeweb"), required=True)
+    board.add_argument("--harness", choices=("t3", "bb", "claudecodeweb", "codexcloud"), required=True)
     board.add_argument("--bb")
     board.add_argument("--effort")
     board.add_argument("--skip-provider", action="append", default=[])

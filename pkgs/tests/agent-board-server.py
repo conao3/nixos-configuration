@@ -17,7 +17,7 @@ CLAIM = {"actor": "local:user:conao+runner-claudecodeweb"}
 
 def load(root, board_url="http://127.0.0.1/api/board"):
     (root / "hosts.json").write_text('["helios"]')
-    (root / "slots.json").write_text('{"helios": 5, "claudecodeweb": 20}')
+    (root / "slots.json").write_text('{"helios": 5, "claudecodeweb": 20, "codexcloud": 10}')
     env = {
         "AGENT_BOARD_HOSTS": str(root / "hosts.json"),
         "AGENT_BOARD_SLOTS": str(root / "slots.json"),
@@ -25,6 +25,8 @@ def load(root, board_url="http://127.0.0.1/api/board"):
         "AGENT_BOARD_VIEW": "http://127.0.0.1",
         "AGENT_BOARD_BB": "bb",
         "AGENT_BOARD_CLAUDE_CONFIG_DIR": str(root),
+        "AGENT_BOARD_CODEX_HOME": str(root / "codex"),
+        "AGENT_BOARD_CODEX_CLOUD_ENV": "acct~asenvcfg_test",
         "BOARD_URL": board_url,
         "BOARD_PROFILE": "server-helios",
         "XDG_CONFIG_HOME": str(root / "config"),
@@ -348,6 +350,78 @@ class PickModelAutoRouteTest(unittest.TestCase):
         self.assertEqual(result, ["--provider", "codex_agent001", "--model", "gpt-6.3-astra", "--option", "reasoningEffort=medium"])
         root.assert_not_called()
         run.assert_called_once()
+
+
+class CodexCloudTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.server = load(Path(directory.name))
+
+    def test_harness_for_codexcloud_rejects_effort_and_mismatched_harness(self):
+        self.assertEqual(self.server.harness_for({"host": "codexcloud"}), "codexcloud")
+        self.assertEqual(self.server.harness_for({"host": "codexcloud", "harness": "codexcloud"}), "codexcloud")
+        with self.assertRaisesRegex(ValueError, "runs only harness=codexcloud"):
+            self.server.harness_for({"host": "codexcloud", "harness": "t3"})
+        with self.assertRaisesRegex(ValueError, "effort=high"):
+            self.server.harness_for({"host": "codexcloud", "effort": "high"})
+        with self.assertRaisesRegex(ValueError, "goes with host=codexcloud"):
+            self.server.harness_for({"host": "helios", "harness": "codexcloud"})
+
+    def test_pick_model_codexcloud_returns_dash_m(self):
+        board_out = json.dumps({"route": "opus-codex", "provider": "codex_agent001", "model": "gpt-6.3-astra"})
+        with mock.patch.object(self.server.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=board_out, stderr="")) as run:
+            result = self.server.pick_model(TASK, {"model": "opus"}, "codexcloud")
+        self.assertEqual(result, ["-m", "gpt-6.3-astra"])
+        self.assertEqual(run.call_args.args[0][2:], ["board", "opus", "--harness", "codexcloud"])
+
+    def test_codexcloud_prompt_includes_repo_clone_and_sanmemory_and_patch(self):
+        with mock.patch.object(self.server, "repo_path", return_value="/home/conao/ghq/github.com/conao3/keg.el"):
+            prompt = self.server.first_prompt(TASK, "codexcloud", "codexcloud")
+        self.assertIn("conao3/keg.el", prompt)
+        self.assertIn("git clone https://github.com/conao3/keg.el.git /workspace/keg.el", prompt)
+        self.assertIn("codexcloud-setup.sh", prompt)
+        self.assertIn("sanmemory-mcp", prompt)
+        self.assertIn("--as worker-codexcloud", prompt)
+
+    def test_codexcloud_start_reads_thread_id_and_wait_detects_worker_reply_or_crash(self):
+        fake_stdout = iter([
+            json.dumps({"type": "thread.started", "thread_id": "6b2edf5a-0000-0000-0000-000000000001"}) + "\n",
+            json.dumps({"type": "turn.started"}) + "\n",
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "all set\nDONE"}}) + "\n",
+        ])
+        fake_proc = mock.Mock()
+        fake_proc.stdout = fake_stdout
+        fake_proc.stderr = iter([])
+        fake_proc.wait.return_value = 0
+        with (
+            mock.patch.object(self.server.subprocess, "Popen", return_value=fake_proc) as popen,
+            mock.patch.object(self.server.time, "sleep"),
+        ):
+            tid = self.server.codex_cloud_session(TASK, "hello", ["-m", "gpt-6.3-astra"])
+        self.assertEqual(tid, "6b2edf5a-0000-0000-0000-000000000001")
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[:6], ["codex", "exec", "--cloud", "--env", "acct~asenvcfg_test", "-m"])
+        self.assertEqual(cmd[6], "gpt-6.3-astra")
+        # Wait for drainer thread to mark done.
+        for _ in range(50):
+            if self.server.codex_procs[tid]["done"]:
+                break
+            import time as _t
+            _t.sleep(0.01)
+        empty = {"message": {"id": TASK, "labels": {"thread": tid}, "task": {"state": "claimed"}}, "replies": []}
+        with mock.patch.object(self.server, "board_thread", return_value=empty):
+            res = self.server.wait(TASK, "codexcloud", "codexcloud", tid, 0)
+        self.assertEqual(res, "all set\nDONE")
+
+    def test_codexcloud_wait_prefers_worker_reply(self):
+        reply_doc = {
+            "message": {"id": TASK, "labels": {"thread": "tid-1"}, "task": {"state": "claimed"}},
+            "replies": [{"id": 12, "by": {"profile": "worker-codexcloud"}, "text": "ok\nDONE"}],
+        }
+        with mock.patch.object(self.server, "board_thread", return_value=reply_doc):
+            res = self.server.wait(TASK, "codexcloud", "codexcloud", "tid-1", 10)
+        self.assertEqual(res, "ok\nDONE")
 
 
 if __name__ == "__main__":

@@ -15,11 +15,14 @@ from urllib.request import Request, urlopen
 
 HOSTS = json.loads(Path(os.environ["AGENT_BOARD_HOSTS"]).read_text())
 SLOTS = json.loads(Path(os.environ["AGENT_BOARD_SLOTS"]).read_text())
-HARNESSES = ("bb", "t3", "claudecodeweb")
+HARNESSES = ("bb", "t3", "claudecodeweb", "codexcloud")
 CLOUD = "claudecodeweb"
+CODEX_CLOUD = "codexcloud"
+CLOUD_HARNESSES = (CLOUD, CODEX_CLOUD)
 HOST = os.environ["AGENT_BOARD_HOST"]
 VIEW = os.environ["AGENT_BOARD_VIEW"]
 BB = os.environ["AGENT_BOARD_BB"]
+CODEX = os.environ.get("AGENT_BOARD_CODEX", "codex")
 BOARD_URL = os.environ["BOARD_URL"].strip().rstrip("/")
 BOARD_PROFILE = os.environ["BOARD_PROFILE"]
 BOARD_TOKEN_FILE = (
@@ -37,18 +40,27 @@ CLOSED = ("blocked", "completed", "failed", "canceled")
 LIMITED = re.compile(r"usage limit|rate limit|limit reached|hit your limit|insufficient balance|purchase more credits|quota", re.IGNORECASE)
 VB = f"BOARD_URL={VIEW}/api/board vb"
 CLOUD_ENV = {**os.environ, "CLAUDE_CONFIG_DIR": os.environ["AGENT_BOARD_CLAUDE_CONFIG_DIR"]}
+CODEX_CLOUD_ENV = {
+    **os.environ,
+    "CODEX_HOME": os.environ.get("AGENT_BOARD_CODEX_HOME", str(Path.home() / ".agents/.codex.agent001")),
+}
+CODEX_CLOUD_ENV_ID = os.environ.get("AGENT_BOARD_CODEX_CLOUD_ENV", "").strip()
+CODEX_CLOUD_STARTUP_TIMEOUT = 120
 CLOUD_TMUX = ["tmux", "-L", "agent-board"]
 CLOUD_TIMEOUT = 6 * 3600
 PENDING_TTL = 24 * 3600
 CLOUD_SPAWN_ATTEMPTS = 3
 CLOUD_SPAWN_BACKOFF = 10
 CLOUD_TRANSIENT = re.compile(
-    r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session",
+    r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session|started no session in \d+ seconds",
     re.IGNORECASE,
 )
 pending_lock = threading.Lock()
 critical = threading.Lock()
 cloud_spawn_lock = threading.Lock()
+codex_spawn_lock = threading.Lock()
+codex_procs_lock = threading.Lock()
+codex_procs = {}
 stopping = threading.Event()
 
 
@@ -127,7 +139,7 @@ def t3_env(host):
 
 
 def reachable(host, harness):
-    if harness == CLOUD:
+    if harness in CLOUD_HARNESSES:
         return True
     try:
         if harness == "t3":
@@ -164,6 +176,11 @@ def repo_path(task):
     return str(found[0])
 
 
+def repo_slug(task):
+    path = Path(repo_path(task))
+    return f"{path.parent.name}/{path.name}"
+
+
 def bb_project(host, path):
     machine_id = next((m["id"] for m in json.loads(run(BB, "machine", "list", "--json")) if m["name"] == machine(host)), None)
     if machine_id is None:
@@ -179,7 +196,7 @@ def bb_project(host, path):
 
 
 def steps(task, harness, action):
-    if harness == CLOUD:
+    if harness in CLOUD_HARNESSES:
         return f"""1. Run: {VB} read {task}
 2. {action}
 3. Run as its own standalone command (never chained with && or ; after cleanup or build commands): {VB} reply {task} "<your result in a few lines, then a last line that is one of the three below>" --as worker-{harness}
@@ -202,6 +219,10 @@ Use BLOCKED instead of step 3 when you need a decision from the owner, and FAILE
 def intro(task, host, harness):
     if harness == CLOUD:
         return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel. For Sanmemory access, use the sanmemory-mcp CLI (sanmemory-mcp list [prefix], read <path>, search <query>, check [path...], call <tool> <json|->; reads SANMEMORY_TOKEN automatically); read only what your task needs, and treat the thread as your authoritative request. Unless the task explicitly instructs otherwise, do not commit, push or add a repository: register new files with git add -N, create one binary-safe patch with git diff --binary > /tmp/changes.patch, and attach it to the reply of step 3 with --attach /tmp/changes.patch so the task's creator commits it. Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). The first vb call joins the tailnet and takes about 15 seconds."
+    if harness == CODEX_CLOUD:
+        slug = repo_slug(task)
+        repo = slug.split("/", 1)[1]
+        return f"You are a worker for board task #{task} in a Codex Cloud session. Target repository for this task's channel: {slug}. If vb or sanmemory-mcp is not on PATH yet, run bash /workspace/agent-tools/scripts/codexcloud-setup.sh once first. If /workspace/{repo} is not already a checkout of https://github.com/{slug}.git, clone it with git clone https://github.com/{slug}.git /workspace/{repo} and work inside /workspace/{repo} (if /workspace/{repo} already exists, fetch origin and reset to the latest default branch before editing). For Sanmemory access, use the sanmemory-mcp CLI (sanmemory-mcp list [prefix], read <path>, search <query>, check [path...], call <tool> <json|->; reads SANMEMORY_TOKEN automatically); read only what your task needs, and treat the thread as your authoritative request. Unless the task explicitly instructs otherwise, do not commit, push or add a repository: register new files with git add -N, create one binary-safe patch with git diff --binary > /tmp/changes.patch, and attach it to the reply of step 3 with --attach /tmp/changes.patch so the task's creator commits it. The first vb call joins the tailnet and takes about 15 seconds."
     where = f" This thread runs in its own git worktree of {repo_path(task)}, on a new branch from the default branch. Work and commit there: when your turn ends with DONE, the board server archives this thread and bb discards the worktree, keeping only the branch. When the task says to push to a branch, rebase onto it and push with git push origin HEAD:<branch>." if harness == "bb" else ""
     return f"You are a worker for board task #{task} on host {host}.{where} Before anything else, read {AGENTS_NOTE} and follow its section on workers."
 
@@ -282,6 +303,8 @@ def pick_model(task, labels, harness, skip=()):
     pick = json.loads(picked.stdout)
     if harness == CLOUD:
         return ["--model", pick["model"]]
+    if harness == CODEX_CLOUD:
+        return ["-m", pick["model"]]
     model_args = ["--provider", pick["provider"], "--model", pick["model"]]
     if harness == "t3" and "option" in pick:
         model_args += ["--option", pick["option"]]
@@ -334,9 +357,92 @@ def cloud_session(task, prompt, model_args):
     raise last_error
 
 
+def codex_cloud_start(cmd, expected_thread=None):
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=CODEX_CLOUD_ENV)
+    started = threading.Event()
+    state = {"proc": proc, "thread": expected_thread, "done": False, "returncode": None, "final_text": "", "error": ""}
+    stderr_lines = []
+
+    def drain_stderr():
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            stderr_lines.append(line.strip())
+
+    def drain_stdout():
+        try:
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    etype = event.get("type")
+                    if etype == "thread.started" and event.get("thread_id"):
+                        state["thread"] = event["thread_id"]
+                        with codex_procs_lock:
+                            codex_procs[state["thread"]] = state
+                        started.set()
+                    elif etype == "item.completed":
+                        item = event.get("item") or {}
+                        if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                            state["final_text"] = item["text"]
+                    elif etype in ("error", "turn.failed"):
+                        msg = event.get("message") or (event.get("error") or {}).get("message") or json.dumps(event)
+                        state["error"] = str(msg)
+        finally:
+            stderr_thread.join(timeout=5)
+            rc = proc.wait()
+            state["returncode"] = rc
+            if rc != 0 and not state["error"]:
+                state["error"] = " ".join(s for s in stderr_lines if s)[-500:]
+            state["done"] = True
+            started.set()
+
+    stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
+    stdout_thread = threading.Thread(target=drain_stdout, daemon=True)
+    stderr_thread.start()
+    stdout_thread.start()
+    if not started.wait(CODEX_CLOUD_STARTUP_TIMEOUT):
+        proc.kill()
+        raise RuntimeError(f"codex exec --cloud started no session in {CODEX_CLOUD_STARTUP_TIMEOUT} seconds")
+    if not state["thread"]:
+        detail = state["error"] or " ".join(s for s in stderr_lines if s)[-300:] or f"exit {state['returncode']}"
+        raise RuntimeError(f"codex exec --cloud started no session: {detail}")
+    return state["thread"]
+
+
+def codex_cloud_session(task, prompt, model_args):
+    cmd = [CODEX, "exec", "--cloud"]
+    if CODEX_CLOUD_ENV_ID:
+        cmd += ["--env", CODEX_CLOUD_ENV_ID]
+    cmd += [*model_args, "--json", "--skip-git-repo-check", prompt]
+    last_error = None
+    for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
+        try:
+            with codex_spawn_lock:
+                thread = codex_cloud_start(cmd)
+                time.sleep(1)
+                return thread
+        except RuntimeError as e:
+            last_error = e
+            if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
+                delay = CLOUD_SPAWN_BACKOFF * attempt
+                log(f"task {task}: transient codex cloud session start error (attempt {attempt}/{CLOUD_SPAWN_ATTEMPTS}), retrying in {delay}s: {e}")
+                time.sleep(delay)
+                continue
+            raise
+    raise last_error
+
+
 def spawn(task, host, harness, prompt, model_args):
     if harness == CLOUD:
         thread = cloud_session(task, prompt, model_args)
+    elif harness == CODEX_CLOUD:
+        thread = codex_cloud_session(task, prompt, model_args)
     elif harness == "t3":
         out = run("t3", "thread", "start", *t3_env(host), "--json", "--title", f"board task {task}", *model_args, PROJECT, prompt)
         thread = json.loads(out)["threadId"]
@@ -357,6 +463,8 @@ def retired(host, harness, thread):
 def send(host, harness, thread, text):
     if harness == CLOUD:
         run("claude", "-p", text, "--cloud", thread, "--output-format", "json", env=CLOUD_ENV)
+    elif harness == CODEX_CLOUD:
+        codex_cloud_start([CODEX, "exec", "resume", "--cloud", "--json", "--skip-git-repo-check", thread, text], expected_thread=thread)
     elif harness == "t3":
         run("t3", "thread", "send", *t3_env(host), "--mode", "auto", thread, text)
     else:
@@ -389,7 +497,7 @@ def saved_task(task):
 
 
 def busy(host, harness, thread):
-    if harness == CLOUD:
+    if harness in CLOUD_HARNESSES:
         return False
     if harness == "t3":
         return t3_thread(host, thread)["thread"]["activeRunId"] is not None
@@ -399,12 +507,12 @@ def busy(host, harness, thread):
 def start(task, host, harness, model_args):
     thread = task_root(task)["labels"].get("thread")
     if thread and not retired(host, harness, thread):
-        before = last_reply(task) if harness == CLOUD else runs(host, harness, thread)
+        before = last_reply(task) if harness in CLOUD_HARNESSES else runs(host, harness, thread)
         save_task(task, thread, before)
         send(host, harness, thread, again_prompt(task, harness))
         return thread, before
     prompt = again_new_prompt(task, host, harness, thread) if thread else first_prompt(task, host, harness)
-    before = last_reply(task) if harness == CLOUD else 0
+    before = last_reply(task) if harness in CLOUD_HARNESSES else 0
     thread = spawn(task, host, harness, prompt, model_args)
     save_task(task, thread, before)
     return thread, before
@@ -422,14 +530,15 @@ def resumed(task, host, harness):
     return None
 
 
-def cloud_reply(task, before):
+def cloud_reply(task, before, harness=CLOUD):
     shown = board_thread(task)
     for reply in sorted(shown["replies"], key=lambda r: int(r["id"])):
-        if int(reply["id"]) > before and reply["by"].get("profile") == f"worker-{CLOUD}" and ended(reply["text"]):
+        if int(reply["id"]) > before and reply["by"].get("profile") == f"worker-{harness}" and ended(reply["text"]):
             return reply["text"]
     state = shown["message"]["task"]["state"]
     if state in CLOSED:
-        raise Stopped(f"FAILED: Task #{task} became {state} before Claude Code web wrote its reply.")
+        label = "Codex Cloud" if harness == CODEX_CLOUD else "Claude Code web"
+        raise Stopped(f"FAILED: Task #{task} became {state} before {label} wrote its reply.")
     return None
 
 
@@ -437,12 +546,30 @@ def wait(task, host, harness, thread, before):
     started = time.time()
     while True:
         try:
-            if harness == CLOUD:
-                text = cloud_reply(task, before)
+            if harness in CLOUD_HARNESSES:
+                text = cloud_reply(task, before, harness)
                 if text is not None:
+                    with codex_procs_lock:
+                        codex_procs.pop(thread, None)
                     return text
+                if harness == CODEX_CLOUD:
+                    with codex_procs_lock:
+                        proc_state = codex_procs.get(thread)
+                    if proc_state is not None and proc_state["done"]:
+                        with codex_procs_lock:
+                            codex_procs.pop(thread, None)
+                        text = cloud_reply(task, before, harness)
+                        if text is not None:
+                            return text
+                        if proc_state["returncode"] != 0:
+                            detail = proc_state["error"] or f"exit {proc_state['returncode']}"
+                            return f"FAILED: Codex Cloud session {thread} stopped with an error: {detail[:400]}"
+                        if ended(proc_state["final_text"]):
+                            return proc_state["final_text"]
+                        return f"FAILED: Codex Cloud session {thread} ended its turn without posting a board reply ending with DONE, BLOCKED or FAILED. Last message: {last_line(proc_state['final_text'])[:300]}"
                 if time.time() - started > CLOUD_TIMEOUT:
-                    return f"FAILED: Claude Code web session {thread} wrote no reply ending with DONE, BLOCKED or FAILED in {CLOUD_TIMEOUT // 3600} hours."
+                    label = "Codex Cloud" if harness == CODEX_CLOUD else "Claude Code web"
+                    return f"FAILED: {label} session {thread} wrote no reply ending with DONE, BLOCKED or FAILED in {CLOUD_TIMEOUT // 3600} hours."
                 time.sleep(20)
                 continue
             if harness == "t3":
@@ -644,7 +771,7 @@ def work(task, host, harness):
             log(f"task {task} resumes in {harness} thread {thread} on {host}")
         else:
             model_args = pick_model(task, task_root(task)["labels"], harness)
-            if harness == CLOUD:
+            if harness in CLOUD_HARNESSES:
                 thread, before = start(task, host, harness, model_args)
             else:
                 with critical:
@@ -703,22 +830,23 @@ def begin(task, host, harness, channel):
 
 
 def harness_for(labels):
-    if labels.get("host") == CLOUD:
-        if labels.get("harness", CLOUD) != CLOUD:
-            raise ValueError(f"host={CLOUD} runs only harness={CLOUD}, and the task has harness={labels['harness']}.")
+    if labels.get("host") in CLOUD_HARNESSES:
+        cloud = labels["host"]
+        if labels.get("harness", cloud) != cloud:
+            raise ValueError(f"host={cloud} runs only harness={cloud}, and the task has harness={labels['harness']}.")
         if "effort" in labels:
-            raise ValueError(f"effort={labels['effort']} applies to harness bb and t3, and the task has host={CLOUD}.")
-        return CLOUD
+            raise ValueError(f"effort={labels['effort']} applies to harness bb and t3, and the task has host={cloud}.")
+        return cloud
     harness = labels.get("harness", "bb")
-    if harness not in HARNESSES or harness == CLOUD:
-        raise ValueError(f"harness={harness} is none of bb, t3 (harness={CLOUD} goes with host={CLOUD}).")
+    if harness not in HARNESSES or harness in CLOUD_HARNESSES:
+        raise ValueError(f"harness={harness} is none of bb, t3 (harness={harness} goes with host={harness}).")
     return harness
 
 
 def dispatch():
     for m in board_tasks("claimed"):
         host = m["labels"].get("host")
-        if (host in HOSTS or host == CLOUD) and (m["task"]["claim"] or {}).get("actor", "").endswith(f"+{runner(host)}"):
+        if (host in HOSTS or host in CLOUD_HARNESSES) and (m["task"]["claim"] or {}).get("actor", "").endswith(f"+{runner(host)}"):
             log(f"{runner(host)} holds task {m['id']}")
             with critical:
                 vb("tasks", "renew", m["id"], "--as", runner(host))
@@ -737,7 +865,7 @@ def dispatch():
                 m = min(ready, key=lambda m: (busy.get(m["channel"], 0), int(m["id"])))
                 ready.remove(m)
                 labels, host = m["labels"], m["labels"].get("host")
-                if (host not in HOSTS and host != CLOUD) or m["by"]["principal"] not in people:
+                if (host not in HOSTS and host not in CLOUD_HARNESSES) or m["by"]["principal"] not in people:
                     continue
                 with critical:
                     if sum(1 for h, _ in running.values() if h == host) >= SLOTS[host]:
