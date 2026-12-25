@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import stat
+import tempfile
 import threading
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,6 +48,21 @@ def newest(items):
     return at or ""
 
 
+def valid_layout(columns):
+    """Accept 1..20 non-empty columns of at most 100 names of 80 characters."""
+    if not isinstance(columns, list) or not 1 <= len(columns) <= 20:
+        return False
+    count = 0
+    for column in columns:
+        if not isinstance(column, list) or not column:
+            return False
+        for name in column:
+            if not isinstance(name, str) or not name or len(name) > 80:
+                return False
+            count += 1
+    return count <= 100
+
+
 class DashboardServer(ThreadingHTTPServer):
     def __init__(self, address, directory):
         self.root = Path(directory).resolve(strict=True)
@@ -54,6 +70,9 @@ class DashboardServer(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.meters = {}
         self.version = 0
+        self.layout_signature = None
+        self.layout_columns = None
+        self.layout_version = 0
         super().__init__(address, Handler)
 
     def open_file(self, relpath):
@@ -78,9 +97,81 @@ class DashboardServer(ThreadingHTTPServer):
             raise FileNotFoundError
         return os.fdopen(fd, "rb"), st
 
+    def _scan_layout(self):
+        # Caller holds self.lock. Track layout.json by (mtime, size, inode) so
+        # edits made outside this server still reach polling clients exactly once.
+        try:
+            st = (self.root / "layout.json").stat(follow_symlinks=False)
+            signature = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            signature = None
+        if signature == self.layout_signature:
+            return
+        had_layout = self.layout_signature is not None
+        self.layout_signature = signature
+        self.layout_columns = None
+        if signature is not None:
+            try:
+                file, _ = self.open_file("layout.json")
+                with file:
+                    layout = json.load(file)
+                columns = layout.get("columns") if isinstance(layout, dict) else None
+                self.layout_columns = columns if valid_layout(columns) else None
+            except (OSError, ValueError):
+                self.layout_columns = None
+        # A missing file at startup keeps version 0 so the combined version never moves;
+        # removing a previously saved layout bumps the version so polling clients reset.
+        self.layout_version = (
+            0 if signature is None and not had_layout and self.layout_columns is None else self.version + 1
+        )
+        self.version = max(self.version, self.layout_version)
+
+    def read_layout(self):
+        """Return (version, columns) of the saved layout, or (0, None) for the default."""
+        with self.lock:
+            self._scan_layout()
+            return self.layout_version, self.layout_columns
+
+    def write_layout(self, columns):
+        """Save columns atomically as layout.json and return (version, columns)."""
+        if columns is not None and not valid_layout(columns):
+            raise ValueError("invalid layout")
+        with self.lock:
+            fd, temp = tempfile.mkstemp(dir=self.root, prefix=".layout-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as file:
+                    file.write(json.dumps({"columns": columns}, separators=(",", ":")).encode())
+                os.replace(temp, self.root / "layout.json")
+            except BaseException:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
+                raise
+            st = (self.root / "layout.json").stat(follow_symlinks=False)
+            self.version += 1
+            self.layout_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
+            self.layout_columns = columns
+            self.layout_version = self.version
+            return self.version, columns
+
+    def delete_layout(self):
+        """Remove layout.json to restore the default layout and return the new version."""
+        with self.lock:
+            try:
+                (self.root / "layout.json").unlink()
+            except FileNotFoundError:
+                pass
+            self.version += 1
+            self.layout_signature = None
+            self.layout_columns = None
+            self.layout_version = self.version
+            return self.version
+
     def scan_meters(self):
         """Return the version and {key: (version, item)} of the current meters."""
         with self.lock:
+            self._scan_layout()
             found = []
             try:
                 with os.scandir(self.root / "meters") as entries:
@@ -147,8 +238,9 @@ class Handler(BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def method_not_allowed(self):
+        allowed = "GET, HEAD, PUT, DELETE" if urlsplit(self.path).path == "/layout" else "GET, HEAD"
         self.send_response(405)
-        self.send_header("Allow", "GET, HEAD")
+        self.send_header("Allow", allowed)
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -172,10 +264,10 @@ class Handler(BaseHTTPRequestHandler):
             if compressed:
                 self.send_header("Content-Encoding", "gzip")
         self.end_headers()
-        if self.command == "GET" and body:
+        if self.command != "HEAD" and body:
             self.wfile.write(body)
 
-    def send_meters(self, version, meters, since=0, histories=True):
+    def send_meters(self, version, meters, since=0, histories=True, layout=(0, None)):
         etag = f'"{version}"'
         if self.matches(etag) or 0 < since and version <= since:
             self.respond(etag, None)
@@ -187,23 +279,38 @@ class Handler(BaseHTTPRequestHandler):
                 for key, item in items.items()
             }
         at = newest(item for _, item in meters.values())
-        body = json.dumps({"ver": str(version), "at": at, "items": items}, separators=(",", ":")).encode()
+        payload = {"ver": str(version), "at": at, "items": items}
+        layout_version, columns = layout
+        if layout_version > since:
+            payload["layout"] = columns
+        body = json.dumps(payload, separators=(",", ":")).encode()
         compress = self.compresses(len(body))
         if compress:
             body = gzip.compress(body, compresslevel=6, mtime=0)
         self.respond(etag, body, "application/json; charset=utf-8", compress)
 
+    def send_layout(self):
+        version, columns = self.server.read_layout()
+        etag = f'"{version}"'
+        body = None if self.matches(etag) else json.dumps(
+            {"columns": columns}, separators=(",", ":")
+        ).encode()
+        self.respond(etag, body, "application/json; charset=utf-8")
+
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/layout":
+            return self.send_layout()
         if url.path in ("/changes", "/summary.json"):
             version, meters = self.server.scan_meters()
+            layout = self.server.read_layout()
             if url.path == "/changes":
                 since = parse_qs(url.query).get("since", [""])[0]
                 valid = since.isascii() and since.isdigit() and len(since) <= 20
-                self.send_meters(version, meters, int(since) if valid else 0)
+                self.send_meters(version, meters, int(since) if valid else 0, layout=layout)
                 return
             if meters:
-                self.send_meters(version, meters, histories=False)
+                self.send_meters(version, meters, histories=False, layout=layout)
                 return
         try:
             path = unquote(url.path, errors="strict")
@@ -224,6 +331,36 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(etag, body, mime + ("; charset=utf-8" if text else ""), compress)
 
     do_HEAD = do_GET
+
+    def do_PUT(self):
+        if urlsplit(self.path).path != "/layout":
+            return self.method_not_allowed()
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length > 16384:
+            self.send_error(413)
+            return
+        try:
+            data = json.loads(self.rfile.read(length))
+            columns = data["columns"]
+        except (ValueError, TypeError, KeyError):
+            self.send_error(400)
+            return
+        if columns is not None and not valid_layout(columns):
+            self.send_error(400)
+            return
+        version, columns = self.server.write_layout(columns)
+        body = json.dumps({"ver": str(version), "columns": columns}, separators=(",", ":")).encode()
+        self.respond(f'"{version}"', body, "application/json; charset=utf-8")
+
+    def do_DELETE(self):
+        if urlsplit(self.path).path != "/layout":
+            return self.method_not_allowed()
+        version = self.server.delete_layout()
+        body = json.dumps({"ver": str(version), "columns": None}, separators=(",", ":")).encode()
+        self.respond(f'"{version}"', body, "application/json; charset=utf-8")
 
 
 if __name__ == "__main__":
