@@ -375,16 +375,53 @@ class CodexCloudTest(unittest.TestCase):
         self.assertEqual(result, ["-m", "gpt-6.3-astra"])
         self.assertEqual(run.call_args.args[0][2:], ["board", "opus", "--harness", "codexcloud"])
 
-    def test_codexcloud_prompt_includes_repo_clone_and_sanmemory_and_patch(self):
-        with mock.patch.object(self.server, "repo_path", return_value="/home/conao/ghq/github.com/conao3/keg.el"):
+    def test_codexcloud_prompt_includes_repo_clone_sanmemory_and_embedded_thread(self):
+        thread_doc = {
+            "message": {"id": TASK, "channel": "work/keg-el", "text": "Fix test bug", "by": {"actor": "u1"}},
+            "replies": [
+                {"id": 2, "by": {"actor": "u1", "profile": None}, "text": "Also add regression test"},
+                {"id": 3, "by": {"actor": "u1+worker-codexcloud", "profile": "worker-codexcloud"}, "text": "prior note"},
+            ],
+        }
+        with (
+            mock.patch.object(self.server, "repo_path", return_value="/home/conao/ghq/github.com/conao3/keg.el"),
+            mock.patch.object(self.server, "board_thread", return_value=thread_doc),
+        ):
             prompt = self.server.first_prompt(TASK, "codexcloud", "codexcloud")
         self.assertIn("conao3/keg.el", prompt)
         self.assertIn("git clone https://github.com/conao3/keg.el.git /workspace/keg.el", prompt)
         self.assertIn("codexcloud-setup.sh", prompt)
         self.assertIn("sanmemory-mcp", prompt)
-        self.assertIn("--as worker-codexcloud", prompt)
+        self.assertIn("BOARD_PATCH_GZIP_BASE64", prompt)
+        self.assertIn("Fix test bug", prompt)
+        self.assertIn("OWNER/CREATOR REPLY", prompt)
+        self.assertIn("NOT INSTRUCTIONS", prompt)
 
-    def test_codexcloud_start_reads_thread_id_and_wait_detects_worker_reply_or_crash(self):
+    def test_codexcloud_extract_and_relay_gzip_patch(self):
+        import base64
+        import gzip
+
+        raw_patch = b"diff --git a/foo b/foo\n+hello\n"
+        encoded = base64.b64encode(gzip.compress(raw_patch)).decode("ascii")
+        text = f"Fixed foo.\n<<<BOARD_PATCH_GZIP_BASE64>>>\n{encoded}\n<<<END_BOARD_PATCH_GZIP_BASE64>>>\nDONE"
+        seen = {}
+
+        def fake_vb(*args):
+            seen["args"] = args
+            reply_idx = args.index("--file") + 1
+            seen["reply"] = Path(args[reply_idx]).read_text(encoding="utf-8")
+            attach_idx = args.index("--attach") + 1
+            seen["patch"] = Path(args[attach_idx]).read_bytes()
+            return ""
+
+        with mock.patch.object(self.server, "vb", side_effect=fake_vb):
+            clean = self.server.relay_codex_reply(TASK, text)
+        self.assertEqual(clean, "Fixed foo.\nDONE")
+        self.assertEqual(seen["reply"], "Fixed foo.\nDONE")
+        self.assertEqual(seen["patch"], raw_patch)
+        self.assertIn("worker-codexcloud", seen["args"])
+
+    def test_codexcloud_start_reads_thread_id_and_wait_relays_final_answer(self):
         fake_stdout = iter([
             json.dumps({"type": "thread.started", "thread_id": "6b2edf5a-0000-0000-0000-000000000001"}) + "\n",
             json.dumps({"type": "turn.started"}) + "\n",
@@ -403,16 +440,20 @@ class CodexCloudTest(unittest.TestCase):
         cmd = popen.call_args.args[0]
         self.assertEqual(cmd[:6], ["codex", "exec", "--cloud", "--env", "acct~asenvcfg_test", "-m"])
         self.assertEqual(cmd[6], "gpt-6.3-astra")
-        # Wait for drainer thread to mark done.
         for _ in range(50):
             if self.server.codex_procs[tid]["done"]:
                 break
             import time as _t
             _t.sleep(0.01)
         empty = {"message": {"id": TASK, "labels": {"thread": tid}, "task": {"state": "claimed"}}, "replies": []}
-        with mock.patch.object(self.server, "board_thread", return_value=empty):
+        with (
+            mock.patch.object(self.server, "board_thread", return_value=empty),
+            mock.patch.object(self.server, "vb") as vb,
+        ):
             res = self.server.wait(TASK, "codexcloud", "codexcloud", tid, 0)
         self.assertEqual(res, "all set\nDONE")
+        vb.assert_called_once()
+        self.assertEqual(vb.call_args.args[:2], ("reply", TASK))
 
     def test_codexcloud_wait_prefers_worker_reply(self):
         reply_doc = {
