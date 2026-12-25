@@ -464,6 +464,23 @@ class CodexCloudTest(unittest.TestCase):
             res = self.server.wait(TASK, "codexcloud", "codexcloud", "tid-1", 10)
         self.assertEqual(res, "ok\nDONE")
 
+    def test_codexcloud_retries_grpc_resource_exhausted(self):
+        with (
+            mock.patch.object(self.server, "codex_spawn_pace"),
+            mock.patch.object(
+                self.server,
+                "codex_cloud_start",
+                side_effect=[
+                    RuntimeError("codex exec --cloud started no session: Error: thread/start failed: RpcStatus { code: 8, .. } (code -32000)"),
+                    "tid-recovered",
+                ],
+            ) as start,
+            mock.patch.object(self.server.time, "sleep") as sleep,
+        ):
+            self.assertEqual(self.server.codex_cloud_session(TASK, "hi", ["-m", "gpt-6.3-astra"]), "tid-recovered")
+        self.assertEqual(start.call_count, 2)
+        sleep.assert_called_once_with(10)
+
 
 if __name__ == "__main__":
     unittest.main()
