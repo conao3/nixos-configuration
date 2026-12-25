@@ -34,7 +34,15 @@ let
     "AGENT_BOARD_HOSTS=${pkgs.writeText "agent-board-hosts.json" (builtins.toJSON hosts)}"
     "AGENT_BOARD_SLOTS=${
       pkgs.writeText "agent-board-slots.json" (
-        builtins.toJSON (lib.genAttrs (hosts ++ [ "claudecodeweb" "codexcloud" ]) (h: slots.${h} or 5))
+        builtins.toJSON (
+          lib.genAttrs (
+            hosts
+            ++ [
+              "claudecodeweb"
+              "codexcloud"
+            ]
+          ) (h: slots.${h} or 5)
+        )
       )
     }"
     "AGENT_BOARD_VIEW=${viewUrl}"
