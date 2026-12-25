@@ -798,6 +798,8 @@ class PickModelTest(unittest.TestCase):
             self.assertEqual(json.loads(stdout)["route"], "opus-codex")
             stdout, _ = self.run_command("board", "opus", "--harness", "claudecodeweb")
             self.assertEqual(json.loads(stdout), {"route": "opus-claude", "provider": "claude", "model": "opus"})
+            stdout, _ = self.run_command("board", "opus", "--harness", "codexcloud")
+            self.assertEqual(json.loads(stdout), {"route": "opus-codex", "provider": "codex_agent001", "model": "gpt-6.2-sol"})
 
             self.prefer("claude", "--class", "opus")
             stdout, _ = self.run_command("board", "opus", "--harness", "t3", "--effort", "high")
