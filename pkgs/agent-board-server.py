@@ -55,13 +55,15 @@ PENDING_TTL = 24 * 3600
 CLOUD_SPAWN_ATTEMPTS = 3
 CLOUD_SPAWN_BACKOFF = 10
 CLOUD_TRANSIENT = re.compile(
-    r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session|started no session in \d+ seconds",
+    r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session|started no session in \d+ seconds|RpcStatus\s*\{\s*code:\s*8\b|RESOURCE_EXHAUSTED",
     re.IGNORECASE,
 )
+CODEX_SPAWN_INTERVAL = 2.5
 pending_lock = threading.Lock()
 critical = threading.Lock()
 cloud_spawn_lock = threading.Lock()
 codex_spawn_lock = threading.Lock()
+codex_last_spawn = 0.0
 codex_procs_lock = threading.Lock()
 codex_procs = {}
 stopping = threading.Event()
@@ -500,6 +502,15 @@ def codex_cloud_start(cmd, expected_thread=None, on_done=None):
     return state["thread"]
 
 
+def codex_spawn_pace():
+    global codex_last_spawn
+    with codex_spawn_lock:
+        wait_for = codex_last_spawn + CODEX_SPAWN_INTERVAL - time.monotonic()
+        if wait_for > 0:
+            time.sleep(wait_for)
+        codex_last_spawn = time.monotonic()
+
+
 def codex_cloud_session(task, prompt, model_args):
     cmd = [CODEX, "exec", "--cloud"]
     if CODEX_CLOUD_ENV_ID:
@@ -508,10 +519,8 @@ def codex_cloud_session(task, prompt, model_args):
     last_error = None
     for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
         try:
-            with codex_spawn_lock:
-                thread = codex_cloud_start(cmd)
-                time.sleep(1)
-                return thread
+            codex_spawn_pace()
+            return codex_cloud_start(cmd)
         except RuntimeError as e:
             last_error = e
             if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
