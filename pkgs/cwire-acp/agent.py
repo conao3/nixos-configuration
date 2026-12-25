@@ -32,6 +32,7 @@ LIMIT = 7200
 GEMINI_MODES = ("chat", "task")
 THINKING_LEVELS = ("low", "medium", "high")
 GEMINI_POLL_INTERVALS = (10, 15, 20, 30)
+GEMINI_CHAT_NOT_FOUND_RETRIES = 6
 GEMINI_LIST_ESCAPE = re.compile(r"(?m)^\u200b(?=[ \t]*(?:[-*]|\d+\.) )")
 IMAGE_EXTENSIONS = {
     "image/png": ".png",
@@ -536,6 +537,7 @@ class Session:
         turn = r.get("TurnId")
         last = None
         attempt = 0
+        not_found_attempts = 0
         while True:
             if r.get("Mode") != "task" or r.get("Model") != remote:
                 raise RuntimeError("Unexpected Gemini model or mode")
@@ -554,9 +556,20 @@ class Session:
             interval = GEMINI_POLL_INTERVALS[min(attempt, len(GEMINI_POLL_INTERVALS) - 1)]
             attempt += 1
             await asyncio.sleep(interval * random.uniform(0.8, 1.2))
-            current = await self.call(
-                "get-task", *PROFILE, "--chat-id", self.state["chat"]
-            )
+            try:
+                current = await self.call(
+                    "get-task", *PROFILE, "--chat-id", self.state["chat"]
+                )
+            except RuntimeError as exc:
+                if (
+                    not turn
+                    and "cwire: ChatNotFound " in str(exc)
+                    and not_found_attempts < GEMINI_CHAT_NOT_FOUND_RETRIES
+                ):
+                    not_found_attempts += 1
+                    continue
+                raise
+            not_found_attempts = 0
             if turn and current.get("TurnId") != turn:
                 raise RuntimeError("Gemini Task changed while waiting")
             if not turn and normalize_gemini_prompt(

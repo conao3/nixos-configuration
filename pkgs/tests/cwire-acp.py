@@ -617,6 +617,89 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(asyncio, "sleep", AsyncMock()):
             self.assertEqual(await s.gemini(prompt), "done")
 
+    async def test_gemini_task_retries_chat_not_found_before_first_turn(self):
+        s = agent.Session("gemini")
+        s.call = AsyncMock(
+            side_effect=[
+                {
+                    "Sent": True,
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": None,
+                    "Status": "Sent",
+                },
+                RuntimeError("cwire: ChatNotFound no chat x (delivery: unknown)"),
+                RuntimeError("cwire: ChatNotFound no chat x (delivery: unknown)"),
+                {
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": "t1",
+                    "Status": "Completed",
+                    "Prompt": "hello",
+                    "Reply": "done",
+                },
+            ]
+        )
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await s.gemini("hello"), "done")
+        self.assertEqual(
+            [c.args[0] for c in s.call.call_args_list],
+            ["send-message", "get-task", "get-task", "get-task"],
+        )
+
+    async def test_gemini_task_stops_retrying_chat_not_found_after_limit(self):
+        s = agent.Session("gemini")
+        not_found = RuntimeError("cwire: ChatNotFound no chat x (delivery: unknown)")
+        s.call = AsyncMock(
+            side_effect=[
+                {
+                    "Sent": True,
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": None,
+                    "Status": "Sent",
+                },
+                *([not_found] * (agent.GEMINI_CHAT_NOT_FOUND_RETRIES + 1)),
+            ]
+        )
+        with (
+            patch.object(asyncio, "sleep", AsyncMock()),
+            self.assertRaisesRegex(RuntimeError, r"cwire: ChatNotFound no chat x"),
+        ):
+            await s.gemini("hello")
+        self.assertEqual(
+            [c.args[0] for c in s.call.call_args_list],
+            ["send-message"] + ["get-task"] * (agent.GEMINI_CHAT_NOT_FOUND_RETRIES + 1),
+        )
+
+    async def test_gemini_task_does_not_retry_chat_not_found_once_turn_known(self):
+        s = agent.Session("gemini")
+        s.call = AsyncMock(
+            side_effect=[
+                {
+                    "Sent": True,
+                    "ChatId": "x",
+                    "Mode": "task",
+                    "Model": "neon",
+                    "TurnId": "t1",
+                    "Status": "Running",
+                },
+                RuntimeError("cwire: ChatNotFound no chat x (delivery: unknown)"),
+            ]
+        )
+        with (
+            patch.object(asyncio, "sleep", AsyncMock()),
+            self.assertRaisesRegex(RuntimeError, r"cwire: ChatNotFound no chat x"),
+        ):
+            await s.gemini("hello")
+        self.assertEqual(
+            [c.args[0] for c in s.call.call_args_list],
+            ["send-message", "get-task"],
+        )
+
     async def test_run_reports_not_sent_when_sent_is_false(self):
         class FakeProc:
             returncode = 254
