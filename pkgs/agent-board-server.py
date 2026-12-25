@@ -39,6 +39,7 @@ VB = f"BOARD_URL={VIEW}/api/board vb"
 CLOUD_ENV = {**os.environ, "CLAUDE_CONFIG_DIR": os.environ["AGENT_BOARD_CLAUDE_CONFIG_DIR"]}
 CLOUD_TMUX = ["tmux", "-L", "agent-board"]
 CLOUD_TIMEOUT = 6 * 3600
+PENDING_TTL = 24 * 3600
 CLOUD_SPAWN_ATTEMPTS = 3
 CLOUD_SPAWN_BACKOFF = 10
 CLOUD_TRANSIENT = re.compile(
@@ -113,12 +114,13 @@ def machine(host):
 
 
 def t3_env(host):
-    if host == HOST:
+    if host in (HOST, machine(HOST)):
         return []
+    target_label = host if host.startswith("conao-nixos-") else machine(host)
     links = json.loads(run("t3", "environment", "list", "--json"))
-    link = next((l for l in links if l["label"] == machine(host)), None)
+    link = next((l for l in links if l["label"] == target_label), None)
     if link is None:
-        raise RuntimeError(f"T3 Code on {HOST} has no linked environment {machine(host)}")
+        raise RuntimeError(f"T3 Code on {HOST} has no linked environment {target_label}")
     if link["status"] != "reachable":
         raise Unreachable(host)
     return ["--environment", link["environmentId"]]
@@ -516,8 +518,13 @@ def retry_loop():
     while True:
         time.sleep(60)
         with critical, pending_lock:
+            now = time.time()
             down = set()
             for f in sorted(PENDING.glob("*.json")):
+                if now - f.stat().st_mtime > PENDING_TTL:
+                    f.unlink(missing_ok=True)
+                    log(f"expired stale pending delivery {f.name}")
+                    continue
                 item = json.loads(f.read_text())
                 if item["host"] in down:
                     continue
