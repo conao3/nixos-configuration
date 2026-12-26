@@ -567,13 +567,20 @@ def codex_spawn_delay(now=None):
         return delay
 
 
+def codex_dispatch_cap():
+    with codex_spawn_lock:
+        return 1 if codex_rate_limit_streak > 0 else SLOTS[CODEX_CLOUD]
+
+
 def codex_record_rate_limit(now=None):
     global codex_backoff_until, codex_rate_limit_streak
     with codex_spawn_lock:
         current = time.monotonic() if now is None else now
+        if codex_backoff_until > current:
+            return max(1, int(codex_backoff_until - current))
         codex_rate_limit_streak += 1
         cooldown = min(CODEX_RATE_LIMIT_COOLDOWN * (2 ** (codex_rate_limit_streak - 1)), CODEX_RATE_LIMIT_MAX_COOLDOWN)
-        codex_backoff_until = max(codex_backoff_until, current + cooldown)
+        codex_backoff_until = current + cooldown
         return cooldown
 
 
@@ -607,8 +614,10 @@ def codex_cloud_session(task, prompt, model_args):
     if CODEX_CLOUD_ENV_ID:
         cmd += ["--env", CODEX_CLOUD_ENV_ID]
     cmd += [*model_args, "--json", "--skip-git-repo-check", prompt]
+    with codex_spawn_lock:
+        max_attempts = 1 if codex_rate_limit_streak > 0 else CLOUD_SPAWN_ATTEMPTS
     last_error = None
-    for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
+    for attempt in range(1, max_attempts + 1):
         try:
             codex_spawn_pace()
             tid = codex_cloud_start(cmd, task=task)
@@ -616,9 +625,9 @@ def codex_cloud_session(task, prompt, model_args):
             return tid
         except RuntimeError as e:
             last_error = e
-            if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
+            if attempt < max_attempts and CLOUD_TRANSIENT.search(str(e)):
                 delay = CLOUD_SPAWN_BACKOFF * attempt
-                log(f"task {task}: transient codex cloud session start error (attempt {attempt}/{CLOUD_SPAWN_ATTEMPTS}), retrying in {delay}s: {e}")
+                log(f"task {task}: transient codex cloud session start error (attempt {attempt}/{max_attempts}), retrying in {delay}s: {e}")
                 time.sleep(delay)
                 continue
             if CODEX_RATE_LIMIT.search(str(e)):
@@ -1100,7 +1109,8 @@ def dispatch():
                 if (host not in HOSTS and host not in CLOUD_HARNESSES) or m["by"]["principal"] not in people:
                     continue
                 with critical:
-                    if sum(1 for h, _ in running.values() if h == host) >= SLOTS[host]:
+                    limit = min(SLOTS[host], codex_dispatch_cap()) if host == CODEX_CLOUD else SLOTS[host]
+                    if sum(1 for h, _ in running.values() if h == host) >= limit:
                         continue
                 if host == CODEX_CLOUD and codex_spawn_delay() > 0:
                     continue
