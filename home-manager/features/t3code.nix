@@ -365,7 +365,9 @@ in
       "gcp-pick-model-decision-sa" = { };
       "kaggle-api-token" = { };
       "elevenlabs-api-key" = { };
+      "elevenlabs-gen-api-key" = { };
       "fish-audio-api-key" = { };
+      "fish-audio-gen-api-key" = { };
       "vercel-ai-gateway-key" = { };
       "aws-conao3-billing-creds" = { };
       "aws-[REDACTED]-billing-creds" = { };
@@ -421,8 +423,14 @@ in
           config.[REDACTED-SECRET-TOOL].secrets."elevenlabs-api-key".path
         } /home/conao/.config/elevenlabs/api-key
         $DRY_RUN_CMD ln -sf ${
+          config.[REDACTED-SECRET-TOOL].secrets."elevenlabs-gen-api-key".path
+        } /home/conao/.config/elevenlabs/gen-api-key
+        $DRY_RUN_CMD ln -sf ${
           config.[REDACTED-SECRET-TOOL].secrets."fish-audio-api-key".path
         } /home/conao/.config/fish-audio/api-key
+        $DRY_RUN_CMD ln -sf ${
+          config.[REDACTED-SECRET-TOOL].secrets."fish-audio-gen-api-key".path
+        } /home/conao/.config/fish-audio/gen-api-key
         $DRY_RUN_CMD ln -sf ${
           config.[REDACTED-SECRET-TOOL].secrets."vercel-ai-gateway-key".path
         } /home/conao/.config/[REDACTED-APP]/ai-gateway.key
