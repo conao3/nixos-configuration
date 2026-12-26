@@ -1,4 +1,5 @@
 import base64
+import collections
 import gzip
 import hashlib
 import json
@@ -58,12 +59,23 @@ CLOUD_TRANSIENT = re.compile(
     r"timeout of \d+ms exceeded|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b50[234]\b|rate limit|overloaded|printed no session|started no session in \d+ seconds|RpcStatus\s*\{\s*code:\s*8\b|RESOURCE_EXHAUSTED",
     re.IGNORECASE,
 )
+CODEX_RATE_LIMIT = re.compile(
+    r"RpcStatus\s*\{\s*code:\s*8\b|RESOURCE_EXHAUSTED|caas_session_limit_reached",
+    re.IGNORECASE,
+)
 CODEX_SPAWN_INTERVAL = 2.5
+CODEX_SPAWN_WINDOW = 3600
+CODEX_SPAWN_HOURLY_LIMIT = 120
+CODEX_RATE_LIMIT_COOLDOWN = 300
+CODEX_RATE_LIMIT_MAX_COOLDOWN = 1800
 pending_lock = threading.Lock()
 critical = threading.Lock()
 cloud_spawn_lock = threading.Lock()
 codex_spawn_lock = threading.Lock()
 codex_last_spawn = 0.0
+codex_spawn_times = collections.deque()
+codex_backoff_until = 0.0
+codex_rate_limit_streak = 0
 codex_procs_lock = threading.Lock()
 codex_procs = {}
 stopping = threading.Event()
@@ -74,6 +86,10 @@ class Unreachable(Exception):
 
 
 class Stopped(Exception):
+    pass
+
+
+class RateLimited(Exception):
     pass
 
 
@@ -535,13 +551,55 @@ def codex_cloud_start(cmd, expected_thread=None, on_done=None, *, task=None):
     return state["thread"]
 
 
+def _prune_codex_spawns(now):
+    cutoff = now - CODEX_SPAWN_WINDOW
+    while codex_spawn_times and codex_spawn_times[0] <= cutoff:
+        codex_spawn_times.popleft()
+
+
+def codex_spawn_delay(now=None):
+    with codex_spawn_lock:
+        current = time.monotonic() if now is None else now
+        _prune_codex_spawns(current)
+        delay = max(0.0, codex_backoff_until - current)
+        if len(codex_spawn_times) >= CODEX_SPAWN_HOURLY_LIMIT:
+            delay = max(delay, codex_spawn_times[0] + CODEX_SPAWN_WINDOW - current)
+        return delay
+
+
+def codex_record_rate_limit(now=None):
+    global codex_backoff_until, codex_rate_limit_streak
+    with codex_spawn_lock:
+        current = time.monotonic() if now is None else now
+        codex_rate_limit_streak += 1
+        cooldown = min(CODEX_RATE_LIMIT_COOLDOWN * (2 ** (codex_rate_limit_streak - 1)), CODEX_RATE_LIMIT_MAX_COOLDOWN)
+        codex_backoff_until = max(codex_backoff_until, current + cooldown)
+        return cooldown
+
+
+def codex_record_spawn_ok():
+    global codex_backoff_until, codex_rate_limit_streak
+    with codex_spawn_lock:
+        codex_rate_limit_streak = 0
+        codex_backoff_until = 0.0
+
+
 def codex_spawn_pace():
     global codex_last_spawn
     with codex_spawn_lock:
-        wait_for = codex_last_spawn + CODEX_SPAWN_INTERVAL - time.monotonic()
+        now = time.monotonic()
+        _prune_codex_spawns(now)
+        if codex_backoff_until > now:
+            raise RateLimited(f"codex cloud cooling down for {int(codex_backoff_until - now)}s")
+        if len(codex_spawn_times) >= CODEX_SPAWN_HOURLY_LIMIT:
+            wait_sec = int(codex_spawn_times[0] + CODEX_SPAWN_WINDOW - now)
+            raise RateLimited(f"codex cloud hourly spawn cap ({CODEX_SPAWN_HOURLY_LIMIT}/h) reached; next slot in {max(1, wait_sec)}s")
+        wait_for = codex_last_spawn + CODEX_SPAWN_INTERVAL - now
         if wait_for > 0:
             time.sleep(wait_for)
-        codex_last_spawn = time.monotonic()
+        now = time.monotonic()
+        codex_last_spawn = now
+        codex_spawn_times.append(now)
 
 
 def codex_cloud_session(task, prompt, model_args):
@@ -553,7 +611,9 @@ def codex_cloud_session(task, prompt, model_args):
     for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
         try:
             codex_spawn_pace()
-            return codex_cloud_start(cmd, task=task)
+            tid = codex_cloud_start(cmd, task=task)
+            codex_record_spawn_ok()
+            return tid
         except RuntimeError as e:
             last_error = e
             if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
@@ -561,6 +621,10 @@ def codex_cloud_session(task, prompt, model_args):
                 log(f"task {task}: transient codex cloud session start error (attempt {attempt}/{CLOUD_SPAWN_ATTEMPTS}), retrying in {delay}s: {e}")
                 time.sleep(delay)
                 continue
+            if CODEX_RATE_LIMIT.search(str(e)):
+                cooldown = codex_record_rate_limit()
+                log(f"task {task}: codex cloud rate-limited ({e}); pausing codexcloud spawns for {cooldown}s and releasing task back to ready")
+                raise RateLimited(str(e)) from e
             raise
     raise last_error
 
@@ -656,6 +720,16 @@ def start(task, host, harness, model_args):
 def resumed(task, host, harness):
     saved = saved_task(task)
     if saved is not None:
+        if harness == CODEX_CLOUD:
+            with codex_procs_lock:
+                alive = saved["thread"] in codex_procs
+            if not alive:
+                try:
+                    reply = cloud_reply(task, saved["before"], CODEX_CLOUD)
+                except (Stopped, RuntimeError, Unreachable):
+                    return saved["thread"], saved["before"]
+                if reply is None:
+                    return None
         return saved["thread"], saved["before"]
     thread = task_root(task)["labels"].get("thread")
     if thread and busy(host, harness, thread):
@@ -925,6 +999,8 @@ def work(task, host, harness):
                 with critical:
                     thread, before = start(task, host, harness, model_args)
             log(f"task {task} runs in {harness} thread {thread} on {host}")
+    except RateLimited as e:
+        return "requeue", str(e)
     except (ValueError, RuntimeError, Unreachable) as e:
         return "failed", str(e)
     return outcome(wait(task, host, harness, thread, before))
@@ -948,13 +1024,21 @@ def run_task(task, host, harness):
         claim = task_root(task)["task"]["claim"] or {}
         if not claim.get("actor", "").endswith(f"+{runner(host)}"):
             log(f"task {task} is no longer held by {runner(host)}; leaving it as it is")
+        elif state == "requeue":
+            vb("tasks", "release", task, "--as", runner(host))
         elif state == "done":
             vb("tasks", "complete", task, text or "done", "--as", runner(host))
             if harness == "bb":
                 archive_bb(task)
         elif state == "blocked":
+            if harness == CODEX_CLOUD and CODEX_RATE_LIMIT.search(text or ""):
+                cooldown = codex_record_rate_limit()
+                log(f"task {task}: codex cloud worker hit CaaS/rate limit; pausing codexcloud spawns for {cooldown}s")
             vb("tasks", "block", task, text, "--as", runner(host))
         else:
+            if harness == CODEX_CLOUD and CODEX_RATE_LIMIT.search(text or ""):
+                cooldown = codex_record_rate_limit()
+                log(f"task {task}: codex cloud worker failed on CaaS/rate limit; pausing codexcloud spawns for {cooldown}s")
             vb("tasks", "fail", task, text, "--as", runner(host))
         task_file(task).unlink(missing_ok=True)
         del running[task]
@@ -1018,6 +1102,8 @@ def dispatch():
                 with critical:
                     if sum(1 for h, _ in running.values() if h == host) >= SLOTS[host]:
                         continue
+                if host == CODEX_CLOUD and codex_spawn_delay() > 0:
+                    continue
                 try:
                     harness = harness_for(labels)
                 except ValueError as e:
