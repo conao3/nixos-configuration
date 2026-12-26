@@ -581,6 +581,17 @@ class CodexCloudTest(unittest.TestCase):
         with mock.patch.object(self.server, "board_thread", return_value=replied):
             self.assertEqual(self.server.resumed(TASK, "codexcloud", "codexcloud"), ("tid-lost", 5))
 
+    def test_codexcloud_resume_raises_when_process_exits_without_thread_started(self):
+        fake_proc = mock.Mock()
+        fake_proc.stdout = iter([])
+        fake_proc.stderr = iter(["Error: thread/resume failed: session busy\n"])
+        fake_proc.wait.return_value = 1
+        with (
+            mock.patch.object(self.server.subprocess, "Popen", return_value=fake_proc),
+            self.assertRaisesRegex(RuntimeError, "session busy"),
+        ):
+            self.server.codex_cloud_start(["codex", "exec", "resume", "--cloud", "tid-1", "go"], expected_thread="tid-1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -485,9 +485,9 @@ def record_codex_event(task, event):
 
 
 def codex_cloud_start(cmd, expected_thread=None, on_done=None, *, task=None):
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=CODEX_CLOUD_ENV)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=CODEX_CLOUD_ENV)
     started = threading.Event()
-    state = {"done_event": threading.Event(), "proc": proc, "thread": expected_thread, "done": False, "returncode": None, "final_text": "", "error": ""}
+    state = {"done_event": threading.Event(), "proc": proc, "thread": None, "done": False, "returncode": None, "final_text": "", "error": ""}
     stderr_lines = []
 
     def drain_stderr():
@@ -511,8 +511,8 @@ def codex_cloud_start(cmd, expected_thread=None, on_done=None, *, task=None):
                         continue
                     record_codex_event(task, event)
                     etype = event.get("type")
-                    if etype == "thread.started" and event.get("thread_id"):
-                        state["thread"] = event["thread_id"]
+                    if etype == "thread.started" and (event.get("thread_id") or expected_thread):
+                        state["thread"] = event.get("thread_id") or expected_thread
                         with codex_procs_lock:
                             codex_procs[state["thread"]] = state
                         started.set()
@@ -768,8 +768,8 @@ def wait(task, host, harness, thread, before):
                         codex_procs.pop(thread, None)
                     if text is not None:
                         return text
-                    if proc_state["returncode"] != 0:
-                        detail = proc_state["error"] or f"exit {proc_state['returncode']}"
+                    if proc_state["returncode"] != 0 or (proc_state.get("error") and not proc_state.get("final_text", "").strip()):
+                        detail = proc_state.get("error") or f"exit {proc_state['returncode']}"
                         msg = f"FAILED: Codex Cloud session {thread} stopped with an error: {detail[:400]}"
                         try:
                             relay_codex_reply(task, msg)
