@@ -503,6 +503,84 @@ class CodexCloudTest(unittest.TestCase):
         self.assertEqual(start.call_count, 2)
         sleep.assert_called_once_with(10)
 
+    def test_codexcloud_rate_limit_sets_cooldown_and_releases_task_to_ready(self):
+        err = RuntimeError("codex exec --cloud started no session: Error: thread/start failed: RpcStatus { code: 8, .. } (code -32000)")
+        self.server.running[TASK] = ("codexcloud", "work/demo")
+        claim = {"actor": "local:user:conao+runner-codexcloud"}
+        root = {"id": TASK, "labels": {"host": "codexcloud", "model": "opus"}, "task": {"state": "claimed", "claim": claim}}
+        with (
+            mock.patch.object(self.server, "codex_spawn_pace"),
+            mock.patch.object(self.server, "codex_cloud_start", side_effect=[err, err, err]) as start,
+            mock.patch.object(self.server, "pick_model", return_value=["-m", "gpt-6.3-astra"]),
+            mock.patch.object(self.server, "task_root", return_value=root),
+            mock.patch.object(self.server, "first_prompt", return_value="hi"),
+            mock.patch.object(self.server, "last_reply", return_value=0),
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(self.server.time, "sleep"),
+        ):
+            self.server.run_task(TASK, "codexcloud", "codexcloud")
+        self.assertEqual(start.call_count, 3)
+        self.assertGreater(self.server.codex_spawn_delay(), 0)
+        self.assertEqual(self.server.running, {})
+        vb.assert_called_once_with("tasks", "release", TASK, "--as", "runner-codexcloud")
+
+    def test_codexcloud_hourly_cap_blocks_and_recovers_after_window(self):
+        now = 10000.0
+        for i in range(self.server.CODEX_SPAWN_HOURLY_LIMIT):
+            self.server.codex_spawn_times.append(now - 100.0 + i * 0.1)
+        self.assertGreater(self.server.codex_spawn_delay(now), 3400.0)
+        with (
+            mock.patch.object(self.server.time, "monotonic", return_value=now),
+            self.assertRaisesRegex(self.server.RateLimited, "hourly spawn cap"),
+        ):
+            self.server.codex_spawn_pace()
+        after_window = now + self.server.CODEX_SPAWN_WINDOW
+        self.assertEqual(self.server.codex_spawn_delay(after_window), 0.0)
+
+    def test_codexcloud_cooldown_doubles_and_resets_on_success(self):
+        now = 20000.0
+        self.assertEqual(self.server.codex_record_rate_limit(now), 300)
+        self.assertEqual(self.server.codex_record_rate_limit(now), 600)
+        self.assertEqual(self.server.codex_record_rate_limit(now), 1200)
+        self.assertEqual(self.server.codex_record_rate_limit(now), 1800)
+        self.assertEqual(self.server.codex_record_rate_limit(now), 1800)
+        self.server.codex_record_spawn_ok()
+        self.assertEqual(self.server.codex_spawn_delay(now), 0.0)
+        self.assertEqual(self.server.codex_record_rate_limit(now), 300)
+
+    def test_dispatch_skips_codexcloud_while_rate_limited(self):
+        self.server.codex_record_rate_limit()
+        ready_task = {
+            "id": "42",
+            "channel": "work/demo",
+            "labels": {"host": "codexcloud"},
+            "by": {"principal": "person"},
+            "task": {"claim": None},
+        }
+        with (
+            mock.patch.object(self.server, "board_tasks", side_effect=[[], [ready_task]]),
+            mock.patch.object(self.server, "board_get", return_value={"actors": [{"id": "person", "kind": "person"}]}),
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(self.server, "begin") as begin,
+            mock.patch.object(self.server.time, "sleep", side_effect=StillWaiting),
+            self.assertRaises(StillWaiting),
+        ):
+            self.server.dispatch()
+        vb.assert_not_called()
+        begin.assert_not_called()
+
+    def test_codexcloud_resumed_reattaches_when_relay_process_is_gone(self):
+        self.server.save_task(TASK, "tid-lost", 5)
+        empty = {"message": {"id": TASK, "labels": {"thread": "tid-lost"}, "task": {"state": "claimed"}}, "replies": []}
+        with mock.patch.object(self.server, "board_thread", return_value=empty):
+            self.assertIsNone(self.server.resumed(TASK, "codexcloud", "codexcloud"))
+        replied = {
+            "message": {"id": TASK, "labels": {"thread": "tid-lost"}, "task": {"state": "claimed"}},
+            "replies": [{"id": 6, "by": {"profile": "worker-codexcloud"}, "text": "ok\nDONE"}],
+        }
+        with mock.patch.object(self.server, "board_thread", return_value=replied):
+            self.assertEqual(self.server.resumed(TASK, "codexcloud", "codexcloud"), ("tid-lost", 5))
+
 
 if __name__ == "__main__":
     unittest.main()
