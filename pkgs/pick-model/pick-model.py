@@ -124,6 +124,10 @@ ROUTE_CLASS_CRITERIA = {
     "haiku": "Mechanical, repetitive, or low-complexity edits: typo fixes, simple renames, boilerplate updates, or applying the same template change across multiple files or repositories.",
     "write": "Writing or rewriting blog posts, README, documentation, public UI labels/copy, or polished Japanese prose.",
     "proofread": "Proofreading, copy-editing, or checking readability of existing documentation, specs, reports, or UI copy.",
+    "image-gen": "Generating, illustrating, or editing images, sprites, icons, artwork, covers, or visual assets using provider image generation tools (Nano Banana or Codex image_gen).",
+    "media-inspect": "Inspecting, analyzing, or reviewing local audio, video, PDF, presentation, spreadsheet, or rich visual media files with native multimodal file tools.",
+    "deep-research": "Multi-source deep research, market or competitive analysis, literature synthesis, or comprehensive web investigation requiring cited reports.",
+    "doc-office": "Creating, formatting, or visualizing Office documents, slide decks (PPTX), spreadsheets (XLSX), formatted PDFs, or rich data charts.",
 }
 ROUTE_EFFORT_CRITERIA = {
     "low": "Trivial or straightforward task needing minimal reasoning.",
@@ -1588,6 +1592,7 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None, *, routes=None, now=
         "- As the user-facing interface model, proactively delegate implementation and other substantial work (multi-file edits, architecture, debugging, deep investigation, code review, or parallel subtasks) with `delegate_task` to save your own context and tokens. However, if delegating would consume more tokens overall than doing the task directly (for example, tiny local edits or brief serial checks), do it yourself.",
         "- Do not choose a model yourself for `delegate_task`: omit `target` (`providerInstanceId`, `model`, `options`) and skip `orchestrator_capabilities` unless the user explicitly names a model, provider, or reasoning setting. T3 Code automatically runs `pick-model route` (decision model) on `task` to choose the capability class, model, and reasoning effort.",
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
+        "- Cross-provider specialist and media tools: any model can invoke tools it lacks natively. Call `delegate_task` (omitting `target`) for image generation (`image-gen`: Nano Banana or Codex), multimodal audio/video/PDF inspection (`media-inspect`), deep research (`deep-research`), and Office/PDF decks (`doc-office`). For voice/TTS, sound effects (SFX), music, audio transcription, audio mixing, or image post-processing, call the `media-tools` MCP server (or `t3-media` CLI); see the `media-tools` skill for presets and browser Lyria/Flow workflows.",
         carbon,
         "- Switch route priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `pkgs/pick-model/model-routes.toml` is the only place that names concrete models; never copy model names or versions into `sanmemory`); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
         "",
@@ -1676,6 +1681,10 @@ CLASS_INFO = {
     "haiku": ("軽作業", "定型処理や小さな修正"),
     "write": ("執筆", "記事やドキュメントの作成"),
     "proofread": ("推敲", "文章の校正や読みやすさの確認"),
+    "image-gen": ("画像生成", "Nano Banana や Codex による画像やイラストの生成"),
+    "media-inspect": ("メディア解析", "音声や動画、PDF、表計算のマルチモーダル解析"),
+    "deep-research": ("深掘り調査", "複数情報源の調査や比較レポートの作成"),
+    "doc-office": ("資料作成", "PDF、スライド、表計算、可視化資料の作成"),
     "decision": ("判断", "依頼に適したクラスの選択"),
     "dots": ("個別作業", "Dots のサブエージェント向け設定"),
 }
