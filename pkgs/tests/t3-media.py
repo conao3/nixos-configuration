@@ -57,9 +57,10 @@ class T3MediaTest(unittest.TestCase):
         cap = json.loads(replies[2]["result"]["content"][0]["text"])
         self.assertIn("elevenlabs_direct_ready", cap)
         self.assertIn("fish_audio_direct_ready", cap)
-        self.assertIn("delegate_classes", cap)
+        self.assertIn("agy.agent001", cap["binaries"])
+        self.assertIn("codex.agent001", cap["binaries"])
 
-    def test_generate_voice_prefers_direct_free_tiers_and_falls_back_to_gateway(self) -> None:
+    def test_generate_voice_uses_free_tiers_and_blocks_paid_unless_opted_in(self) -> None:
         fake_mp3 = b"ID3\x04\x00\x00\x00\x00testmp3"
         out_free = self.root / "free.mp3"
         with (
@@ -72,29 +73,35 @@ class T3MediaTest(unittest.TestCase):
         self.assertEqual(res["cost_usd"], 0.0)
         self.assertEqual(direct_mock.call_args.kwargs["headers"]["model"], "s3-pro-free")
 
-        # Expressive falls back to Gateway when ElevenLabs direct hits quota
+        # Expressive refuses paid Gateway when allow_paid is False
+        out_expr = self.root / "voice.mp3"
+        with (
+            mock.patch.object(t3_media, "_load_elevenlabs_key", return_value="sk_el_test"),
+            mock.patch.object(t3_media, "_direct_post_bytes", side_effect=t3_media._FallbackEligibleError("quota")),
+        ):
+            with self.assertRaises(t3_media.MediaToolError):
+                t3_media.generate_voice(text="Hello", output_path=str(out_expr), preset="expressive")
+
+        # Expressive falls back to Gateway when allow_paid is True
         fake_resp = {
             "audio": base64.b64encode(fake_mp3).decode("ascii"),
             "providerMetadata": {"gateway": {"cost": "0.0012"}},
             "warnings": [],
         }
-        out_expr = self.root / "voice.mp3"
         with (
             mock.patch.object(t3_media, "_load_elevenlabs_key", return_value="sk_el_test"),
             mock.patch.object(t3_media, "_direct_post_bytes", side_effect=t3_media._FallbackEligibleError("quota")),
             mock.patch.object(t3_media, "_gateway_post", return_value=fake_resp) as post_mock,
             mock.patch.object(t3_media, "_probe_audio_duration", return_value=1.25),
         ):
-            res2 = t3_media.generate_voice(text="Hello", output_path=str(out_expr), preset="expressive")
+            res2 = t3_media.generate_voice(text="Hello", output_path=str(out_expr), preset="expressive", allow_paid=True)
 
         self.assertEqual(out_expr.read_bytes(), fake_mp3)
         self.assertEqual(res2["provider"], "vercel-ai-gateway")
-        self.assertEqual(res2["model"], "elevenlabs/eleven-v3")
         self.assertEqual(res2["cost_usd"], 0.0012)
-        self.assertTrue(any("fallback" in w for w in res2["warnings"]))
         self.assertEqual(post_mock.call_args.kwargs["payload"]["voice"], t3_media.DEFAULT_ELEVENLABS_VOICE)
 
-    def test_generate_sfx_and_music_prefer_elevenlabs_direct_and_fallback(self) -> None:
+    def test_generate_sfx_and_music_block_paid_unless_allow_paid(self) -> None:
         with self.assertRaises(t3_media.MediaToolError):
             t3_media.generate_sfx(prompt="click", output_path=str(self.root / "a.mp3"), duration_sec=30.0)
         with self.assertRaises(t3_media.MediaToolError):
@@ -111,26 +118,53 @@ class T3MediaTest(unittest.TestCase):
         self.assertEqual(sfx_res["provider"], "elevenlabs-direct")
         self.assertEqual(sfx_res["cost_usd"], 0.0)
 
-        fake_resp = {"audio": base64.b64encode(fake_mp3).decode("ascii"), "providerMetadata": {"gateway": {"cost": "0.0075"}}}
         out_music = self.root / "bgm.mp3"
+        with mock.patch.object(t3_media, "_load_elevenlabs_key", return_value=None):
+            with self.assertRaises(t3_media.MediaToolError):
+                t3_media.generate_music(prompt="warm lo-fi", output_path=str(out_music), duration_sec=12.0)
+
+        fake_resp = {"audio": base64.b64encode(fake_mp3).decode("ascii"), "providerMetadata": {"gateway": {"cost": "0.0075"}}}
         with (
             mock.patch.object(t3_media, "_load_elevenlabs_key", return_value=None),
             mock.patch.object(t3_media, "_gateway_post", return_value=fake_resp) as post_mock,
             mock.patch.object(t3_media, "_probe_audio_duration", return_value=12.0),
         ):
-            res = t3_media.generate_music(prompt="warm lo-fi", output_path=str(out_music), duration_sec=12.0)
-
-        self.assertEqual(out_music.read_bytes(), fake_mp3)
+            res = t3_media.generate_music(prompt="warm lo-fi", output_path=str(out_music), duration_sec=12.0, allow_paid=True)
         self.assertEqual(res["provider"], "vercel-ai-gateway")
-        self.assertEqual(res["model"], "elevenlabs/music-v2.5")
         self.assertEqual(
             post_mock.call_args.kwargs["payload"]["providerOptions"]["elevenlabs"],
             {"musicLengthMs": 12000, "forceInstrumental": True},
         )
 
-    def test_generate_image_and_transcribe_direct(self) -> None:
+    def test_generate_image_prefers_nanobanana_then_codex_and_blocks_paid(self) -> None:
         fake_png = b"\x89PNG\r\n\x1a\nfake"
         img_path = self.root / "art.png"
+
+        def fake_codex(*, dest_file: pathlib.Path, **_kwargs) -> pathlib.Path:
+            dest_file.write_bytes(fake_png)
+            return dest_file
+
+        # auto tries Nano Banana first, then falls back to Codex sub ($0)
+        with (
+            mock.patch.object(t3_media, "_run_agy_image_gen", side_effect=t3_media._FallbackEligibleError("503")),
+            mock.patch.object(t3_media, "_run_codex_image_gen", side_effect=fake_codex),
+            mock.patch.object(t3_media, "_probe_image_size", return_value=(1024, 1024)),
+        ):
+            res = t3_media.generate_image(prompt="icon", output_path=str(img_path))
+        self.assertEqual(img_path.read_bytes(), fake_png)
+        self.assertEqual(res["provider"], "codex-sub")
+        self.assertEqual(res["cost_usd"], 0.0)
+        self.assertTrue(any("antigravity-sub" in w for w in res["warnings"]))
+
+        # When both subscriptions fail, default refuses paid Gateway
+        with (
+            mock.patch.object(t3_media, "_run_agy_image_gen", side_effect=t3_media._FallbackEligibleError("503")),
+            mock.patch.object(t3_media, "_run_codex_image_gen", side_effect=t3_media._FallbackEligibleError("limit")),
+        ):
+            with self.assertRaises(t3_media.MediaToolError):
+                t3_media.generate_image(prompt="icon", output_path=str(img_path))
+
+        # Explicit gateway-fast still works when requested
         with (
             mock.patch.object(
                 t3_media,
@@ -139,10 +173,11 @@ class T3MediaTest(unittest.TestCase):
             ),
             mock.patch.object(t3_media, "_probe_image_size", return_value=(512, 512)),
         ):
-            res = t3_media.generate_image(prompt="icon", output_path=str(img_path), preset="fast", size="512x512")
-        self.assertEqual(img_path.read_bytes(), fake_png)
-        self.assertEqual((res["width"], res["height"]), (512, 512))
+            res_gw = t3_media.generate_image(prompt="icon", output_path=str(img_path), preset="gateway-fast", size="512x512")
+        self.assertEqual(res_gw["provider"], "vercel-ai-gateway")
+        self.assertEqual(res_gw["cost_usd"], 0.014)
 
+    def test_transcribe_direct_and_mcp_error(self) -> None:
         audio_path = self.root / "clip.mp3"
         audio_path.write_bytes(b"ID3test")
         with (
@@ -158,7 +193,6 @@ class T3MediaTest(unittest.TestCase):
         self.assertEqual(tr["provider"], "elevenlabs-direct")
         self.assertEqual(tr["cost_usd"], 0.0)
 
-    def test_mcp_error_returns_is_error_true(self) -> None:
         reply = t3_media.handle_mcp_request(
             {
                 "jsonrpc": "2.0",

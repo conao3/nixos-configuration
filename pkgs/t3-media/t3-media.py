@@ -61,11 +61,15 @@ ELEVENLABS_DIRECT_TTS_MODELS: dict[str, str] = {
 FALLBACK_HTTP_CODES = {401, 402, 403, 429, 500, 502, 503, 504}
 
 IMAGE_PRESETS: dict[str, str] = {
-    "fast": "bfl/flux-2-klein-4b",
-    "quality": "bfl/flux-3.1-image",
-    "vector": "recraft/recraft-v4.1-pro",
-    "gpt": "openai/gpt-image-2.6-sunburst",
+    "auto": "sub/auto",
+    "nanobanana": "sub/agy-nanobanana",
+    "codex": "sub/codex-imagegen",
+    "gateway-fast": "bfl/flux-2-klein-4b",
+    "gateway-quality": "bfl/flux-3.1-image",
+    "gateway-vector": "recraft/recraft-v4.1-pro",
+    "gateway-gpt": "openai/gpt-image-2.6-sunburst",
 }
+SUB_IMAGE_TIMEOUT = 180.0
 
 SFX_DEFAULT_MODEL = "elevenlabs/sound-effects-v2"
 MUSIC_DEFAULT_MODEL = "elevenlabs/music-v2.5"
@@ -414,6 +418,125 @@ def _write_image_maybe_convert(data: bytes, output_path: pathlib.Path) -> pathli
     return target
 
 
+def _find_binary(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for prefix in ("/etc/profiles/per-user", "/run/current-system/sw/bin"):
+        if prefix == "/etc/profiles/per-user":
+            user = os.environ.get("USER") or pathlib.Path.home().name
+            candidate = pathlib.Path(prefix) / user / "bin" / name
+        else:
+            candidate = pathlib.Path(prefix) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _run_agy_image_gen(
+    *,
+    prompt: str,
+    dest_file: pathlib.Path,
+    size: str | None = None,
+    aspect_ratio: str | None = None,
+    reference_images: list[str] | None = None,
+) -> pathlib.Path:
+    agy = _find_binary("agy.agent001")
+    if not agy:
+        raise _FallbackEligibleError("agy.agent001 is not available on PATH")
+    specs: list[str] = []
+    if aspect_ratio:
+        specs.append(f"Aspect ratio: {aspect_ratio}.")
+    elif size:
+        specs.append(f"Target size: {size}.")
+    if reference_images:
+        refs = ", ".join(str(pathlib.Path(r).expanduser().resolve()) for r in reference_images)
+        specs.append(f"Reference image(s) to inspect first: {refs}.")
+    spec_line = (" " + " ".join(specs)) if specs else ""
+    instruction = (
+        "Invoke the image-generator subagent (Model: pro) to generate the requested image. "
+        f"Prompt: {prompt}.{spec_line} "
+        f"Copy the generated image file to {dest_file} and reply with only the final path."
+    )
+    try:
+        proc = subprocess.run(
+            [
+                agy,
+                "--dangerously-skip-permissions",
+                "--mode",
+                "auto",
+                "--model",
+                "gemini-4-neon",
+                "--effort",
+                "low",
+                "--print-timeout",
+                "150s",
+                f"-p={instruction}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=SUB_IMAGE_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _FallbackEligibleError(f"agy.agent001 timed out: {exc}") from exc
+    if dest_file.is_file() and dest_file.stat().st_size > 0:
+        return dest_file
+    detail = (proc.stderr or proc.stdout).strip()[-400:]
+    raise _FallbackEligibleError(f"agy.agent001 did not produce {dest_file.name} (rc={proc.returncode}): {detail}")
+
+
+def _run_codex_image_gen(
+    *,
+    prompt: str,
+    dest_file: pathlib.Path,
+    size: str | None = None,
+    aspect_ratio: str | None = None,
+    reference_images: list[str] | None = None,
+) -> pathlib.Path:
+    codex = _find_binary("codex.agent001")
+    if not codex:
+        raise _FallbackEligibleError("codex.agent001 is not available on PATH")
+    specs: list[str] = []
+    if aspect_ratio:
+        specs.append(f"Aspect ratio: {aspect_ratio}.")
+    elif size:
+        specs.append(f"Target size: {size}.")
+    if reference_images:
+        refs = ", ".join(str(pathlib.Path(r).expanduser().resolve()) for r in reference_images)
+        specs.append(f"Inspect reference image(s) first: {refs}.")
+    spec_line = (" " + " ".join(specs)) if specs else ""
+    instruction = (
+        "Use your built-in image_gen tool (do not use any external paid API or scripts) to generate the image. "
+        f"Prompt: {prompt}.{spec_line} "
+        f"Copy the generated PNG from $CODEX_HOME/generated_images to {dest_file} and reply with only the final path."
+    )
+    try:
+        proc = subprocess.run(
+            [
+                codex,
+                "exec",
+                "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                "model_reasoning_effort=low",
+                "-C",
+                str(dest_file.parent),
+                instruction,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=SUB_IMAGE_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _FallbackEligibleError(f"codex.agent001 timed out: {exc}") from exc
+    if dest_file.is_file() and dest_file.stat().st_size > 0:
+        return dest_file
+    detail = (proc.stderr or proc.stdout).strip()[-400:]
+    raise _FallbackEligibleError(f"codex.agent001 did not produce {dest_file.name} (rc={proc.returncode}): {detail}")
+
+
 def generate_voice(
     *,
     text: str,
@@ -424,6 +547,7 @@ def generate_voice(
     instructions: str | None = None,
     speed: float | None = None,
     output_format: str | None = None,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     if not text or not text.strip():
         raise MediaToolError("text must not be empty")
@@ -467,6 +591,7 @@ def generate_voice(
     if fmt not in ("mp3", "wav"):
         fmt = "mp3"
     fallback_warnings: list[str] = []
+    explicit_paid = model is not None or preset in ("fast", "natural")
 
     if resolved_model == "fish-audio/s3-pro-free" and not instructions:
         fa_key = _load_fish_audio_key()
@@ -498,9 +623,9 @@ def generate_voice(
                     "warnings": [],
                 }
             except _FallbackEligibleError as exc:
-                fallback_warnings.append(f"Fish Audio direct fallback to Gateway: {exc}")
+                fallback_warnings.append(f"Fish Audio direct failed: {exc}")
         if preset == "free":
-            resolved_model = VOICE_PRESETS["fast"]
+            resolved_model = "elevenlabs/eleven-v3"
         else:
             resolved_model = "fish-audio/s2.1-pro"
 
@@ -533,10 +658,19 @@ def generate_voice(
                     "model": resolved_model,
                     "provider": "elevenlabs-direct",
                     "cost_usd": 0.0,
-                    "warnings": [],
+                    "warnings": fallback_warnings,
                 }
             except _FallbackEligibleError as exc:
-                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+                fallback_warnings.append(f"ElevenLabs direct failed: {exc}")
+
+    if not explicit_paid and not allow_paid:
+        detail = "; ".join(fallback_warnings) if fallback_warnings else "No direct free-tier key configured"
+        raise MediaToolError(
+            f"Free direct TTS unavailable ({detail}). Pass allow_paid=true or preset='fast' to use Vercel AI Gateway."
+        )
+
+    if preset == "free" and resolved_model == "elevenlabs/eleven-v3":
+        resolved_model = VOICE_PRESETS["fast"]
 
     payload: dict[str, Any] = {"text": text, "outputFormat": fmt}
     chosen_voice = voice
@@ -579,6 +713,7 @@ def generate_sfx(
     prompt_influence: float | None = None,
     loop: bool = False,
     model: str = SFX_DEFAULT_MODEL,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     if not prompt or not prompt.strip():
         raise MediaToolError("prompt must not be empty")
@@ -617,7 +752,13 @@ def generate_sfx(
                     "warnings": [],
                 }
             except _FallbackEligibleError as exc:
-                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+                fallback_warnings.append(f"ElevenLabs direct failed: {exc}")
+
+    if not allow_paid:
+        detail = "; ".join(fallback_warnings) if fallback_warnings else "ElevenLabs free-tier key not configured"
+        raise MediaToolError(
+            f"Free direct SFX unavailable ({detail}). Pass allow_paid=true to fall back to Vercel AI Gateway."
+        )
 
     el_opts: dict[str, Any] = {"durationSeconds": dur}
     if prompt_influence is not None:
@@ -653,6 +794,7 @@ def generate_music(
     duration_sec: float = 15.0,
     instrumental: bool = True,
     model: str = MUSIC_DEFAULT_MODEL,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     if not prompt or not prompt.strip():
         raise MediaToolError("prompt must not be empty")
@@ -691,7 +833,13 @@ def generate_music(
                     "warnings": [],
                 }
             except _FallbackEligibleError as exc:
-                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+                fallback_warnings.append(f"ElevenLabs direct failed: {exc}")
+
+    if not allow_paid:
+        detail = "; ".join(fallback_warnings) if fallback_warnings else "ElevenLabs free-tier key not configured"
+        raise MediaToolError(
+            f"Free direct music unavailable ({detail}). Pass allow_paid=true to fall back to Vercel AI Gateway."
+        )
 
     el_opts: dict[str, Any] = {
         "musicLengthMs": length_ms,
@@ -723,10 +871,12 @@ def generate_image(
     *,
     prompt: str,
     output_path: str,
-    preset: str = "fast",
+    preset: str = "auto",
     model: str | None = None,
     size: str | None = "1024x1024",
     aspect_ratio: str | None = None,
+    reference_images: list[str] | None = None,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     if not prompt or not prompt.strip():
         raise MediaToolError("prompt must not be empty")
@@ -739,6 +889,54 @@ def generate_image(
         if preset not in IMAGE_PRESETS:
             raise MediaToolError(f"Unknown image preset {preset!r}; choose from {', '.join(IMAGE_PRESETS)}")
         resolved_model = IMAGE_PRESETS[preset]
+
+    dest = pathlib.Path(output_path).expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fallback_warnings: list[str] = []
+
+    if resolved_model.startswith("sub/"):
+        sub_order: list[tuple[str, str, Any]]
+        if resolved_model == "sub/agy-nanobanana":
+            sub_order = [("antigravity-sub", "gemini-nano-banana-3", _run_agy_image_gen)]
+        elif resolved_model == "sub/codex-imagegen":
+            sub_order = [("codex-sub", "codex/image_gen", _run_codex_image_gen)]
+        else:
+            sub_order = [
+                ("antigravity-sub", "gemini-nano-banana-3", _run_agy_image_gen),
+                ("codex-sub", "codex/image_gen", _run_codex_image_gen),
+            ]
+        with tempfile.TemporaryDirectory(prefix=".t3-media-subimg-", dir=str(dest.parent)) as tmp_dir:
+            for provider_name, model_name, runner in sub_order:
+                raw_out = pathlib.Path(tmp_dir) / f"{provider_name}.png"
+                try:
+                    produced = runner(
+                        prompt=prompt,
+                        dest_file=raw_out,
+                        size=size,
+                        aspect_ratio=aspect_ratio,
+                        reference_images=reference_images,
+                    )
+                    saved = _write_image_maybe_convert(produced.read_bytes(), dest)
+                    width, height = _probe_image_size(saved)
+                    return {
+                        "path": str(saved),
+                        "bytes": saved.stat().st_size,
+                        "width": width,
+                        "height": height,
+                        "model": model_name,
+                        "provider": provider_name,
+                        "cost_usd": 0.0,
+                        "warnings": fallback_warnings,
+                    }
+                except _FallbackEligibleError as exc:
+                    fallback_warnings.append(f"{provider_name} failed: {exc}")
+
+        if not allow_paid:
+            raise MediaToolError(
+                f"Subscription image generation failed ({'; '.join(fallback_warnings)}). "
+                "Pass allow_paid=true or preset='gateway-fast' to use paid Vercel AI Gateway."
+            )
+        resolved_model = IMAGE_PRESETS["gateway-fast"]
 
     payload: dict[str, Any] = {"prompt": prompt, "n": 1}
     if aspect_ratio:
@@ -756,7 +954,7 @@ def generate_image(
     images = body.get("images")
     if not isinstance(images, list) or not images or not isinstance(images[0], str):
         raise MediaToolError(f"No image returned by {resolved_model}")
-    saved = _write_image_maybe_convert(base64.b64decode(images[0]), pathlib.Path(output_path))
+    saved = _write_image_maybe_convert(base64.b64decode(images[0]), dest)
     width, height = _probe_image_size(saved)
     return {
         "path": str(saved),
@@ -764,8 +962,9 @@ def generate_image(
         "width": width,
         "height": height,
         "model": resolved_model,
+        "provider": "vercel-ai-gateway",
         "cost_usd": _extract_cost(body),
-        "warnings": body.get("warnings") or [],
+        "warnings": fallback_warnings + (body.get("warnings") or []),
     }
 
 
@@ -774,6 +973,7 @@ def transcribe_audio(
     input_path: str,
     model: str = TRANSCRIBE_DEFAULT_MODEL,
     language: str | None = None,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     src = pathlib.Path(input_path).expanduser().resolve()
     if not src.is_file():
@@ -819,7 +1019,13 @@ def transcribe_audio(
                     "warnings": [],
                 }
             except _FallbackEligibleError as exc:
-                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+                fallback_warnings.append(f"ElevenLabs direct failed: {exc}")
+
+    if not allow_paid:
+        detail = "; ".join(fallback_warnings) if fallback_warnings else "ElevenLabs free-tier key not configured"
+        raise MediaToolError(
+            f"Free direct transcription unavailable ({detail}). Pass allow_paid=true to fall back to Vercel AI Gateway."
+        )
 
     payload: dict[str, Any] = {
         "audio": base64.b64encode(data).decode("ascii"),
@@ -1006,8 +1212,8 @@ def list_media_capabilities(*, check_credits: bool = False) -> dict[str, Any]:
     has_el = _load_elevenlabs_key() is not None
     has_fish = _load_fish_audio_key() is not None
     binaries = {
-        name: shutil.which(name) is not None
-        for name in ("ffmpeg", "ffprobe", "magick", "sox", "speak", "cwire")
+        name: _find_binary(name) is not None
+        for name in ("agy.agent001", "codex.agent001", "ffmpeg", "ffprobe", "magick", "sox", "speak", "cwire")
     }
     result: dict[str, Any] = {
         "elevenlabs_direct_ready": has_el,
@@ -1061,13 +1267,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "instructions": {"type": "string", "description": "Optional speaking style guidance."},
                 "speed": {"type": "number", "description": "Playback speed multiplier (0.25 to 4.0)."},
                 "output_format": {"type": "string", "enum": ["mp3", "wav"]},
+                "allow_paid": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Allow fallback to paid Vercel AI Gateway if free tiers fail.",
+                },
             },
             "required": ["text", "output_path"],
         },
     },
     {
         "name": "generate_sfx",
-        "description": "Generate a sound effect (MP3/WAV) from a text description via ElevenLabs Sound Effects v2.",
+        "description": (
+            "Generate a sound effect (MP3/WAV) using ElevenLabs direct 10k/mo free quota ($0). "
+            "Never spends paid Gateway credits unless allow_paid=true."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1083,6 +1297,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "Prompt adherence from 0.0 to 1.0.",
                 },
                 "loop": {"type": "boolean", "default": False, "description": "Generate seamlessly loopable SFX."},
+                "allow_paid": {"type": "boolean", "default": False, "description": "Allow paid Gateway fallback."},
             },
             "required": ["prompt", "output_path"],
         },
@@ -1090,8 +1305,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "generate_music",
         "description": (
-            "Generate a music or BGM track (MP3/WAV) via ElevenLabs Music v2.5 (3 to 120 seconds). "
-            "Instrumental by default."
+            "Generate a music or BGM track (MP3/WAV) using ElevenLabs direct 10k/mo free quota ($0, 3 to 120s). "
+            "Instrumental by default. Never spends paid Gateway credits unless allow_paid=true."
         ),
         "inputSchema": {
             "type": "object",
@@ -1108,6 +1323,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "default": True,
                     "description": "Force instrumental track without vocals.",
                 },
+                "allow_paid": {"type": "boolean", "default": False, "description": "Allow paid Gateway fallback."},
             },
             "required": ["prompt", "output_path"],
         },
@@ -1115,9 +1331,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "generate_image",
         "description": (
-            "Generate an image directly via Vercel AI Gateway (pay-per-image). Prefer delegate_task "
-            "(auto-routed to image-gen: subscription Nano Banana or Codex) for general artwork; "
-            "use this tool for direct batch calls or Flux/Recraft styles."
+            "Generate an image using existing subscriptions by default ($0 extra spend): "
+            "preset 'auto' tries Antigravity Nano Banana (Google AI Ultra) then Codex image_gen (ChatGPT sub). "
+            "Explicit paid presets ('gateway-fast', 'gateway-quality', 'gateway-vector', 'gateway-gpt') or "
+            "allow_paid=true opt into Vercel AI Gateway."
         ),
         "inputSchema": {
             "type": "object",
@@ -1127,24 +1344,34 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "preset": {
                     "type": "string",
                     "enum": list(IMAGE_PRESETS),
-                    "default": "fast",
+                    "default": "auto",
                 },
-                "model": {"type": "string", "description": "Optional explicit gateway image model ID."},
+                "model": {"type": "string", "description": "Optional explicit model ID."},
                 "size": {"type": "string", "default": "1024x1024", "description": "WxH image size."},
                 "aspect_ratio": {"type": "string", "description": "Aspect ratio such as 16:9 or 1:1."},
+                "reference_images": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional local reference image paths for subscription generators.",
+                },
+                "allow_paid": {"type": "boolean", "default": False, "description": "Allow paid Gateway fallback."},
             },
             "required": ["prompt", "output_path"],
         },
     },
     {
         "name": "transcribe_audio",
-        "description": "Transcribe a local audio file to text with timestamps via ElevenLabs Scribe v2.",
+        "description": (
+            "Transcribe a local audio file via ElevenLabs Scribe v2 free quota ($0). "
+            "Never spends paid Gateway credits unless allow_paid=true."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "input_path": {"type": "string", "description": "Path to local audio file."},
                 "model": {"type": "string", "default": TRANSCRIBE_DEFAULT_MODEL},
                 "language": {"type": "string", "description": "Optional ISO language code (e.g. ja, en)."},
+                "allow_paid": {"type": "boolean", "default": False, "description": "Allow paid Gateway fallback."},
             },
             "required": ["input_path"],
         },
@@ -1226,6 +1453,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             instructions=arguments.get("instructions"),
             speed=arguments.get("speed"),
             output_format=arguments.get("output_format"),
+            allow_paid=bool(arguments.get("allow_paid", False)),
         )
     if name == "generate_sfx":
         return generate_sfx(
@@ -1235,6 +1463,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             prompt_influence=arguments.get("prompt_influence"),
             loop=bool(arguments.get("loop", False)),
             model=str(arguments.get("model", SFX_DEFAULT_MODEL)),
+            allow_paid=bool(arguments.get("allow_paid", False)),
         )
     if name == "generate_music":
         return generate_music(
@@ -1243,21 +1472,26 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             duration_sec=float(arguments.get("duration_sec", 15.0)),
             instrumental=bool(arguments.get("instrumental", True)),
             model=str(arguments.get("model", MUSIC_DEFAULT_MODEL)),
+            allow_paid=bool(arguments.get("allow_paid", False)),
         )
     if name == "generate_image":
+        refs = arguments.get("reference_images")
         return generate_image(
             prompt=str(arguments.get("prompt", "")),
             output_path=str(arguments.get("output_path", "")),
-            preset=str(arguments.get("preset", "fast")),
+            preset=str(arguments.get("preset", "auto")),
             model=arguments.get("model"),
             size=arguments.get("size", "1024x1024"),
             aspect_ratio=arguments.get("aspect_ratio"),
+            reference_images=[str(r) for r in refs] if isinstance(refs, list) else None,
+            allow_paid=bool(arguments.get("allow_paid", False)),
         )
     if name == "transcribe_audio":
         return transcribe_audio(
             input_path=str(arguments.get("input_path", "")),
             model=str(arguments.get("model", TRANSCRIBE_DEFAULT_MODEL)),
             language=arguments.get("language"),
+            allow_paid=bool(arguments.get("allow_paid", False)),
         )
     if name == "mix_audio":
         return mix_audio(
@@ -1382,6 +1616,7 @@ def build_parser() -> argparse.ArgumentParser:
     voice.add_argument("--instructions", help="Speaking style instructions")
     voice.add_argument("--speed", type=float, help="Speed multiplier (0.25 to 4.0)")
     voice.add_argument("--format", choices=("mp3", "wav"), dest="output_format")
+    voice.add_argument("--allow-paid", action="store_true", help="Allow paid Gateway fallback")
 
     sfx = sub.add_parser("sfx", help="Generate a sound effect")
     sfx.add_argument("prompt", help="Sound effect description")
@@ -1389,25 +1624,30 @@ def build_parser() -> argparse.ArgumentParser:
     sfx.add_argument("--duration", type=float, default=2.0, help="Duration in seconds (0.5 to 22.0)")
     sfx.add_argument("--influence", type=float, help="Prompt influence (0.0 to 1.0)")
     sfx.add_argument("--loop", action="store_true", help="Loopable sound effect")
+    sfx.add_argument("--allow-paid", action="store_true", help="Allow paid Gateway fallback")
 
     music = sub.add_parser("music", help="Generate music or BGM")
     music.add_argument("prompt", help="Music style and mood description")
     music.add_argument("-o", "--output", required=True, help="Output audio path")
     music.add_argument("--duration", type=float, default=15.0, help="Duration in seconds (3.0 to 120.0)")
     music.add_argument("--vocals", action="store_true", help="Allow vocals instead of forcing instrumental")
+    music.add_argument("--allow-paid", action="store_true", help="Allow paid Gateway fallback")
 
-    img = sub.add_parser("image", help="Generate an image via Vercel AI Gateway")
+    img = sub.add_parser("image", help="Generate an image (subscription Nano Banana / Codex by default)")
     img.add_argument("prompt", help="Image prompt")
     img.add_argument("-o", "--output", required=True, help="Output image path")
-    img.add_argument("--preset", choices=list(IMAGE_PRESETS), default="fast")
-    img.add_argument("--model", help="Explicit gateway image model ID")
+    img.add_argument("--preset", choices=list(IMAGE_PRESETS), default="auto")
+    img.add_argument("--model", help="Explicit model ID")
     img.add_argument("--size", default="1024x1024", help="WxH size")
     img.add_argument("--aspect-ratio", help="Aspect ratio such as 16:9")
+    img.add_argument("--ref", action="append", dest="reference_images", help="Reference image path (repeatable)")
+    img.add_argument("--allow-paid", action="store_true", help="Allow paid Gateway fallback")
 
     tr = sub.add_parser("transcribe", help="Transcribe a local audio file")
     tr.add_argument("input", help="Input audio file")
     tr.add_argument("--model", default=TRANSCRIBE_DEFAULT_MODEL)
     tr.add_argument("--language", help="Optional ISO language code")
+    tr.add_argument("--allow-paid", action="store_true", help="Allow paid Gateway fallback")
 
     mix = sub.add_parser("mix", help="Mix multiple local audio tracks with ffmpeg")
     mix.add_argument("-o", "--output", required=True, help="Output mixed audio path")
@@ -1461,6 +1701,7 @@ def main(argv: list[str] | None = None) -> int:
                 instructions=args.instructions,
                 speed=args.speed,
                 output_format=args.output_format,
+                allow_paid=args.allow_paid,
             )
         elif args.command == "sfx":
             result = generate_sfx(
@@ -1469,6 +1710,7 @@ def main(argv: list[str] | None = None) -> int:
                 duration_sec=args.duration,
                 prompt_influence=args.influence,
                 loop=args.loop,
+                allow_paid=args.allow_paid,
             )
         elif args.command == "music":
             result = generate_music(
@@ -1476,6 +1718,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_path=args.output,
                 duration_sec=args.duration,
                 instrumental=not args.vocals,
+                allow_paid=args.allow_paid,
             )
         elif args.command == "image":
             result = generate_image(
@@ -1485,12 +1728,15 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 size=args.size,
                 aspect_ratio=args.aspect_ratio,
+                reference_images=args.reference_images,
+                allow_paid=args.allow_paid,
             )
         elif args.command == "transcribe":
             result = transcribe_audio(
                 input_path=args.input,
                 model=args.model,
                 language=args.language,
+                allow_paid=args.allow_paid,
             )
         elif args.command == "mix":
             tracks = [_parse_track_arg(item) for item in args.track]
