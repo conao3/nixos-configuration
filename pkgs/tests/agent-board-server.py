@@ -540,9 +540,16 @@ class CodexCloudTest(unittest.TestCase):
     def test_codexcloud_cooldown_doubles_and_resets_on_success(self):
         now = 20000.0
         self.assertEqual(self.server.codex_record_rate_limit(now), 300)
+        # Simultaneous sibling failures during an active cooldown do not multiply the streak.
+        self.assertEqual(self.server.codex_record_rate_limit(now + 10), 290)
+        self.assertEqual(self.server.codex_rate_limit_streak, 1)
+        now += 300.0
         self.assertEqual(self.server.codex_record_rate_limit(now), 600)
+        now += 600.0
         self.assertEqual(self.server.codex_record_rate_limit(now), 1200)
+        now += 1200.0
         self.assertEqual(self.server.codex_record_rate_limit(now), 1800)
+        now += 1800.0
         self.assertEqual(self.server.codex_record_rate_limit(now), 1800)
         self.server.codex_record_spawn_ok()
         self.assertEqual(self.server.codex_spawn_delay(now), 0.0)
@@ -591,6 +598,47 @@ class CodexCloudTest(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "session busy"),
         ):
             self.server.codex_cloud_start(["codex", "exec", "resume", "--cloud", "tid-1", "go"], expected_thread="tid-1")
+
+    def test_codexcloud_half_open_canary_claims_only_one_and_fails_fast(self):
+        # Cooldown elapsed, but streak is still > 0 -> half-open canary allows 1 task only.
+        self.server.codex_rate_limit_streak = 1
+        self.server.codex_backoff_until = 0.0
+        ready = [
+            {"id": "42", "channel": "work/a", "labels": {"host": "codexcloud"}, "by": {"principal": "person"}, "task": {"claim": None}},
+            {"id": "43", "channel": "work/b", "labels": {"host": "codexcloud"}, "by": {"principal": "person"}, "task": {"claim": None}},
+        ]
+
+        def begin(task, host, harness, channel):
+            self.server.running[task] = (host, channel)
+
+        with (
+            mock.patch.object(self.server, "board_tasks", side_effect=[[], ready]),
+            mock.patch.object(self.server, "board_get", return_value={"actors": [{"id": "person", "kind": "person"}]}),
+            mock.patch.object(self.server, "reachable", return_value=True),
+            mock.patch.object(self.server, "vb") as vb,
+            mock.patch.object(self.server, "begin", side_effect=begin) as start,
+            mock.patch.object(self.server.time, "sleep", side_effect=StillWaiting),
+            self.assertRaises(StillWaiting),
+        ):
+            self.server.dispatch()
+        start.assert_called_once_with("42", "codexcloud", "codexcloud", "work/a")
+        self.assertEqual(vb.call_args_list, [
+            mock.call("tasks", "claim", "42", "--as", "runner-codexcloud"),
+            mock.call("label", "42", "harness=codexcloud"),
+        ])
+
+        # In half-open mode, a rate-limit error fails fast after 1 attempt without retrying 3 times.
+        err = RuntimeError("codex exec --cloud started no session: Error: thread/start failed: RpcStatus { code: 8, .. } (code -32000)")
+        with (
+            mock.patch.object(self.server, "codex_spawn_pace"),
+            mock.patch.object(self.server, "codex_cloud_start", side_effect=err) as start_once,
+            mock.patch.object(self.server.time, "sleep") as sleep,
+            self.assertRaises(self.server.RateLimited),
+        ):
+            self.server.codex_cloud_session(TASK, "hi", ["-m", "gpt-6.3-astra"])
+        self.assertEqual(start_once.call_count, 1)
+        sleep.assert_not_called()
+        self.assertEqual(self.server.codex_rate_limit_streak, 2)
 
 
 if __name__ == "__main__":
