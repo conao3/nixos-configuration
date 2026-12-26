@@ -28,9 +28,7 @@ in
         fi
 
         now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
-        history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson o "$open" --argjson b "$blocked" --argjson r "$running" \
-          '.points = ((.points + [{at: $at, o: $o, b: $b, r: $r}]) | .[-1344:])' "$state") || exit 1
-        echo "$history" > "$state"
+        ${pkgs.python3}/bin/python3 ${./usage/history.py} "$state" "$now" "$open" "$blocked" "$running" || exit 1
 
         ${pkgs.jq}/bin/jq -cnj --arg now "$now" --argjson o "$open" --argjson b "$blocked" --argjson r "$running" --slurpfile state "$state" \
           '{updated_at: $now, open: $o, blocked: $b, running: $r, history: $state[0].points}' \

@@ -384,6 +384,25 @@ def _previous_t3_eos(meter_path):
     return None
 
 
+class EosRows:
+    def __init__(self):
+        self.due = 0
+        self.rows = None
+
+    def __call__(self):
+        now = time.monotonic()
+        if now >= self.due:
+            self.due = now + 60
+            self.rows = None
+            self.rows = _query_t3_eos()
+        if self.rows is None:
+            raise OSError("Eos offline")
+        return self.rows
+
+
+_eos_rows = EosRows()
+
+
 def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos_rows=None):
     stamp = now_iso if now_iso is not None else now()
     at = ms(stamp)
@@ -391,7 +410,7 @@ def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos
 
     eos_offline = False
     try:
-        eos_rows = (read_eos_rows or _query_t3_eos)()
+        eos_rows = (read_eos_rows or _eos_rows)()
         eos_running, eos_waiting, eos_done = _count_t3_rows(eos_rows, at)
     except FETCH_ERRORS:
         # Eos being unreachable must not fail the Helios reading.
@@ -430,6 +449,77 @@ PICK_CLASS_KEYS = ("fable", "opus", "sonnet", "haiku", "write", "other")
 PICK_CLASS_ALIASES = {"proofread": "write"}
 
 
+def _route_event(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    result = entry.get("result")
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    route = result.get("route")
+    if not isinstance(route, str) or not route:
+        return None
+    if not isinstance(result.get("class"), str) or not result["class"]:
+        return None
+    try:
+        ev_ms = ms(entry["timestamp"])
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+    raw_prov = route.split("-", 1)[1].lower() if "-" in route else route.lower()
+    prov = raw_prov if raw_prov in PICK_PROVIDER_KEYS[:-1] else "other"
+    raw_cls = str(result.get("class") or "").lower()
+    cls = PICK_CLASS_ALIASES.get(raw_cls, raw_cls)
+    cls = cls if cls in PICK_CLASS_KEYS[:-1] else "other"
+    p, c = PICK_PROVIDER_KEYS.index(prov), PICK_CLASS_KEYS.index(cls)
+    decision = entry.get("decision")
+    return ev_ms, route, p, c, isinstance(decision, dict) and bool(decision.get("fallback"))
+
+
+class RouteTail:
+    """Keep only widget fields and retry unfinished JSONL lines on the next tick."""
+
+    def __init__(self):
+        self.identity = None
+        self.offset = 0
+        self.anchor = b""
+        self.events = []
+        self.start = 0
+
+    def read(self, path, start):
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            # A truncate and rewrite can grow beyond the previous offset.
+            stream.seek(self.offset - len(self.anchor))
+            if (identity != self.identity or start < self.start or stat.st_size < self.offset
+                    or stream.read(len(self.anchor)) != self.anchor):
+                stream.seek(0)
+                self.events.clear()
+                self.identity = identity
+                self.offset = 0
+                self.anchor = b""
+            if start != self.start:
+                self.events = [event for event in self.events if event[0] >= start]
+                self.start = start
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                event = _route_event(line)
+                if event and event[0] >= start:
+                    self.events.append(event)
+                self.offset = stream.tell()
+                self.anchor = line[-128:]
+        return self.events
+
+
+@functools.lru_cache(maxsize=64)
+def _route_tail(path):
+    return RouteTail()
+
+
 def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
     """Count pick-model routing decisions from Helios and its peers, bucketed
     into the last 24 whole UTC hours."""
@@ -441,8 +531,6 @@ def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
     peers = root / "peers"
     if peers.is_dir():
         paths.extend(sorted(peers.glob("*.jsonl")))
-    if not paths:
-        raise FileNotFoundError(root)
 
     stamp = now_iso if now_iso is not None else now()
     at = ms(stamp)
@@ -458,42 +546,21 @@ def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
     route_counts = Counter()
     recent_route_counts = Counter()
 
+    # Rotation timestamps are UTC. Older segments cannot affect this window.
+    cutoff = datetime.datetime.fromtimestamp(start_hour / 1000, datetime.timezone.utc)
+    for segment in root.glob("route-history.*.jsonl"):
+        if segment.stem.split(".")[-1] >= cutoff.strftime("%Y%m%dT%H%M%S"):
+            paths.append(segment)
+    if not paths:
+        raise FileNotFoundError(root)
     for path in paths:
         try:
-            lines = path.read_text().splitlines()
+            events = _route_tail(path).read(path, start_hour)
         except OSError:
             continue
-        for line in lines:
-            # A live writer can be mid-append, so every line is parsed on its own.
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            result = entry.get("result")
-            if not isinstance(result, dict) or result.get("ok") is not True:
-                continue
-            route = result.get("route")
-            if not isinstance(route, str) or not route:
-                continue
-            if not isinstance(result.get("class"), str) or not result["class"]:
-                continue
-            try:
-                ev_ms = ms(entry["timestamp"])
-            except (KeyError, TypeError, ValueError, OverflowError, OSError):
-                continue
+        for ev_ms, route, p, c, used_fallback in events:
             if not start_hour <= ev_ms <= at:
                 continue
-            raw_prov = route.split("-", 1)[1].lower() if "-" in route else route.lower()
-            prov = raw_prov if raw_prov in PICK_PROVIDER_KEYS[:-1] else "other"
-            raw_cls = str(result.get("class") or "").lower()
-            cls = PICK_CLASS_ALIASES.get(raw_cls, raw_cls)
-            cls = cls if cls in PICK_CLASS_KEYS[:-1] else "other"
-            p, c = PICK_PROVIDER_KEYS.index(prov), PICK_CLASS_KEYS.index(cls)
             idx = min(23, (ev_ms - start_hour) // 3600000)
             provider_bins[idx][p + 1] += 1
             class_bins[idx][c + 1] += 1
@@ -501,7 +568,7 @@ def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
             class_totals[c] += 1
             route_counts[route] += 1
             total += 1
-            if (entry.get("decision") or {}).get("fallback"):
+            if used_fallback:
                 fallback += 1
             if at - 3600000 <= ev_ms <= at:
                 recent_total += 1

@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+import history
 import board_tasks
 import collect
 import meters
@@ -1781,6 +1782,41 @@ class T3ThreadsTests(unittest.TestCase):
         self.assertEqual(eos_flip["eos"], [1, 0, 0])
 
 
+class RetentionTests(unittest.TestCase):
+    def test_archive_preserves_seed_and_evicted_points(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "history.json"
+            seed = {"at": "2025-01-01", "u": 0}
+            state.write_bytes(history.encode({"points": [seed]}))
+            points = [{"at": f"2026-01-01T0{i}:00:00Z", "u": i} for i in range(3)]
+            for point in points:
+                history.append(state, 2, point)
+            history.append(state, 2, {"at": "2026-12-01", "u": 4})
+            self.assertEqual(json.loads(state.read_text())["points"][0], points[-1])
+            archive = root / "archive"
+            self.assertEqual(json.loads((archive / "initial.jsonl").read_text()), seed)
+            day = archive / "2026-01-01.jsonl"
+            self.assertEqual(list(map(json.loads, day.read_text().splitlines())), points)
+            before = state.read_bytes()
+            with patch("history.os.replace", side_effect=OSError), self.assertRaises(OSError):
+                history.append(state, 2, points[0])
+            self.assertEqual(state.read_bytes(), before)
+            self.assertEqual(list(map(json.loads, day.read_text().splitlines())), points)
+
+    def test_eos_cadence_including_outage(self):
+        rows = collect.EosRows()
+        with (patch("collect.time.monotonic", side_effect=[1, 11, 61, 71, 121]),
+              patch("collect._query_t3_eos", side_effect=[[1], OSError, [2]]) as query):
+            self.assertEqual(rows(), [1])
+            self.assertEqual(rows(), [1])
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    rows()
+            self.assertEqual(rows(), [2])
+            self.assertEqual(query.call_count, 3)
+
+
 class PickModelTests(unittest.TestCase):
     stamp = "2026-12-22T12:30:00+00:00"
 
@@ -1830,6 +1866,29 @@ class PickModelTests(unittest.TestCase):
             self.event("2026-12-21T20:00:00+00:00", "sonnet-nexus", "sonnet"),
         ]
         (self.state / "peers" / "conao-nixos-eos.jsonl").write_text("\n".join(peers) + "\n")
+
+    def test_incremental_tail(self):
+        path = self.state / "route-history.jsonl"
+        line = self.event(self.stamp, "opus-codex", "opus") + "\n"
+
+        def count(stamp=self.stamp):
+            return collect.fetch_pick_model(self.state, stamp)["pickModelProvider"]["total"]
+
+        path.write_text(line + line[:8])
+        self.assertEqual(count(), 1)
+        with patch("collect.json.loads", wraps=json.loads) as loads:
+            self.assertEqual(count(), 1)
+            loads.assert_not_called()
+            with path.open("a") as out:
+                out.write(line[8:])
+            self.assertEqual(count(), 2)
+            self.assertEqual(loads.call_count, 1)
+        path.rename(self.state / "route-history.20261222T123000000000Z.jsonl")
+        path.write_text(line)
+        self.assertEqual(count(), 3)
+        path.write_text("")
+        self.assertEqual(count(), 2)
+        self.assertEqual(count("2026-12-23T13:00:00Z"), 0)
 
     def test_hourly_bins_provider_and_class_mapping(self):
         self.write_history()

@@ -1674,6 +1674,16 @@ class PickModelTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(stdout)["class"], "opus")
 
+    def test_rotation_retains_190_days_and_same_timestamp(self):
+        start = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        path = self.route_history_path
+        with mock.patch.object(pick_model, "ROUTE_HISTORY_MAX_BYTES", 1):
+            for day in (0, 0, 0, 190):
+                pick_model.append_route_history(path, {"day": day}, now=start + datetime.timedelta(days=day))
+            self.assertEqual(len(list(path.parent.glob("route-history.*.jsonl"))), 3)
+            pick_model.append_route_history(path, {"day": 191}, now=start + datetime.timedelta(days=191))
+            self.assertEqual(len(list(path.parent.glob("route-history.*.jsonl"))), 2)
+
     def test_route_context_rotation_and_history_cli(self) -> None:
         routes = pick_model.load()
         routes.append(
@@ -1704,7 +1714,6 @@ class PickModelTest(unittest.TestCase):
             mock.patch.object(pick_model, "call_decision_api", return_value=fake_resp),
             mock.patch.object(pick_model.socket, "gethostname", return_value="conao-nixos-helios"),
             mock.patch.object(pick_model, "ROUTE_HISTORY_MAX_BYTES", 200),
-            mock.patch.object(pick_model, "ROUTE_HISTORY_BACKUPS", 1),
         ):
             for idx in range(3):
                 self.run_command(
@@ -1723,9 +1732,9 @@ class PickModelTest(unittest.TestCase):
                 )
 
             backups = sorted(self.route_history_path.parent.glob("route-history.*.jsonl"))
-            self.assertEqual(len(backups), 1)
+            self.assertEqual(len(backups), 2)
             records = pick_model.load_route_history(self.route_history_path)
-            self.assertEqual(len(records), 2)
+            self.assertEqual(len(records), 3)
             self.assertEqual(
                 records[-1]["context"],
                 {
@@ -1753,10 +1762,10 @@ class PickModelTest(unittest.TestCase):
             ):
                 stdout, _ = self.run_command("history", "--all-hosts", "--summary", "--json")
             summary = json.loads(stdout)
-            self.assertEqual(summary["total"], 3)
-            self.assertEqual(summary["byHost"], {"helios": 2, "eos": 1})
-            self.assertEqual(summary["bySource"], {"t3code": 2, "agent-board": 1})
-            self.assertEqual(summary["totalInputTokens"], 600)
+            self.assertEqual(summary["total"], 4)
+            self.assertEqual(summary["byHost"], {"helios": 3, "eos": 1})
+            self.assertEqual(summary["bySource"], {"t3code": 3, "agent-board": 1})
+            self.assertEqual(summary["totalInputTokens"], 850)
 
             # Peer offline falls back to cached peer file cleanly
             with mock.patch.object(

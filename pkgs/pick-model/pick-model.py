@@ -68,6 +68,7 @@ import argparse
 import base64
 import datetime
 import difflib
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -93,7 +94,7 @@ LAST = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".
 VERTEX_TOKEN_CACHE = LAST.parent / "vertex-token.json"
 ROUTE_HISTORY = LAST.parent / "route-history.jsonl"
 ROUTE_HISTORY_MAX_BYTES = 10 * 1024 * 1024
-ROUTE_HISTORY_BACKUPS = 5
+ROUTE_HISTORY_DAYS = 190
 PEERS = {"conao-nixos-eos": "conao-nixos-helios", "conao-nixos-helios": "conao-nixos-eos"}
 _DEFAULT_HISTORY = object()
 LAUNCHES = ("delegate", "agent", "cli", "api", "dots")
@@ -848,16 +849,25 @@ def _rotate_route_history(path, now=None):
         return
     if path.stat().st_size < ROUTE_HISTORY_MAX_BYTES:
         return
-    stamp = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y%m%dT%H%M%S%fZ")
-    rotated = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
-    os.replace(path, rotated)
-    backups = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}"))
-    if ROUTE_HISTORY_BACKUPS >= 0 and len(backups) > ROUTE_HISTORY_BACKUPS:
-        for old in backups[: len(backups) - ROUTE_HISTORY_BACKUPS]:
+    current = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    fmt = "%Y%m%dT%H%M%S%fZ"
+    stamp = current
+    rotated = path.with_name(f"{path.stem}.{stamp:{fmt}}{path.suffix}")
+    while rotated.exists():
+        stamp += datetime.timedelta(microseconds=1)
+        rotated = path.with_name(f"{path.stem}.{stamp:{fmt}}{path.suffix}")
+    path.rename(rotated)
+    cutoff = current - datetime.timedelta(days=ROUTE_HISTORY_DAYS)
+    for old in path.parent.glob(f"{path.stem}.*{path.suffix}"):
+        try:
+            date = datetime.datetime.strptime(old.stem[len(path.stem) + 1:], fmt)
+        except ValueError:
+            continue
+        if date.replace(tzinfo=datetime.timezone.utc) < cutoff:
             try:
-                old.unlink()
-            except OSError:
-                pass
+                old.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"warning: route history cleanup: {error}", file=sys.stderr)
 
 
 def append_route_history(history_path, record, *, now=None):
@@ -866,13 +876,15 @@ def append_route_history(history_path, record, *, now=None):
     path = pathlib.Path(history_path).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_route_history(path, now=now)
-        line = json.dumps(record, ensure_ascii=False) + "\n"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            os.write(fd, line.encode("utf-8"))
-        finally:
-            os.close(fd)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _rotate_route_history(path, now=now)
+            line = json.dumps(record, ensure_ascii=False) + "\n"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
     except OSError:
         pass
 
