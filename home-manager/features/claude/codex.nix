@@ -87,6 +87,7 @@ in
           in
           {
             approval_policy = "never";
+            history.persistence = "save-all";
             model_reasoning_effort = "medium";
             developer_instructions = ''Run every exec_command call with the shell argument set to "${pkgs.bashInteractive}/bin/bash" and login set to false. Write commands in bash syntax.'';
             sandbox_mode = "danger-full-access";
@@ -128,6 +129,7 @@ in
           { dir }:
           {
             model = "fugu";
+            history.persistence = "save-all";
             model_reasoning_effort = "high";
             model_provider = "sakana";
             model_catalog_json = "${dir}/fugu.json";

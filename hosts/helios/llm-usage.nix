@@ -50,9 +50,7 @@ in
           ' > "$state_dir/duet.tmp" && ${pkgs.coreutils}/bin/mv "$state_dir/duet.tmp" "$state_dir/duet.json"
 
           util=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.seven_day.utilization')
-          history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$util" \
-            '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1
-          echo "$history" > "$state"
+          ${pkgs.python3}/bin/python3 ${./usage/history.py} "$state" "$now" "$util" || exit 1
 
           echo "$usage" | ${pkgs.jq}/bin/jq -cj --arg now "$now" --slurpfile state "$state" '
             def pace_points:
@@ -97,9 +95,7 @@ in
 
           now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
           used=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.weekly.used_percent')
-          history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$used" \
-            '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1
-          echo "$history" > "$state"
+          ${pkgs.python3}/bin/python3 ${./usage/history.py} "$state" "$now" "$used" || exit 1
 
           echo "$usage" | ${pkgs.jq}/bin/jq -cj --arg now "$now" --slurpfile state "$state" '
             def pace_points:
@@ -165,9 +161,7 @@ in
 
           now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
           used=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.weekly.used_percent')
-          history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$used" \
-            '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1
-          echo "$history" > "$state"
+          ${pkgs.python3}/bin/python3 ${./usage/history.py} "$state" "$now" "$used" || exit 1
 
           echo "$usage" | ${pkgs.jq}/bin/jq -cj --arg now "$now" --slurpfile state "$state" '
             def pace_points:
@@ -216,9 +210,7 @@ in
 
           now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
           used=$(echo "$usage" | ${pkgs.jq}/bin/jq -r '.weekly.used_percent')
-          history=$(${pkgs.jq}/bin/jq -c --arg at "$now" --argjson u "$used" \
-            '.points = ((.points + [{at: $at, u: $u}]) | .[-2880:])' "$state") || exit 1
-          echo "$history" > "$state"
+          ${pkgs.python3}/bin/python3 ${./usage/history.py} "$state" "$now" "$used" || exit 1
 
           echo "$usage" | ${pkgs.jq}/bin/jq -cj --arg now "$now" --slurpfile state "$state" '
             def pace_points:

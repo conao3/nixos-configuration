@@ -110,16 +110,12 @@ in
             hooks = [
               {
                 type = "command";
-                command = "${ciWaitHook}";
-              }
-              {
-                type = "command";
-                command = "${opGuardHook}";
+                command = "${opGuardHook} claude-bash ${ciWaitHook} ${agentModelHook}";
               }
             ];
           }
           {
-            matcher = "Agent|Task|Bash|mcp__t3-code__t3_thread_launch|mcp__t3-code__create_threads";
+            matcher = "Agent|Task|mcp__t3-code__t3_thread_launch|mcp__t3-code__create_threads";
             hooks = [
               {
                 type = "command";

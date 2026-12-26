@@ -441,10 +441,37 @@ def cloud_session(task, prompt, model_args):
     raise last_error
 
 
-def codex_cloud_start(cmd, expected_thread=None, on_done=None):
+def record_codex_event(task, event):
+    # Only fixed enums and numeric metadata may cross into the archive.
+    kind = event.get("type")
+    item = event.get("item")
+    if kind not in ("item.started", "item.updated", "item.completed") or not isinstance(item, dict):
+        return
+    category = item.get("type")
+    if category not in ("command_execution", "agent_message") or not re.fullmatch(r"[0-9]+", str(task)):
+        return
+    row = {"at": time.time(), "event": kind, "type": category}
+    if category == "command_execution":
+        if type(item.get("exit_code")) is int:
+            row["exit_code"] = item["exit_code"]
+        if item.get("status") in ("in_progress", "completed", "failed", "declined"):
+            row["status"] = item["status"]
+    elif isinstance(item.get("text"), str):
+        row["characters"] = len(item["text"])
+    directory = STATE / "codex-events"
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(directory / f"{task}.jsonl", os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "a") as out:
+            out.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        log(f"task {task}: cannot archive Codex event: {exc}")
+
+
+def codex_cloud_start(cmd, expected_thread=None, on_done=None, *, task=None):
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=CODEX_CLOUD_ENV)
     started = threading.Event()
-    state = {"proc": proc, "thread": expected_thread, "done": False, "returncode": None, "final_text": "", "error": ""}
+    state = {"done_event": threading.Event(), "proc": proc, "thread": expected_thread, "done": False, "returncode": None, "final_text": "", "error": ""}
     stderr_lines = []
 
     def drain_stderr():
@@ -464,13 +491,16 @@ def codex_cloud_start(cmd, expected_thread=None, on_done=None):
                         event = json.loads(line)
                     except ValueError:
                         continue
+                    if not isinstance(event, dict):
+                        continue
+                    record_codex_event(task, event)
                     etype = event.get("type")
                     if etype == "thread.started" and event.get("thread_id"):
                         state["thread"] = event["thread_id"]
                         with codex_procs_lock:
                             codex_procs[state["thread"]] = state
                         started.set()
-                    elif etype == "item.completed":
+                    elif etype == "item.completed" and isinstance(event.get("item"), dict):
                         item = event.get("item") or {}
                         if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                             state["final_text"] = item["text"]
@@ -484,6 +514,7 @@ def codex_cloud_start(cmd, expected_thread=None, on_done=None):
             if rc != 0 and not state["error"]:
                 state["error"] = " ".join(s for s in stderr_lines if s)[-500:]
             state["done"] = True
+            state["done_event"].set()
             started.set()
             if on_done is not None:
                 try:
@@ -522,7 +553,7 @@ def codex_cloud_session(task, prompt, model_args):
     for attempt in range(1, CLOUD_SPAWN_ATTEMPTS + 1):
         try:
             codex_spawn_pace()
-            return codex_cloud_start(cmd)
+            return codex_cloud_start(cmd, task=task)
         except RuntimeError as e:
             last_error = e
             if attempt < CLOUD_SPAWN_ATTEMPTS and CLOUD_TRANSIENT.search(str(e)):
@@ -556,7 +587,7 @@ def retired(host, harness, thread):
     return harness == "t3" and t3_thread(host, thread)["thread"]["archived"]
 
 
-def send(host, harness, thread, text, *, relay_task=None):
+def send(host, harness, thread, text, *, relay_task=None, task=None):
     if harness == CLOUD:
         run("claude", "-p", text, "--cloud", thread, "--output-format", "json", env=CLOUD_ENV)
     elif harness == CODEX_CLOUD:
@@ -568,7 +599,7 @@ def send(host, harness, thread, text, *, relay_task=None):
                 elif state["returncode"] != 0:
                     detail = state["error"] or f"exit {state['returncode']}"
                     relay_codex_reply(relay_task, f"FAILED: Codex Cloud follow-up failed: {detail[:400]}")
-        codex_cloud_start([CODEX, "exec", "resume", "--cloud", "--json", "--skip-git-repo-check", thread, text], expected_thread=thread, on_done=on_done)
+        codex_cloud_start([CODEX, "exec", "resume", "--cloud", "--json", "--skip-git-repo-check", thread, text], expected_thread=thread, on_done=on_done, task=task or relay_task)
     elif harness == "t3":
         run("t3", "thread", "send", *t3_env(host), "--mode", "auto", thread, text)
     else:
@@ -613,7 +644,7 @@ def start(task, host, harness, model_args):
     if thread and not retired(host, harness, thread):
         before = last_reply(task) if harness in CLOUD_HARNESSES else runs(host, harness, thread)
         save_task(task, thread, before)
-        send(host, harness, thread, again_prompt(task, harness))
+        send(host, harness, thread, again_prompt(task, harness), task=task)
         return thread, before
     prompt = again_new_prompt(task, host, harness, thread) if thread else first_prompt(task, host, harness)
     before = last_reply(task) if harness in CLOUD_HARNESSES else 0
@@ -651,40 +682,41 @@ def wait(task, host, harness, thread, before):
     while True:
         try:
             if harness in CLOUD_HARNESSES:
-                text = cloud_reply(task, before, harness)
-                if text is not None:
-                    with codex_procs_lock:
-                        codex_procs.pop(thread, None)
-                    return text
+                proc_state = None
                 if harness == CODEX_CLOUD:
                     with codex_procs_lock:
                         proc_state = codex_procs.get(thread)
-                    if proc_state is not None and proc_state["done"]:
-                        with codex_procs_lock:
-                            codex_procs.pop(thread, None)
-                        text = cloud_reply(task, before, harness)
-                        if text is not None:
-                            return text
-                        if proc_state["returncode"] != 0:
-                            detail = proc_state["error"] or f"exit {proc_state['returncode']}"
-                            msg = f"FAILED: Codex Cloud session {thread} stopped with an error: {detail[:400]}"
-                            try:
-                                relay_codex_reply(task, msg)
-                            except RuntimeError as e:
-                                log(f"task {task}: failed to post codex error reply: {e}")
-                            return msg
-                        if proc_state["final_text"].strip():
-                            return relay_codex_reply(task, proc_state["final_text"])
-                        msg = f"FAILED: Codex Cloud session {thread} ended its turn with an empty response."
+                # Query the board after observing completion so a worker reply wins.
+                done = proc_state is not None and proc_state["done"]
+                text = cloud_reply(task, before, harness)
+                if text is not None or done:
+                    with codex_procs_lock:
+                        codex_procs.pop(thread, None)
+                    if text is not None:
+                        return text
+                    if proc_state["returncode"] != 0:
+                        detail = proc_state["error"] or f"exit {proc_state['returncode']}"
+                        msg = f"FAILED: Codex Cloud session {thread} stopped with an error: {detail[:400]}"
                         try:
                             relay_codex_reply(task, msg)
                         except RuntimeError as e:
-                            log(f"task {task}: failed to post codex empty reply: {e}")
+                            log(f"task {task}: failed to post codex error reply: {e}")
                         return msg
+                    if proc_state["final_text"].strip():
+                        return relay_codex_reply(task, proc_state["final_text"])
+                    msg = f"FAILED: Codex Cloud session {thread} ended its turn with an empty response."
+                    try:
+                        relay_codex_reply(task, msg)
+                    except RuntimeError as e:
+                        log(f"task {task}: failed to post codex empty reply: {e}")
+                    return msg
                 if time.time() - started > CLOUD_TIMEOUT:
                     label = "Codex Cloud" if harness == CODEX_CLOUD else "Claude Code web"
                     return f"FAILED: {label} session {thread} wrote no reply ending with DONE, BLOCKED or FAILED in {CLOUD_TIMEOUT // 3600} hours."
-                time.sleep(20)
+                if proc_state is not None:
+                    proc_state["done_event"].wait(min(60, max(0, CLOUD_TIMEOUT - (time.time() - started))))
+                else:
+                    time.sleep(20)
                 continue
             if harness == "t3":
                 shown = t3_thread(host, thread)
@@ -739,7 +771,7 @@ def attempt(item):
     host, harness, args = item["host"], item["harness"], item["args"]
     try:
         if item["action"] == "send":
-            send(host, harness, args[0], args[1])
+            send(host, harness, args[0], args[1], task=args[2] if len(args) > 2 else None)
         else:
             nudge(host, harness, *args)
         return True
@@ -831,7 +863,7 @@ def notify(event):
             f"If it is blocked, answer it with vb reply {task} \"<answer>\" or ask the owner. "
             f"If it is failed, decide whether to reopen it with vb tasks reopen {task}."
         )
-        deliver(host, harness, "send", thread, text)
+        deliver(host, harness, "send", thread, text, task)
     log(f"notified {target or 'muse'}: task {task} {state}")
 
 

@@ -91,7 +91,7 @@ let
     fi
 
     if [ -d "$HOME/.t3/userdata/logs" ]; then
-      find "$HOME/.t3/userdata/logs" -type f -mtime +14 -delete 2>/dev/null || true
+      find "$HOME/.t3/userdata/logs" -type f -mtime +190 -delete 2>/dev/null || true
     fi
   '';
 
@@ -478,7 +478,8 @@ in
 
   services.journald.settings.Journal = {
     SystemMaxUse = "500M";
-    MaxRetentionSec = "14day";
+    MaxRetentionSec = "190day";
+    Storage = "persistent";
   };
 
   systemd.coredump.settings.Coredump = {
@@ -487,6 +488,34 @@ in
   };
 
   systemd.user.services = {
+    archive-board-journal = lib.mkIf isHelios {
+      description = "Archive board messages independently of journal size limits";
+      unitConfig.ConditionUser = "conao";
+      path = [
+        pkgs.coreutils
+        pkgs.diffutils
+        pkgs.gzip
+        pkgs.systemd
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        UMask = "0077";
+      };
+      script = ''
+        set -euo pipefail
+        dir="''${XDG_STATE_HOME:-$HOME/.local/state}/agent-board/journal"
+        mkdir -p "$dir"
+        cd "$dir"
+        if test -f cursor; then cp cursor next; else rm -f next; fi
+        journalctl --user-unit=agent-board-server.service --no-pager --quiet \
+          --cursor-file=next -o json | gzip -c > batch.tmp
+        if test -s next && ! cmp -s cursor next; then
+          mv batch.tmp "$(date -u +%Y%m%dT%H%M%S%NZ).jsonl.gz"
+          mv next cursor
+        fi
+      '';
+    };
+
     cargo-sweep = {
       description = "Sweep stale Cargo target artifacts under ~/ghq";
       serviceConfig = {
@@ -548,6 +577,14 @@ in
   };
 
   systemd.user.timers = {
+    archive-board-journal = lib.mkIf isHelios {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "hourly";
+        Persistent = true;
+      };
+    };
+
     cargo-sweep = {
       wantedBy = [ "timers.target" ];
       timerConfig = {

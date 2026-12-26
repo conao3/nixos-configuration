@@ -169,6 +169,14 @@ class HookTest(unittest.TestCase):
             check=False,
         )
 
+    def test_bash_dispatch(self):
+        for command, code in [("git status", 0), ("op whoami", 2), ("gh run watch", 2),
+                              ("bb thread spawn", 2), ("g\0h run watch", 2)]:
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                result = self.run_hook(payload, "claude-bash", "/bin/false", "/bin/false")
+                self.assertEqual(result.returncode, code)
+
     def test_claude_and_codex(self):
         denied = self.run_hook({"tool_name": "Bash", "tool_input": {"command": "op whoami"}})
         self.assertEqual((denied.returncode, denied.stdout), (2, ""))

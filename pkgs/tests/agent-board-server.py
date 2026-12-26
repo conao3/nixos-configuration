@@ -426,6 +426,10 @@ class CodexCloudTest(unittest.TestCase):
     def test_codexcloud_start_reads_thread_id_and_wait_relays_final_answer(self):
         fake_stdout = iter([
             json.dumps({"type": "thread.started", "thread_id": "6b2edf5a-0000-0000-0000-000000000001"}) + "\n",
+            json.dumps({"type": "item.started", "item": {
+                "type": "command_execution", "command": "secret", "status": "secret"}}) + "\n",
+            json.dumps({"type": "item.completed", "item": {
+                "type": "command_execution", "aggregated_output": "secret", "exit_code": 0}}) + "\n",
             json.dumps({"type": "turn.started"}) + "\n",
             json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "all set\nDONE"}}) + "\n",
         ])
@@ -442,11 +446,16 @@ class CodexCloudTest(unittest.TestCase):
         cmd = popen.call_args.args[0]
         self.assertEqual(cmd[:6], ["codex", "exec", "--cloud", "--env", "acct~asenvcfg_test", "-m"])
         self.assertEqual(cmd[6], "gpt-6.3-astra")
-        for _ in range(50):
-            if self.server.codex_procs[tid]["done"]:
-                break
-            import time as _t
-            _t.sleep(0.01)
+        self.assertTrue(self.server.codex_procs[tid]["done_event"].wait(2))
+        archive = self.server.STATE / "codex-events" / f"{TASK}.jsonl"
+        raw = archive.read_text()
+        self.assertNotIn("secret", raw)
+        self.assertNotIn("all set", raw)
+        events = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[1]["exit_code"], 0)
+        self.assertEqual(events[2]["characters"], len("all set\nDONE"))
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
         empty = {"message": {"id": TASK, "labels": {"thread": tid}, "task": {"state": "claimed"}}, "replies": []}
         with (
             mock.patch.object(self.server, "board_thread", return_value=empty),
@@ -456,6 +465,17 @@ class CodexCloudTest(unittest.TestCase):
         self.assertEqual(res, "all set\nDONE")
         vb.assert_called_once()
         self.assertEqual(vb.call_args.args[:2], ("reply", TASK))
+
+    def test_codexcloud_completion_wakes_waiter(self):
+        event = mock.Mock()
+        state = {"done": False, "done_event": event, "returncode": 0, "final_text": "ok"}
+        event.wait.side_effect = lambda timeout: state.update(done=True)
+        self.server.codex_procs["tid"] = state
+        with (mock.patch.object(self.server, "cloud_reply", return_value=None),
+              mock.patch.object(self.server, "relay_codex_reply", return_value="ok"),
+              mock.patch.object(self.server.time, "sleep", side_effect=AssertionError)):
+            self.assertEqual(self.server.wait(TASK, "host", "codexcloud", "tid", 0), "ok")
+        event.wait.assert_called_once_with(60)
 
     def test_codexcloud_wait_prefers_worker_reply(self):
         reply_doc = {

@@ -445,7 +445,22 @@ def command_of(payload: dict) -> str:
 
 def main() -> int:
     style = sys.argv[1] if len(sys.argv) > 1 else "claude"
-    if not denied(command_of(json.load(sys.stdin))):
+    raw = sys.stdin.read()
+    payload = json.loads(raw)
+    if not denied(command_of(payload)):
+        if style == "claude-bash":
+            ci, model = sys.argv[2:]
+            command = (payload.get("tool_input") or {}).get("command")
+            # Literal prerequisites of the two grep expressions. Fall back to
+            # both hooks for alternate schemas or shell-stripped NUL bytes.
+            standard = (payload.get("tool_name") == "Bash" and "toolCall" not in payload
+                        and isinstance(command, str) and "\0" not in command)
+            for token, hook in (("gh", ci), ("thread", model)):
+                if not standard or token in command:
+                    import subprocess
+
+                    if subprocess.run([hook], input=raw, text=True).returncode:
+                        return 2
         if style == "cursor":
             print("{}")
         return 0
