@@ -37,15 +37,28 @@ SUPPORTED_PROTOCOL_VERSIONS = {
 GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh"
 GATEWAY_PROTOCOL_VERSION = "0.0.1"
 DEFAULT_KEY_FILE = pathlib.Path("~/.config/sanrecap/ai-gateway.key")
+ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
+DEFAULT_ELEVENLABS_KEY_FILE = pathlib.Path("~/.config/elevenlabs/gen-api-key")
+FISH_AUDIO_BASE_URL = "https://api.fish.audio"
+DEFAULT_FISH_AUDIO_KEY_FILE = pathlib.Path("~/.config/fish-audio/gen-api-key")
 
 VOICE_PRESETS: dict[str, str] = {
+    "free": "fish-audio/s3-pro-free",
     "fast": "microsoft/mai-voice-2.1-flash",
     "natural": "google/gemini-3.8-flash-lite-tts",
     "expressive": "elevenlabs/eleven-v3",
-    "fish": "fish-audio/s2.1-pro",
+    "fish": "fish-audio/s3-pro-free",
     "local": "local/piper",
 }
 DEFAULT_ELEVENLABS_VOICE = "cgSgspJ2msm6clMCkdW9"
+ELEVENLABS_DIRECT_TTS_MODELS: dict[str, str] = {
+    "elevenlabs/eleven-v3": "eleven_v3",
+    "elevenlabs/eleven-v4": "eleven_v4",
+    "elevenlabs/eleven-v4-turbo": "eleven_v4_turbo",
+    "elevenlabs/eleven-multilingual-v2": "eleven_multilingual_v2",
+    "elevenlabs/eleven-flash-v2.5": "eleven_flash_v2_5",
+}
+FALLBACK_HTTP_CODES = {401, 402, 403, 429, 500, 502, 503, 504}
 
 IMAGE_PRESETS: dict[str, str] = {
     "fast": "bfl/flux-2-klein-4b",
@@ -67,6 +80,97 @@ DEFAULT_HTTP_TIMEOUT = 90.0
 
 class MediaToolError(RuntimeError):
     """Domain error returned cleanly to CLI callers and MCP clients."""
+
+
+class _FallbackEligibleError(RuntimeError):
+    """Direct free-tier call failed due to quota, auth, or upstream error; safe to fall back."""
+
+
+def _optional_key_from(env_var: str, path_env_var: str, default_path: pathlib.Path) -> str | None:
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        return env_val
+    raw_path = os.environ.get(path_env_var)
+    key_path = pathlib.Path(raw_path).expanduser() if raw_path else default_path.expanduser()
+    try:
+        val = key_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return val or None
+
+
+def _load_elevenlabs_key() -> str | None:
+    return _optional_key_from("ELEVENLABS_API_KEY", "T3_MEDIA_ELEVENLABS_KEY_FILE", DEFAULT_ELEVENLABS_KEY_FILE)
+
+
+def _load_fish_audio_key() -> str | None:
+    return _optional_key_from("FISH_AUDIO_API_KEY", "T3_MEDIA_FISH_AUDIO_KEY_FILE", DEFAULT_FISH_AUDIO_KEY_FILE)
+
+
+def _direct_post_bytes(
+    url: str,
+    *,
+    headers: dict[str, str],
+    body: bytes,
+    provider_label: str,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+) -> bytes:
+    req_headers = {"User-Agent": f"{SERVER_NAME}/{SERVER_VERSION}", **headers}
+    req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        if exc.code in FALLBACK_HTTP_CODES:
+            raise _FallbackEligibleError(f"{provider_label} HTTP {exc.code}: {detail}") from exc
+        raise MediaToolError(f"{provider_label} HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise _FallbackEligibleError(f"{provider_label} request failed: {exc}") from exc
+
+
+def _elevenlabs_get_subscription(timeout: float = 15.0) -> dict[str, Any] | None:
+    key = _load_elevenlabs_key()
+    if not key:
+        return None
+    req = urllib.request.Request(
+        f"{ELEVENLABS_BASE_URL}/v1/user/subscription",
+        headers={"xi-api-key": key, "User-Agent": f"{SERVER_NAME}/{SERVER_VERSION}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        used = int(body.get("character_count") or 0)
+        limit = int(body.get("character_limit") or 0)
+        return {
+            "tier": body.get("tier"),
+            "character_count": used,
+            "character_limit": limit,
+            "remaining": max(0, limit - used),
+            "next_reset_unix": body.get("next_character_count_reset_unix"),
+        }
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        return None
+
+
+def _encode_multipart(fields: dict[str, str], file_field: str, filename: str, content_type: str, data: bytes) -> tuple[bytes, str]:
+    boundary = "----T3MediaBoundary7f9c2a1e"
+    parts: list[bytes] = []
+    for k, v in fields.items():
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+        )
+    parts.append(
+        (
+            f"--{boundary}\r\n"
+            f"Content-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    parts.append(data)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def _gateway_key_path() -> pathlib.Path:
@@ -314,7 +418,7 @@ def generate_voice(
     *,
     text: str,
     output_path: str,
-    preset: str = "fast",
+    preset: str = "free",
     model: str | None = None,
     voice: str | None = None,
     instructions: str | None = None,
@@ -332,6 +436,9 @@ def generate_voice(
         if preset not in VOICE_PRESETS:
             raise MediaToolError(f"Unknown voice preset {preset!r}; choose from {', '.join(VOICE_PRESETS)}")
         resolved_model = VOICE_PRESETS[preset]
+
+    if speed is not None and not (0.25 <= float(speed) <= 4.0):
+        raise MediaToolError("speed must be between 0.25 and 4.0")
 
     dest = pathlib.Path(output_path)
 
@@ -351,6 +458,7 @@ def generate_voice(
             "bytes": saved.stat().st_size,
             "duration_sec": _probe_audio_duration(saved),
             "model": resolved_model,
+            "provider": "local-piper",
             "cost_usd": 0.0,
             "warnings": [],
         }
@@ -358,6 +466,78 @@ def generate_voice(
     fmt = output_format or dest.suffix.lstrip(".").lower() or "mp3"
     if fmt not in ("mp3", "wav"):
         fmt = "mp3"
+    fallback_warnings: list[str] = []
+
+    if resolved_model == "fish-audio/s3-pro-free" and not instructions:
+        fa_key = _load_fish_audio_key()
+        if fa_key:
+            fa_payload: dict[str, Any] = {"text": text, "format": fmt}
+            if voice:
+                fa_payload["reference_id"] = voice
+            if speed is not None:
+                fa_payload["prosody"] = {"speed": float(speed)}
+            try:
+                audio_bytes = _direct_post_bytes(
+                    f"{FISH_AUDIO_BASE_URL}/v1/tts",
+                    headers={
+                        "Authorization": f"Bearer {fa_key}",
+                        "Content-Type": "application/json",
+                        "model": "s3-pro-free",
+                    },
+                    body=json.dumps(fa_payload, ensure_ascii=False).encode("utf-8"),
+                    provider_label="Fish Audio direct",
+                )
+                saved = _write_audio_maybe_convert(audio_bytes, dest)
+                return {
+                    "path": str(saved),
+                    "bytes": saved.stat().st_size,
+                    "duration_sec": _probe_audio_duration(saved),
+                    "model": "fish-audio/s3-pro-free",
+                    "provider": "fish-audio-direct",
+                    "cost_usd": 0.0,
+                    "warnings": [],
+                }
+            except _FallbackEligibleError as exc:
+                fallback_warnings.append(f"Fish Audio direct fallback to Gateway: {exc}")
+        if preset == "free":
+            resolved_model = VOICE_PRESETS["fast"]
+        else:
+            resolved_model = "fish-audio/s2.1-pro"
+
+    if resolved_model in ELEVENLABS_DIRECT_TTS_MODELS and not instructions:
+        el_key = _load_elevenlabs_key()
+        if el_key:
+            chosen_voice = voice or DEFAULT_ELEVENLABS_VOICE
+            el_payload: dict[str, Any] = {
+                "text": text,
+                "model_id": ELEVENLABS_DIRECT_TTS_MODELS[resolved_model],
+            }
+            if speed is not None:
+                el_payload["voice_settings"] = {"speed": float(speed)}
+            try:
+                audio_bytes = _direct_post_bytes(
+                    f"{ELEVENLABS_BASE_URL}/v1/text-to-speech/{chosen_voice}",
+                    headers={
+                        "xi-api-key": el_key,
+                        "Content-Type": "application/json",
+                        "Accept": "audio/mpeg",
+                    },
+                    body=json.dumps(el_payload, ensure_ascii=False).encode("utf-8"),
+                    provider_label="ElevenLabs direct",
+                )
+                saved = _write_audio_maybe_convert(audio_bytes, dest)
+                return {
+                    "path": str(saved),
+                    "bytes": saved.stat().st_size,
+                    "duration_sec": _probe_audio_duration(saved),
+                    "model": resolved_model,
+                    "provider": "elevenlabs-direct",
+                    "cost_usd": 0.0,
+                    "warnings": [],
+                }
+            except _FallbackEligibleError as exc:
+                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+
     payload: dict[str, Any] = {"text": text, "outputFormat": fmt}
     chosen_voice = voice
     if not chosen_voice and resolved_model.startswith("elevenlabs/"):
@@ -367,8 +547,6 @@ def generate_voice(
     if instructions:
         payload["instructions"] = instructions
     if speed is not None:
-        if not (0.25 <= float(speed) <= 4.0):
-            raise MediaToolError("speed must be between 0.25 and 4.0")
         payload["speed"] = float(speed)
 
     body = _gateway_post(
@@ -387,8 +565,9 @@ def generate_voice(
         "bytes": saved.stat().st_size,
         "duration_sec": _probe_audio_duration(saved),
         "model": resolved_model,
+        "provider": "vercel-ai-gateway",
         "cost_usd": _extract_cost(body),
-        "warnings": body.get("warnings") or [],
+        "warnings": fallback_warnings + (body.get("warnings") or []),
     }
 
 
@@ -408,13 +587,41 @@ def generate_sfx(
     dur = float(duration_sec)
     if not (MIN_SFX_SEC <= dur <= MAX_SFX_SEC):
         raise MediaToolError(f"duration_sec must be between {MIN_SFX_SEC} and {MAX_SFX_SEC}")
+    if prompt_influence is not None and not (0.0 <= float(prompt_influence) <= 1.0):
+        raise MediaToolError("prompt_influence must be between 0.0 and 1.0")
+
+    fallback_warnings: list[str] = []
+    if model == SFX_DEFAULT_MODEL:
+        el_key = _load_elevenlabs_key()
+        if el_key:
+            direct_payload: dict[str, Any] = {"text": prompt, "duration_seconds": dur}
+            if prompt_influence is not None:
+                direct_payload["prompt_influence"] = float(prompt_influence)
+            if loop:
+                direct_payload["loop"] = True
+            try:
+                audio_bytes = _direct_post_bytes(
+                    f"{ELEVENLABS_BASE_URL}/v1/sound-generation",
+                    headers={"xi-api-key": el_key, "Content-Type": "application/json"},
+                    body=json.dumps(direct_payload, ensure_ascii=False).encode("utf-8"),
+                    provider_label="ElevenLabs direct",
+                )
+                saved = _write_audio_maybe_convert(audio_bytes, pathlib.Path(output_path))
+                return {
+                    "path": str(saved),
+                    "bytes": saved.stat().st_size,
+                    "duration_sec": _probe_audio_duration(saved),
+                    "model": model,
+                    "provider": "elevenlabs-direct",
+                    "cost_usd": 0.0,
+                    "warnings": [],
+                }
+            except _FallbackEligibleError as exc:
+                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
 
     el_opts: dict[str, Any] = {"durationSeconds": dur}
     if prompt_influence is not None:
-        inf = float(prompt_influence)
-        if not (0.0 <= inf <= 1.0):
-            raise MediaToolError("prompt_influence must be between 0.0 and 1.0")
-        el_opts["promptInfluence"] = inf
+        el_opts["promptInfluence"] = float(prompt_influence)
     if loop:
         el_opts["loop"] = True
 
@@ -433,8 +640,9 @@ def generate_sfx(
         "bytes": saved.stat().st_size,
         "duration_sec": _probe_audio_duration(saved),
         "model": model,
+        "provider": "vercel-ai-gateway",
         "cost_usd": _extract_cost(body),
-        "warnings": body.get("warnings") or [],
+        "warnings": fallback_warnings + (body.get("warnings") or []),
     }
 
 
@@ -454,8 +662,39 @@ def generate_music(
     if not (MIN_MUSIC_SEC <= dur <= MAX_MUSIC_SEC):
         raise MediaToolError(f"duration_sec must be between {MIN_MUSIC_SEC} and {MAX_MUSIC_SEC}")
 
+    length_ms = int(round(dur * 1000))
+    fallback_warnings: list[str] = []
+    if model == MUSIC_DEFAULT_MODEL:
+        el_key = _load_elevenlabs_key()
+        if el_key:
+            direct_payload: dict[str, Any] = {
+                "prompt": prompt,
+                "music_length_ms": length_ms,
+                "force_instrumental": bool(instrumental),
+            }
+            try:
+                audio_bytes = _direct_post_bytes(
+                    f"{ELEVENLABS_BASE_URL}/v1/music",
+                    headers={"xi-api-key": el_key, "Content-Type": "application/json"},
+                    body=json.dumps(direct_payload, ensure_ascii=False).encode("utf-8"),
+                    provider_label="ElevenLabs direct",
+                    timeout=120.0,
+                )
+                saved = _write_audio_maybe_convert(audio_bytes, pathlib.Path(output_path))
+                return {
+                    "path": str(saved),
+                    "bytes": saved.stat().st_size,
+                    "duration_sec": _probe_audio_duration(saved),
+                    "model": model,
+                    "provider": "elevenlabs-direct",
+                    "cost_usd": 0.0,
+                    "warnings": [],
+                }
+            except _FallbackEligibleError as exc:
+                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+
     el_opts: dict[str, Any] = {
-        "musicLengthMs": int(round(dur * 1000)),
+        "musicLengthMs": length_ms,
         "forceInstrumental": bool(instrumental),
     }
     body = _gateway_post(
@@ -474,8 +713,9 @@ def generate_music(
         "bytes": saved.stat().st_size,
         "duration_sec": _probe_audio_duration(saved),
         "model": model,
+        "provider": "vercel-ai-gateway",
         "cost_usd": _extract_cost(body),
-        "warnings": body.get("warnings") or [],
+        "warnings": fallback_warnings + (body.get("warnings") or []),
     }
 
 
@@ -551,6 +791,36 @@ def transcribe_audio(
             ".webm": "audio/webm",
         }.get(ext, "audio/mpeg")
 
+    fallback_warnings: list[str] = []
+    if model == TRANSCRIBE_DEFAULT_MODEL:
+        el_key = _load_elevenlabs_key()
+        if el_key:
+            fields = {"model_id": "scribe_v2"}
+            if language:
+                fields["language_code"] = language
+            mp_body, mp_type = _encode_multipart(fields, "file", src.name, media_type, data)
+            try:
+                raw = _direct_post_bytes(
+                    f"{ELEVENLABS_BASE_URL}/v1/speech-to-text",
+                    headers={"xi-api-key": el_key, "Content-Type": mp_type},
+                    body=mp_body,
+                    provider_label="ElevenLabs direct",
+                    timeout=90.0,
+                )
+                parsed = json.loads(raw.decode("utf-8"))
+                return {
+                    "text": parsed.get("text", ""),
+                    "language": parsed.get("language_code"),
+                    "duration_sec": _probe_audio_duration(src),
+                    "segments": parsed.get("words") or [],
+                    "model": model,
+                    "provider": "elevenlabs-direct",
+                    "cost_usd": 0.0,
+                    "warnings": [],
+                }
+            except _FallbackEligibleError as exc:
+                fallback_warnings.append(f"ElevenLabs direct fallback to Gateway: {exc}")
+
     payload: dict[str, Any] = {
         "audio": base64.b64encode(data).decode("ascii"),
         "mediaType": media_type,
@@ -571,7 +841,9 @@ def transcribe_audio(
         "duration_sec": body.get("durationInSeconds") or _probe_audio_duration(src),
         "segments": body.get("segments") or [],
         "model": model,
+        "provider": "vercel-ai-gateway",
         "cost_usd": _extract_cost(body),
+        "warnings": fallback_warnings,
     }
 
 
@@ -731,11 +1003,15 @@ def list_media_capabilities(*, check_credits: bool = False) -> dict[str, Any]:
     has_key = bool(os.environ.get("AI_GATEWAY_API_KEY", "").strip()) or (
         key_path.is_file() and key_path.stat().st_size > 0
     )
+    has_el = _load_elevenlabs_key() is not None
+    has_fish = _load_fish_audio_key() is not None
     binaries = {
         name: shutil.which(name) is not None
         for name in ("ffmpeg", "ffprobe", "magick", "sox", "speak", "cwire")
     }
     result: dict[str, Any] = {
+        "elevenlabs_direct_ready": has_el,
+        "fish_audio_direct_ready": has_fish,
         "gateway_key_ready": has_key,
         "binaries": binaries,
         "voice_presets": VOICE_PRESETS,
@@ -752,8 +1028,11 @@ def list_media_capabilities(*, check_credits: bool = False) -> dict[str, Any]:
             "doc-office": "PDF/PPTX/XLSX/DOCX creation via delegate_task",
         },
     }
-    if check_credits and has_key:
-        result["credits"] = _gateway_get_credits()
+    if check_credits:
+        if has_el:
+            result["elevenlabs_free_quota"] = _elevenlabs_get_subscription()
+        if has_key:
+            result["credits"] = _gateway_get_credits()
     return result
 
 
@@ -761,9 +1040,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "generate_voice",
         "description": (
-            "Generate speech/voiceover audio (MP3/WAV) via Vercel AI Gateway TTS or local offline Piper. "
-            "Presets: 'fast' (mai-voice-2.1-flash, ~1s, JP/EN), 'natural' (gemini-3.8-flash-lite-tts), "
-            "'expressive' (eleven-v3 with [laughs]/[whispers] tags), 'fish' (fish-audio/s2.1-pro), "
+            "Generate speech/voiceover audio (MP3/WAV), prioritizing free direct quotas before Vercel AI Gateway. "
+            "Presets: 'free' (default: Fish Audio s3-pro-free $0 direct, Gateway fallback), "
+            "'expressive' (ElevenLabs eleven-v3 direct 10k/mo free quota with [laughs]/[whispers] tags, Gateway fallback), "
+            "'fast' (mai-voice-2.1-flash), 'natural' (gemini-3.8-flash-lite-tts), 'fish' (Fish Audio s3-pro-free), "
             "'local' (offline $0 English Piper)."
         ),
         "inputSchema": {
@@ -774,7 +1054,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "preset": {
                     "type": "string",
                     "enum": list(VOICE_PRESETS),
-                    "default": "fast",
+                    "default": "free",
                 },
                 "model": {"type": "string", "description": "Optional explicit gateway speech model ID."},
                 "voice": {"type": "string", "description": "Optional provider voice name or ElevenLabs voice ID."},
@@ -940,7 +1220,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return generate_voice(
             text=str(arguments.get("text", "")),
             output_path=str(arguments.get("output_path", "")),
-            preset=str(arguments.get("preset", "fast")),
+            preset=str(arguments.get("preset", "free")),
             model=arguments.get("model"),
             voice=arguments.get("voice"),
             instructions=arguments.get("instructions"),
@@ -1096,7 +1376,7 @@ def build_parser() -> argparse.ArgumentParser:
     voice = sub.add_parser("voice", help="Generate speech/voiceover audio")
     voice.add_argument("text", help="Text to speak (or '-' to read from stdin)")
     voice.add_argument("-o", "--output", required=True, help="Output audio path (.mp3 or .wav)")
-    voice.add_argument("--preset", choices=list(VOICE_PRESETS), default="fast")
+    voice.add_argument("--preset", choices=list(VOICE_PRESETS), default="free")
     voice.add_argument("--model", help="Explicit gateway speech model ID")
     voice.add_argument("--voice", help="Voice name or ElevenLabs voice ID")
     voice.add_argument("--instructions", help="Speaking style instructions")

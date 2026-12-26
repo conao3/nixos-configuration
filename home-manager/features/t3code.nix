@@ -365,7 +365,9 @@ in
       "gcp-pick-model-decision-sa" = { };
       "kaggle-api-token" = { };
       "elevenlabs-api-key" = { };
+      "elevenlabs-gen-api-key" = { };
       "fish-audio-api-key" = { };
+      "fish-audio-gen-api-key" = { };
       "vercel-ai-gateway-key" = { };
       "aws-conao3-billing-creds" = { };
       "aws-sancode-billing-creds" = { };
@@ -421,8 +423,14 @@ in
           config.sops.secrets."elevenlabs-api-key".path
         } /home/conao/.config/elevenlabs/api-key
         $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."elevenlabs-gen-api-key".path
+        } /home/conao/.config/elevenlabs/gen-api-key
+        $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."fish-audio-api-key".path
         } /home/conao/.config/fish-audio/api-key
+        $DRY_RUN_CMD ln -sf ${
+          config.sops.secrets."fish-audio-gen-api-key".path
+        } /home/conao/.config/fish-audio/gen-api-key
         $DRY_RUN_CMD ln -sf ${
           config.sops.secrets."vercel-ai-gateway-key".path
         } /home/conao/.config/sanrecap/ai-gateway.key
