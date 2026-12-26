@@ -16,7 +16,7 @@ The systemd user service `openclaw-gateway` is the target.
 # Config files
 
 - Main config: `~/.openclaw/openclaw.json`
-- Environment variables: `~/.openclaw/.env` (managed by [REDACTED-SECRET-TOOL])
+- Environment variables: `~/.openclaw/.env`
 - Auth profiles: `~/.openclaw/agents/main/agent/auth-profiles.json`
 
 # Known failure patterns
@@ -65,5 +65,5 @@ Service definition is in `hosts/agent-vm/home.nix` in this repository.
 If a persistent config fix is needed, update the activation script in home.nix as well. Always check that the runtime fix and the activation script are consistent.
 
 To apply NixOS configuration changes:
-- Host OS: `make switch`
-- agent-vm: `make vm-agent-switch`
+- Host OS: run `make switch` in the repository that defines the host
+- agent-vm: run `make vm-agent-switch` in the same repository

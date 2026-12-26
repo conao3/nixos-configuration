@@ -18,27 +18,33 @@ This repository contains declarative system configurations for:
 - **macOS** - System configuration via nix-darwin
 - **home-manager** - User environment and dotfiles management
 
+The flake exports the modules and the functions that assemble a machine. The machines
+themselves, with their hardware, accounts, and secrets, live in a separate flake that
+takes this one as an input. The two configurations here are samples:
+
+- `conao-nixos-example` imports every shared module without private settings. CI and
+  `make lint` evaluate it.
+- `conao-nixos-minimal` is a small VM (`make vm-minimal`).
+
 ## Repository Structure
 
 ```
 .
 ├── flake.nix          # Main flake entry point
+├── lib/               # mkNixosSystem, mkDarwinSystem, assertMatchingNixpkgs, homeProfiles
+├── modules/           # nixosModules, darwinModules, and homeModules of the flake
 ├── flake/             # flake-parts modules (treefmt, etc.)
 ├── common/            # Modules shared between NixOS and nix-darwin
 ├── darwin/            # macOS (nix-darwin) configuration
 ├── nixos/             # NixOS-specific modules
-├── hosts/             # Machine-specific configurations
-│   ├── helios/        # NixOS workstation
-│   ├── eos/           # NixOS machine
-│   └── agent-vm/      # Self-contained QEMU VM for agents
+├── hosts/             # Modules of single machines, and the sample hosts
 ├── home-manager/      # home-manager modules
 │   ├── base.nix       # username, stateVersion, sessionPath
 │   ├── pkgs.nix       # user package list
 │   └── features/      # one module per feature (emacs, neovim, git, zsh, etc.)
-├── home-profile/      # profile = user + feature module list, per host
+├── home-profile/      # lists of feature modules
 ├── pkgs/              # custom package definitions
-├── overlays/          # Nix package overlays
-└── [REDACTED-SECRETS]/           # [REDACTED-SECRET-TOOL]-encrypted secrets
+└── overlays/          # Nix package overlays
 ```
 
 ## Prerequisites
@@ -46,34 +52,57 @@ This repository contains declarative system configurations for:
 - [Nix](https://nixos.org/download.html) with flakes enabled
 - For macOS: [nix-darwin](https://github.com/LnL7/nix-darwin)
 
-### Private `[REDACTED-REPO]` Input
-
-This flake expects a sibling Git repository at `../[REDACTED-REPO]`. The author's checkout uses the
-private `conao3/[REDACTED-REPO]` repository there. Public users can satisfy the same interface with the
-public stub repository:
-
-```sh
-git clone https://github.com/conao3/[REDACTED-REPO]-public ../[REDACTED-REPO]
-nix flake lock --update-input [REDACTED-REPO]
-```
-
-The public stub only needs to provide files imported by this repository, such as
-`[REDACTED-REPO]-registry.nix`.
-
 ## Usage
 
-Apply the configuration for the current machine (NixOS and macOS are detected automatically):
+Assemble a machine in your own flake:
 
-```sh
-make switch
+```nix
+{
+  inputs.nixos-configuration.url = "github:conao3/nixos-configuration";
+  inputs.nixpkgs.follows = "nixos-configuration/nixpkgs";
+
+  outputs =
+    { nixos-configuration, ... }@inputs:
+    let
+      inherit (nixos-configuration) homeModules lib nixosModules;
+    in
+    assert lib.assertMatchingNixpkgs inputs;
+    {
+      nixosConfigurations.my-host = lib.mkNixosSystem {
+        homeProfile = {
+          user = "conao";
+          modules = lib.homeProfiles.full ++ [ homeModules.mcp-bridges ];
+        };
+        modules = [
+          nixosModules.sunshine
+          ./hosts/my-host
+        ];
+        # Reaches the NixOS and the home-manager modules.
+        specialArgs.privateInputs = inputs;
+      };
+    };
+}
 ```
 
-Equivalent raw commands:
+The modules take personal settings through options under `conao3.*`, for example
+`conao3.t3code.providerInstances`, `conao3.agentBoard.boardUrl`, and
+`conao3.llmUsageDashboard.settings`. `services.portless.caCertificate` and
+`services.dashboard.extraCatalog` work the same way. Every option has a default that
+evaluates, and `programs.agents.instructions` replaces the short default `AGENTS.md`.
 
-```sh
-sudo nixos-rebuild switch --flake .            # NixOS
-sudo -H nix run nix-darwin -- switch --flake . # macOS
-```
+Some commands run from the checkout at `~/ghq/github.com/conao3/nixos-configuration`,
+so that an edit works without a rebuild. They read these files:
+
+| File | Content |
+|---|---|
+| `~/.config/pick-model/model-routes.toml` | Route table. Start from `pkgs/pick-model/model-routes.example.toml`. |
+| `~/.config/pick-model/prompt.toml` | Personal lines of `pick-model prompt` (optional) |
+| `~/.config/t3-rule-sync/env` | `T3_RULE_SYNC_*` variables (optional) |
+| `~/.config/ai-gateway/key` | Key of `t3-media` (or `AI_GATEWAY_API_KEY`) |
+
+To try a local change of this repository from the other flake before you push it, add
+`--override-input nixos-configuration git+file://$HOME/ghq/github.com/conao3/nixos-configuration`.
+It includes uncommitted changes of tracked files.
 
 ### Local checks
 
@@ -82,15 +111,17 @@ Use Python 3.11 or newer, Bash, Git, and `jq`. The suites use local fixtures and
 where needed, loopback servers. The separate `ghq-sync.py` integration test needs a
 built `ghq-sync` executable: pass its path to `python3 pkgs/tests/ghq-sync.py`.
 
-`nix fmt -- --fail-on-change .` checks formatting. `make lint-all` evaluates all
-four NixOS configurations and the Darwin configuration without applying them;
-it fails on evaluation errors or evaluation warnings. Both Nix checks use the
+`make test-usage` runs the tests of the usage dashboard (`hosts/helios/usage/`) and
+also needs Node.js.
+
+`nix fmt -- --fail-on-change .` checks formatting. `make lint` evaluates the sample
+hosts and fails on evaluation errors or evaluation warnings. Both Nix checks use the
 locked flake inputs and need access to those inputs or a populated Nix cache.
 
-### Monitor a T3 Code thread on helios
+### Monitor a T3 Code thread
 
-After applying the configuration, run these commands on helios as the user
-running the T3 Code server:
+With `homeModules.t3code-server`, run these commands as the user running the
+T3 Code server:
 
 ```sh
 t3 thread list --project /path/to/project
@@ -121,14 +152,15 @@ with the file or record that set each value:
 It also prints the cwd (from the provider's turn record, else the thread's
 worktree, else a non-shared provider session), Codex project trust, and each MCP server with the file
 that defines it, the ContextForge profile, and the token scope (`full` /
-`general`, matched against `~/.config/{contextforge,[REDACTED-APP]}/*-token`).
+`general`, matched against `~/.config/contextforge/*-token` and the directories in
+`conao3.agentEffective.tokenDirs`).
 Values it cannot read are shown as `未確認`. It never prints tokens, headers,
 or environment values.
 
 ```sh
 agent-effective                       # current T3 Code thread ($T3CODE_THREAD_ID)
 agent-effective thread <thread-id>    # another thread on this host
-agent-effective codex --home ~/.agents/.codex.agent001 --cwd ~/agent-hub -p fugu \
+agent-effective codex --home ~/.agents/.codex.conao3 --cwd ~/agent-hub -p fugu \
   --session <codex-session-id>        # --session fills the applied row
 agent-effective --json thread <thread-id>
 ```

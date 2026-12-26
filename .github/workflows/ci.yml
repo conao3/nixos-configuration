@@ -21,6 +21,9 @@ jobs:
       - name: Run offline Python tests
         run: make test
 
+      - name: Run usage dashboard tests
+        run: make test-usage
+
       - name: Install Nix
         uses: cachix/install-nix-action@v32.1.1
         with:
@@ -29,44 +32,10 @@ jobs:
             experimental-features = nix-command flakes
             accept-flake-config = true
 
-      - name: Check flake format and NixOS configurations
+      - name: Check flake format
+        run: nix fmt -- --fail-on-change .
+
+      - name: Check NixOS configurations
         run: |
-          mkdir -p /tmp/[REDACTED-REPO]-ci
-          printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]-registry.nix
-          mkdir -p /tmp/[REDACTED-REPO]-ci/nixos
-          printf '{ }\n' > /tmp/[REDACTED-REPO]-ci/nixos/substituters.nix
-          for name in [REDACTED-REPO] [REDACTED-REPO] cwire [REDACTED-APP] [REDACTED-APP] [REDACTED-APP]; do
-            mkdir -p "/tmp/[REDACTED-REPO]-ci/$name"
-            cat > "/tmp/[REDACTED-REPO]-ci/$name/flake.nix" <<'STUB'
-          {
-            outputs = _: let
-              stub = builtins.derivation {
-                name = "stub";
-                system = "x86_64-linux";
-                builder = "/bin/sh";
-                args = [ "-c" "mkdir $out" ];
-              };
-            in {
-              packages.x86_64-linux = {
-                default = stub;
-                cli = stub;
-              };
-            };
-          }
-          STUB
-          done
-          mkdir -p /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]/widgets
-          : > /tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]/widgets/usage-widget.js
-          overrides=(
-            --no-write-lock-file
-            --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci
-            --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]
-            --override-input [REDACTED-REPO] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-REPO]
-            --override-input cwire path:/tmp/[REDACTED-REPO]-ci/cwire
-            --override-input [REDACTED-APP] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-APP]
-            --override-input [REDACTED-APP] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-APP]
-            --override-input [REDACTED-APP] path:/tmp/[REDACTED-REPO]-ci/[REDACTED-APP]
-          )
-          nix fmt "${overrides[@]}" -- --fail-on-change .
-          nix build .#nixosConfigurations.conao-nixos-helios.config.system.build.toplevel --dry-run --show-trace "${overrides[@]}"
-          nix build .#nixosConfigurations.conao-nixos-eos.config.system.build.toplevel --dry-run --show-trace "${overrides[@]}"
+          nix build .#nixosConfigurations.conao-nixos-example.config.system.build.toplevel --dry-run --show-trace
+          nix build .#nixosConfigurations.conao-nixos-minimal.config.system.build.toplevel --dry-run --show-trace
