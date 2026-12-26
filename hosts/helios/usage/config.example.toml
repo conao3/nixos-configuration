@@ -1,0 +1,59 @@
+# Copy the parts you use and pass the file as LLM_USAGE_CONFIG. The tests read this file too.
+
+# Gists that hold the published history. The dashboard reads local files first.
+[gists]
+board = "00000000000000000000000000000001"
+sysmon = "00000000000000000000000000000002"
+
+# The project defaults to `project_id` of the service account.
+[gcp]
+service_account = "~/.config/gcp/pick-model-decision-sa.json"
+project = "example-project"
+dataset = "billing_export"
+table = "gcp_billing_export_v1_example"
+location = "asia-northeast1"
+credit_grant_jpy = 47159.0
+credit_start = "2026-12-03T00:00:00Z"
+credit_reset = "2027-01-28T23:59:59Z"
+
+[app_store_connect]
+env_file = "~/.config/app-store-connect/eas.env"
+key_dir = "~/.config/app-store-connect/keys"
+
+[expo]
+token_file = "~/.config/expo/token"
+account = "example-org"
+
+[vercel]
+key_file = "~/.config/ai-gateway/key"
+
+# Credential files with account_id, access_key_id and secret_access_key.
+[aws]
+awsPersonal = "~/.config/aws-billing/personal.json"
+awsCompany = "~/.config/aws-billing/company.json"
+
+# `label` is Main or Sub, `profile` is a profile of the cf command.
+[[cloudflare]]
+label = "Main"
+profile = "personal"
+account_id = "00000000000000000000000000000003"
+r2 = false
+
+[[cloudflare]]
+label = "Sub"
+profile = "work"
+account_id = "00000000000000000000000000000004"
+r2 = true
+
+# SSH destination of the second host.
+[sysmon]
+eos = "conao-nixos-eos"
+
+# The home page creates an untitled notebook, so name an existing one.
+[notebook]
+url = "https://notebook.google.com/notebook/00000000-0000-0000-0000-000000000000"
+
+# Links with account ids. They follow the general links on the page.
+[[links]]
+label = "Example"
+url = "https://example.com/"

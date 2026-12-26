@@ -1,24 +1,51 @@
 {
+  config,
+  lib,
   pkgs,
   inputs,
   ...
 }:
 let
+  cfg = config.conao3.llmUsagePublish;
   llmQuota = inputs.rust-llm-quota.packages.${pkgs.stdenv.hostPlatform.system}.default;
-  claudeGistId = "[REDACTED-GIST]";
-  codexGistId = "[REDACTED-GIST]";
-  devinGistId = "[REDACTED-GIST]";
-  antigravityGistId = "[REDACTED-GIST]";
 in
 {
-  systemd.user.services = {
-    claude-usage-update = {
+  options.conao3.llmUsagePublish = {
+    gists = lib.genAttrs [ "claude" "codex" "devin" "antigravity" ] (
+      service:
+      lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Gist that receives ${service}-usage.json. Null turns the job off.";
+      }
+    );
+    instances = {
+      claude = lib.mkOption {
+        type = lib.types.str;
+        default = "claude.conao3";
+        description = "Claude command whose account is measured.";
+      };
+      codex = lib.mkOption {
+        type = lib.types.str;
+        default = "codex.conao3";
+        description = "Codex command whose account is measured.";
+      };
+      agy = lib.mkOption {
+        type = lib.types.str;
+        default = "agy.agent001";
+        description = "Antigravity command whose account is measured.";
+      };
+    };
+  };
+
+  config.systemd.user.services = {
+    claude-usage-update = lib.mkIf (cfg.gists.claude != null) {
       description = "Publish Claude usage to the widget Gist";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "claude-usage-update" ''
           set -u
-          claude_bin="/etc/profiles/per-user/conao/bin/claude.conao3"
+          claude_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.claude}"
           [ -x "$claude_bin" ] || exit 0
 
           raw=$(${llmQuota}/bin/llm-quota usage get-claude-usage --binary "$claude_bin" 2>/dev/null) || exit 0
@@ -63,18 +90,18 @@ in
             {five_hour, seven_day, seven_day_opus, seven_day_sonnet,
              updated_at: $now,
              history: ($state[0].points | map({at: .at, u: (100 - .u)})),
-             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"claude-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${claudeGistId}" --input - >/dev/null
+             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"claude-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${cfg.gists.claude}" --input - >/dev/null
         ''}";
       };
     };
 
-    codex-usage-update = {
-      description = "Publish Codex usage (agent001) to the widget Gist";
+    codex-usage-update = lib.mkIf (cfg.gists.codex != null) {
+      description = "Publish Codex usage to the widget Gist";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "codex-usage-update" ''
           set -u
-          codex_bin="/etc/profiles/per-user/conao/bin/codex.agent001"
+          codex_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.codex}"
           [ -x "$codex_bin" ] || exit 0
 
           raw=$(${llmQuota}/bin/llm-quota usage get-codex-usage --binary "$codex_bin" 2>/dev/null) || exit 0
@@ -109,12 +136,12 @@ in
             {email, plan_type, weekly,
              updated_at: $now,
              history: ($state[0].points | map({at: .at, u: (100 - .u)})),
-             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"codex-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${codexGistId}" --input - >/dev/null
+             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"codex-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${cfg.gists.codex}" --input - >/dev/null
         ''}";
       };
     };
 
-    devin-usage-update = {
+    devin-usage-update = lib.mkIf (cfg.gists.devin != null) {
       description = "Publish Devin usage to the widget Gist";
       serviceConfig = {
         Type = "oneshot";
@@ -175,18 +202,18 @@ in
             {plan, weekly, daily, hide_daily_quota, overage_balance_usd, plan_start, plan_end,
              updated_at: $now,
              history: ($state[0].points | map({at: .at, u: (100 - .u)})),
-             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"devin-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${devinGistId}" --input - >/dev/null
+             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"devin-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${cfg.gists.devin}" --input - >/dev/null
         ''}";
       };
     };
 
-    antigravity-usage-update = {
-      description = "Publish Antigravity usage (agent001) to the widget Gist";
+    antigravity-usage-update = lib.mkIf (cfg.gists.antigravity != null) {
+      description = "Publish Antigravity usage to the widget Gist";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "antigravity-usage-update" ''
           set -u
-          agy_bin="/etc/profiles/per-user/conao/bin/agy.agent001"
+          agy_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.agy}"
           [ -x "$agy_bin" ] || exit 0
 
           raw=$(${llmQuota}/bin/llm-quota usage get-antigravity-usage --binary "$agy_bin" 2>/dev/null) || exit 0
@@ -226,14 +253,14 @@ in
             {weekly, five_hour,
              updated_at: $now,
              history: ($state[0].points | map({at: .at, u: (100 - .u)})),
-             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"antigravity-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${antigravityGistId}" --input - >/dev/null
+             pace: pace_points}' | ${pkgs.jq}/bin/jq -Rs '{files: {"antigravity-usage.json": {content: .}}}' | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${cfg.gists.antigravity}" --input - >/dev/null
         ''}";
       };
     };
   };
 
-  systemd.user.timers = {
-    claude-usage-update = {
+  config.systemd.user.timers = {
+    claude-usage-update = lib.mkIf (cfg.gists.claude != null) {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "*:2/15:20";
@@ -242,7 +269,7 @@ in
       };
     };
 
-    codex-usage-update = {
+    codex-usage-update = lib.mkIf (cfg.gists.codex != null) {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "*:4/15:20";
@@ -251,7 +278,7 @@ in
       };
     };
 
-    devin-usage-update = {
+    devin-usage-update = lib.mkIf (cfg.gists.devin != null) {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "*:6/15:20";
@@ -260,7 +287,7 @@ in
       };
     };
 
-    antigravity-usage-update = {
+    antigravity-usage-update = lib.mkIf (cfg.gists.antigravity != null) {
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = "*:8/15:20";

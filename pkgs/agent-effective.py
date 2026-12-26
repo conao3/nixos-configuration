@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 UNKNOWN = "未確認"
 UNSET = "未設定"
 HOME = Path(os.path.expanduser("~"))
-TOKEN_DIRS = ("contextforge", "[REDACTED-APP]")
+TOKEN_DIRS = ("contextforge", *filter(None, os.environ.get("AGENT_EFFECTIVE_TOKEN_DIRS", "").split(":")))
 
 
 def tilde(path) -> str:

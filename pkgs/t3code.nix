@@ -20,6 +20,12 @@ let
   ruleSnapshotCmd = pkgs.writeShellScript "t3-rule-snapshot" ''
     script="$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/t3-rule-sync/t3-rule-sync.py"
     if [ -f "$script" ]; then
+      settings="$HOME/.config/t3-rule-sync/env"
+      if [ -f "$settings" ]; then
+        set -a
+        . "$settings"
+        set +a
+      fi
       exec ${pkgs.python3}/bin/python3 "$script"
     fi
   '';

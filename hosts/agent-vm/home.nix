@@ -26,7 +26,7 @@ let
     '';
   };
   lightpandaPackage = pkgs.callPackage ../../pkgs/lightpanda.nix { };
-  ollamaTailnetHost = "[REDACTED-HOST]";
+  cfg = config.conao3.agentVm;
   basePath = [
     "/run/wrappers/bin"
     "${homeDir}/.nix-profile/bin"
@@ -97,8 +97,8 @@ in
           jq '.agents.defaults.heartbeat.session = "global"' \
             "$openclaw_json" > "$tmp" && mv "$tmp" "$openclaw_json"
         fi
-        # Configure ollama provider (Mac via Tailscale) for heartbeat
-        ollama_base_url="http://${ollamaTailnetHost}:11434"
+        # Configure ollama provider for heartbeat
+        ollama_base_url="${cfg.ollamaUrl}"
         current_ollama_url=$(jq -r '.models.providers.ollama.baseUrl // ""' "$openclaw_json")
         if [ "$current_ollama_url" != "$ollama_base_url" ]; then
           tmp=$(mktemp)
@@ -117,19 +117,7 @@ in
           jq '.gateway.controlUi.allowedOrigins = ["*"]' \
             "$openclaw_json" > "$tmp" && mv "$tmp" "$openclaw_json"
         fi
-        slack_bot=$(cat ${config.[REDACTED-SECRET-TOOL].secrets.slack-bot-token.path} 2>/dev/null || true)
-        slack_app=$(cat ${config.[REDACTED-SECRET-TOOL].secrets.slack-app-token.path} 2>/dev/null || true)
-        if [ -n "$slack_bot" ] && [ -n "$slack_app" ]; then
-          current_bot=$(jq -r '.channels.slack.botToken // ""' "$openclaw_json")
-          if [ "$current_bot" != "$slack_bot" ]; then
-            tmp=$(mktemp)
-            jq \
-              --arg bot "$slack_bot" \
-              --arg app "$slack_app" \
-              '.channels.slack = {"enabled": true, "mode": "socket", "botToken": $bot, "appToken": $app}' \
-              "$openclaw_json" > "$tmp" && mv "$tmp" "$openclaw_json"
-          fi
-        fi
+        ${cfg.openclawExtraSetup}
       fi
     '';
 
@@ -144,36 +132,8 @@ in
       fi
     '';
 
-    activation.ghSetup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-            gh_token=$(cat ${config.[REDACTED-SECRET-TOOL].secrets.github-token.path} 2>/dev/null || true)
-            if [ -n "$gh_token" ]; then
-              gh_hosts="$HOME/.config/gh/hosts.yml"
-              mkdir -p "$(dirname "$gh_hosts")"
-              cat > "$gh_hosts" << EOF
-      github.com:
-          oauth_token: $gh_token
-          git_protocol: ssh
-          user: conao3
-      EOF
-              chmod 600 "$gh_hosts"
-            fi
-    '';
-
-    activation.sshSetup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      ssh_private=$(cat ${config.[REDACTED-SECRET-TOOL].secrets.ssh-private-key.path} 2>/dev/null || true)
-      ssh_public=$(cat ${config.[REDACTED-SECRET-TOOL].secrets.ssh-public-key.path} 2>/dev/null || true)
-      if [ -n "$ssh_private" ] && [ -n "$ssh_public" ]; then
-        mkdir -p "$HOME/.ssh"
-        chmod 700 "$HOME/.ssh"
-        printf '%s\n' "$ssh_private" > "$HOME/.ssh/id_ed25519"
-        chmod 600 "$HOME/.ssh/id_ed25519"
-        printf '%s\n' "$ssh_public" > "$HOME/.ssh/id_ed25519.pub"
-        chmod 644 "$HOME/.ssh/id_ed25519.pub"
-      fi
-    '';
-
     sessionVariables = {
-      OLLAMA_BASE_URL = "http://${ollamaTailnetHost}:11434";
+      OLLAMA_BASE_URL = "${cfg.ollamaUrl}";
     };
 
     packages =
@@ -228,56 +188,10 @@ in
       ];
   };
 
-  [REDACTED-SECRET-TOOL] = {
-    age.keyFile = "${homeDir}/.config/[REDACTED-SECRET-TOOL]/age/keys.txt";
-    defaultSopsFile = ../../[REDACTED-SECRETS]/secrets.yaml;
-    templates."agent-vm-env" = {
-      content = ''
-        SILICONFLOW_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."siliconflow-api-key"}
-        DEVIN_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."devin-api-key"}
-        N8N_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."n8n-api-key"}
-        SLACK_BOT_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-bot-token"}
-        SLACK_APP_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."slack-app-token"}
-        CLI_PROXY_API_KEY=${config.[REDACTED-SECRET-TOOL].placeholder."cli-proxy-api-key"}
-        CONTEXTFORGE_GENERAL_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."contextforge-general-token"}
-        CONTEXTFORGE_FULL_TOKEN=${config.[REDACTED-SECRET-TOOL].placeholder."contextforge-full-token"}
-      '';
-    };
-    secrets = {
-      siliconflow-api-key = { };
-      devin-api-key = { };
-      n8n-api-key = { };
-      openclaw-dot-env = {
-        path = "${homeDir}/.openclaw/.env";
-      };
-      slack-bot-token = { };
-      slack-app-token = { };
-      github-token = { };
-      ssh-private-key = { };
-      ssh-public-key = { };
-      cli-proxy-api-key = { };
-      contextforge-general-token = {
-        mode = "0600";
-        path = "${homeDir}/.config/contextforge/general-token";
-      };
-      contextforge-full-token = {
-        mode = "0600";
-        path = "${homeDir}/.config/contextforge/full-token";
-      };
-      [REDACTED-APP]-general-token = {
-        mode = "0600";
-        path = "${homeDir}/.config/[REDACTED-APP]/general-token";
-      };
-      [REDACTED-APP]-full-token = {
-        mode = "0600";
-        path = "${homeDir}/.config/[REDACTED-APP]/full-token";
-      };
-    };
-  };
-
   home.sessionPath = [ "${homeDir}/.openclaw/workspace/bin" ];
 
   imports = [
+    ./options.nix
     (commonHomeDir + "/features/atuin.nix")
     (commonHomeDir + "/features/bash.nix")
     (commonHomeDir + "/features/birdclaw.nix")
@@ -293,9 +207,9 @@ in
 
     zsh = {
       enable = true;
-      profileExtra = ''
+      profileExtra = lib.optionalString (cfg.environmentFile != null) ''
         set -a
-        source ${config.[REDACTED-SECRET-TOOL].templates."agent-vm-env".path}
+        source ${cfg.environmentFile}
         set +a
       '';
       initContent = ''
@@ -332,7 +246,7 @@ in
         "NODE_LLAMA_CPP_SKIP_DOWNLOAD=true"
         "NODE_OPTIONS=--no-network-family-autoselection --dns-result-order=ipv4first"
       ];
-      EnvironmentFile = config.[REDACTED-SECRET-TOOL].templates."agent-vm-env".path;
+      EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
     };
   };
 
@@ -351,7 +265,7 @@ in
         "HERMES_HOME=${homeDir}/.hermes"
         "PATH=${lib.concatStringsSep ":" basePath}"
       ];
-      EnvironmentFile = config.[REDACTED-SECRET-TOOL].templates."agent-vm-env".path;
+      EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
     };
     Install = {
       WantedBy = [ "default.target" ];
@@ -373,7 +287,7 @@ in
         "HERMES_HOME=${homeDir}/.hermes"
         "PATH=${lib.concatStringsSep ":" basePath}"
       ];
-      EnvironmentFile = config.[REDACTED-SECRET-TOOL].templates."agent-vm-env".path;
+      EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
     };
     Install = {
       WantedBy = [ "default.target" ];
@@ -402,7 +316,7 @@ in
         "HERMES_WEBUI_AUTO_INSTALL=0"
         "PATH=${lib.concatStringsSep ":" ([ "${hermesAgentPackage}/bin" ] ++ basePath)}"
       ];
-      EnvironmentFile = config.[REDACTED-SECRET-TOOL].templates."agent-vm-env".path;
+      EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
     };
     Install = {
       WantedBy = [ "default.target" ];

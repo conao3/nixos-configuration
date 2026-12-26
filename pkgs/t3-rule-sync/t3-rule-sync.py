@@ -11,9 +11,13 @@ since its last turn. T3_RULE_SNAPSHOT_COMMAND in the server environment replaces
 the command; an empty value turns the sync off.
 
 Environment:
-    T3_RULE_SYNC_REPO           nixos-configuration checkout (default: this file's)
-    T3_RULE_SYNC_[REDACTED-APP]_URL  MCP endpoint; empty skips [REDACTED-APP]
-    T3_RULE_SYNC_TOKEN_FILE     bearer token file; a missing file skips [REDACTED-APP]
+    T3_RULE_SYNC_SESSION_RULES     file with the session rules; unset skips it
+    T3_RULE_SYNC_PICK_MODEL        pick-model.py (default: the one next to this directory)
+    T3_RULE_SYNC_MEMORY_URL        MCP endpoint with a memory_read tool; unset skips the documents
+    T3_RULE_SYNC_MEMORY_DOCUMENTS  document paths separated by ":"
+    T3_RULE_SYNC_TOKEN_FILE        bearer token file; a missing file skips the documents
+
+pkgs/t3code.nix reads these from ~/.config/t3-rule-sync/env before it runs this script.
 """
 
 from __future__ import annotations
@@ -34,14 +38,7 @@ import urllib.request
 DEADLINE_SEC = 1.5
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_DOCUMENT_BYTES = 512_000
-SESSION_RULES = "home-manager/features/claude/t3-code-session.md"
-PICK_MODEL = "pkgs/pick-model/pick-model.py"
-[REDACTED-APP]_URL = "https://[REDACTED-APP].[REDACTED-DOMAIN]/mcp"
-[REDACTED-APP]_DOCUMENTS = (
-    "personal/AGENTS.md",
-    "public/MEMORY.md",
-    "personal/MEMORY-personal.md",
-)
+PICK_MODEL = pathlib.Path(__file__).resolve().parents[1] / "pick-model/pick-model.py"
 NUMBERED_LINE = re.compile(r"\d+: ?(.*)")
 
 
@@ -52,12 +49,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def read_session_rules(repo: pathlib.Path) -> str:
-    return (repo / SESSION_RULES).read_text(encoding="utf-8")
-
-
-def read_routing_rules(repo: pathlib.Path) -> str:
-    spec = importlib.util.spec_from_file_location("pick_model", repo / PICK_MODEL)
+def read_routing_rules(script: pathlib.Path) -> str:
+    spec = importlib.util.spec_from_file_location("pick_model", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -131,25 +124,21 @@ def collect(readers: dict, deadline_sec: float = DEADLINE_SEC) -> dict[str, str]
 
 
 def build_readers(environ=os.environ) -> dict:
-    repo = pathlib.Path(
-        environ.get("T3_RULE_SYNC_REPO") or pathlib.Path(__file__).resolve().parents[2]
-    )
-    readers = {
-        "t3-code-session.md": lambda: read_session_rules(repo),
-        "pick-model prompt": lambda: read_routing_rules(repo),
-    }
-    url = environ.get("T3_RULE_SYNC_[REDACTED-APP]_URL", [REDACTED-APP]_URL)
-    token_file = pathlib.Path(
-        environ.get("T3_RULE_SYNC_TOKEN_FILE")
-        or pathlib.Path.home() / ".config/[REDACTED-APP]/general-token"
-    )
-    try:
-        token = token_file.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        token = ""
+    readers = {}
+    if session_rules := environ.get("T3_RULE_SYNC_SESSION_RULES"):
+        path = pathlib.Path(session_rules)
+        readers[path.name] = lambda: path.read_text(encoding="utf-8")
+    script = pathlib.Path(environ.get("T3_RULE_SYNC_PICK_MODEL") or PICK_MODEL)
+    readers["pick-model prompt"] = lambda: read_routing_rules(script)
+    url = environ.get("T3_RULE_SYNC_MEMORY_URL", "")
+    documents = [name for name in environ.get("T3_RULE_SYNC_MEMORY_DOCUMENTS", "").split(":") if name]
+    token = ""
+    if token_file := environ.get("T3_RULE_SYNC_TOKEN_FILE"):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            token = pathlib.Path(token_file).read_text(encoding="utf-8").strip()
     if url and token:
-        for path in [REDACTED-APP]_DOCUMENTS:
-            readers[f"[REDACTED-APP] {path}"] = lambda path=path: read_document(url, token, path)
+        for name in documents:
+            readers[f"memory {name}"] = lambda name=name: read_document(url, token, name)
     return readers
 
 

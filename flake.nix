@@ -42,10 +42,6 @@
       url = "github:conao3/python-pype";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    [REDACTED-SECRET-TOOL]-nix = {
-      url = "github:Mic92/[REDACTED-SECRET-TOOL]-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     rust-fetch-usage-limit = {
       url = "github:conao3/rust-fetch-usage-limit";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -57,18 +53,6 @@
     devo = {
       url = "github:conao3/rust-devo";
       flake = false;
-    };
-    [REDACTED-REPO] = {
-      url = "git+ssh://git@github.com/conao3/rust-[REDACTED-REPO].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    [REDACTED-REPO] = {
-      url = "git+ssh://git@github.com/conao3/[REDACTED-REPO].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
     };
     chrome-devtools = {
       url = "github:conao3/rust-chrome-devtools";
@@ -122,30 +106,6 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
-    cwire = {
-      url = "git+ssh://git@github.com/conao3/[REDACTED-REPO].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    [REDACTED-APP] = {
-      url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    [REDACTED-APP] = {
-      url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    [REDACTED-APP] = {
-      url = "git+ssh://git@github.com/[REDACTED-ORG]/[REDACTED-APP].git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.treefmt-nix.follows = "treefmt-nix";
-    };
     outbound-manifest = {
       url = "github:conao3/rust-outbound-manifest";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -157,10 +117,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
-    };
-    [REDACTED-REPO] = {
-      url = "git+file:../[REDACTED-REPO]";
-      flake = false;
     };
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
@@ -196,16 +152,11 @@
   outputs =
     inputs:
     let
-      mismatchedNixpkgs = builtins.filter (
-        name:
-        name != "self"
-        && inputs.${name} ? inputs.nixpkgs
-        && inputs.${name}.inputs.nixpkgs.outPath != inputs.nixpkgs.outPath
-      ) (builtins.attrNames inputs);
+      publicLib = import ./lib { inherit inputs; };
+      modules = import ./modules;
+      overlays = import ./overlays;
     in
-    assert inputs.nixpkgs.lib.assertMsg (
-      mismatchedNixpkgs == [ ]
-    ) "Flake inputs must share the system nixpkgs: ${builtins.concatStringsSep ", " mismatchedNixpkgs}";
+    assert publicLib.assertMatchingNixpkgs inputs;
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
@@ -217,95 +168,48 @@
       ];
 
       perSystem =
-        { pkgs, ... }:
+        { pkgs, system, ... }:
         {
           devShells.default = pkgs.mkShell {
-            packages = with pkgs; [
-              gnumake
-              [REDACTED-SECRET-TOOL]
-              age
-            ];
+            packages = [ pkgs.gnumake ];
           };
+
+          packages = import ./pkgs { inherit inputs pkgs system; };
         };
 
-      flake =
-        let
-          linuxSystem = "x86_64-linux";
-          macSystem = "aarch64-darwin";
+      flake = {
+        lib = publicLib;
 
-          profiles = import ./home-profile;
-          overlaySets = import ./overlays;
+        inherit (modules) nixosModules darwinModules homeModules;
 
-          commonNixpkgsConfig = {
-            overlays = [
-              inputs.emacs-overlay.overlays.default
-              inputs.nix-msb.overlays.default
-              (final: prev: {
-                inherit (inputs.nixpkgs-stable.legacyPackages.${prev.stdenv.hostPlatform.system}) babashka;
-              })
-            ]
-            ++ overlaySets.common
-            ++ overlaySets.linux;
-            config.permittedInsecurePackages = [
-              "googleearth-pro-7.3.7.1327"
-              "electron-39.8.10"
-              "electron-40.10.5"
-              "pnpm-10.29.2"
-            ];
+        overlays = builtins.mapAttrs (_: inputs.nixpkgs.lib.composeManyExtensions) overlays;
+
+        nixosConfigurations = {
+          "conao-nixos-example" = publicLib.mkNixosSystem {
+            homeProfile = {
+              user = "conao";
+              modules =
+                publicLib.homeProfiles.full
+                ++ publicLib.homeProfiles.full-gui
+                ++ (with modules.homeModules; [
+                  agent-board
+                  battery-warning
+                  deepseek-harness
+                  demo-mode
+                  gh-lookout
+                  internal-panel-120hz
+                  mcp-bridges
+                  sellaite-dashboard
+                  t3code-server
+                ]);
+            };
+            modules = [ ./hosts/example ];
           };
-
-          mkNixosSystem =
-            hostname:
-            inputs.nixpkgs.lib.nixosSystem {
-              system = linuxSystem;
-              specialArgs = {
-                inherit inputs;
-                homeProfile = profiles.${hostname};
-              };
-              modules = [
-                ./nixos/configuration.nix
-                ./nixos/home-manager.nix
-                ./hosts/${hostname}
-                { nixpkgs = commonNixpkgsConfig; }
-                inputs.[REDACTED-SECRET-TOOL]-nix.nixosModules.[REDACTED-SECRET-TOOL]
-                inputs.nix-index-database.nixosModules.nix-index
-                (import (inputs.[REDACTED-REPO] + "/[REDACTED-REPO]-registry.nix"))
-              ];
-            };
-        in
-        {
-          nixosConfigurations = {
-            "conao-nixos-helios" = mkNixosSystem "helios";
-            "conao-nixos-eos" = mkNixosSystem "eos";
-            "conao-nixos-agent" = inputs.nixpkgs.lib.nixosSystem {
-              system = linuxSystem;
-              specialArgs = { inherit inputs; };
-              modules = [ ./hosts/agent-vm ];
-            };
-            "conao-nixos-minimal" = inputs.nixpkgs.lib.nixosSystem {
-              system = linuxSystem;
-              modules = [ ./hosts/minimal ];
-            };
-          };
-
-          darwinConfigurations = {
-            "[REDACTED-HOST]" = inputs.nix-darwin.lib.darwinSystem {
-              system = macSystem;
-              specialArgs = {
-                inherit inputs;
-                username = profiles.macos.user;
-                homeProfile = profiles.macos;
-              };
-              modules = [
-                ./darwin/configuration.nix
-                ./darwin/home-manager.nix
-                ./darwin/portless.nix
-                ./darwin/[REDACTED-SECRET-TOOL].nix
-                { nixpkgs.overlays = overlaySets.common ++ overlaySets.darwin; }
-                inputs.[REDACTED-SECRET-TOOL]-nix.darwinModules.[REDACTED-SECRET-TOOL]
-              ];
-            };
+          "conao-nixos-minimal" = inputs.nixpkgs.lib.nixosSystem {
+            system = "x86_64-linux";
+            modules = [ ./hosts/minimal ];
           };
         };
+      };
     };
 }

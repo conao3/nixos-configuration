@@ -54,15 +54,15 @@ class ReaperTest(unittest.TestCase):
         return reaper.reap(state, {"conao3", "agent001"}, LIMIT, now)
 
     def test_stops_daemon_then_chrome_after_continuous_idle(self):
-        self.daemons = [ready("[REDACTED]")]
-        self.chrome = {"[REDACTED]": (9000, "sellaite")}
+        self.daemons = [ready("work")]
+        self.chrome = {"work": (9000, "sellaite")}
         state = self.reap({}, 1000)
-        self.assertEqual(state, {"[REDACTED]": {"instance": "daemon:10", "idle_since": 1000}})
+        self.assertEqual(state, {"work": {"instance": "daemon:10", "idle_since": 1000}})
         state = self.reap(state, 1000 + LIMIT - 1)
-        self.assertEqual(state["[REDACTED]"]["idle_since"], 1000)
+        self.assertEqual(state["work"]["idle_since"], 1000)
         self.assertEqual(self.stops, [])
         self.assertEqual(self.reap(state, 1000 + LIMIT), {})
-        self.assertEqual(self.stops, [("stop-daemon", "[REDACTED]"), ("stop-profile", "[REDACTED]")])
+        self.assertEqual(self.stops, [("stop-daemon", "work"), ("stop-profile", "work")])
 
     def test_kept_profiles_are_never_touched(self):
         self.daemons = [ready("conao3"), stopped("agent001")]
@@ -72,50 +72,50 @@ class ReaperTest(unittest.TestCase):
         self.assertEqual(self.stops, [])
 
     def test_any_use_clears_the_idle_time(self):
-        old = {"[REDACTED]": {"instance": "daemon:10", "idle_since": 0}}
+        old = {"shop": {"instance": "daemon:10", "idle_since": 0}}
         for changes in ({"Sessions": 1}, {"ActiveSessions": 1}, {"McpRequestsInFlight": 2}, {"Sessions": None}):
             with self.subTest(changes=changes):
-                self.daemons = [ready("[REDACTED]", **changes)]
+                self.daemons = [ready("shop", **changes)]
                 self.assertEqual(self.reap(old, 10 * LIMIT), {})
-        self.daemons = [stopped("[REDACTED]")]
+        self.daemons = [stopped("shop")]
         self.assertEqual(self.reap(old, 10 * LIMIT), {})
         self.assertEqual(self.stops, [])
 
     def test_restarted_daemon_starts_a_new_idle_time(self):
-        self.daemons = [ready("[REDACTED]", pid=11)]
-        state = self.reap({"[REDACTED]": {"instance": "daemon:10", "idle_since": 0}}, 10 * LIMIT)
-        self.assertEqual(state["[REDACTED]"], {"instance": "daemon:11", "idle_since": 10 * LIMIT})
+        self.daemons = [ready("shop", pid=11)]
+        state = self.reap({"shop": {"instance": "daemon:10", "idle_since": 0}}, 10 * LIMIT)
+        self.assertEqual(state["shop"], {"instance": "daemon:11", "idle_since": 10 * LIMIT})
         self.assertEqual(self.stops, [])
 
     def test_chrome_without_daemon_is_stopped_alone(self):
-        self.daemons = [stopped("[REDACTED]")]
-        self.chrome = {"[REDACTED]": (9000, "sellaite")}
+        self.daemons = [stopped("social")]
+        self.chrome = {"social": (9000, "sellaite")}
         state = self.reap({}, 0)
-        self.assertEqual(state["[REDACTED]"]["instance"], "chrome:9000")
+        self.assertEqual(state["social"]["instance"], "chrome:9000")
         self.assertEqual(self.reap(state, LIMIT), {})
-        self.assertEqual(self.stops, [("stop-profile", "[REDACTED]")])
+        self.assertEqual(self.stops, [("stop-profile", "social")])
 
     def test_host_display_is_left_running(self):
-        self.daemons = [ready("[REDACTED]")]
-        self.chrome = {"[REDACTED]": (9000, "host")}
+        self.daemons = [ready("social")]
+        self.chrome = {"social": (9000, "host")}
         state = self.reap({}, 0)
         self.assertEqual(self.reap(state, LIMIT), state)
         self.assertEqual(self.stops, [])
 
     def test_refused_stop_leaves_chrome_and_other_profiles_continue(self):
-        self.daemons = [ready("[REDACTED]"), stopped("[REDACTED]")]
-        self.chrome = {"[REDACTED]": (9000, "sellaite"), "[REDACTED]": (9001, "sellaite")}
+        self.daemons = [ready("shop"), stopped("social")]
+        self.chrome = {"shop": (9000, "sellaite"), "social": (9001, "sellaite")}
         self.refused = {"stop-daemon"}
         state = self.reap({}, 0)
         self.assertEqual(self.reap(state, LIMIT), {})
-        self.assertEqual(self.stops, [("stop-profile", "[REDACTED]")])
-        self.assertIn("[REDACTED]: left running: sessions exist", self.err.getvalue())
+        self.assertEqual(self.stops, [("stop-profile", "social")])
+        self.assertIn("shop: left running: sessions exist", self.err.getvalue())
 
     def test_main_survives_a_damaged_state_file(self):
-        self.daemons = [ready("[REDACTED]")]
+        self.daemons = [ready("shop")]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"
-            for text in (None, "{", "[]", '{"[REDACTED]": 1}', '{"[REDACTED]": {"instance": "daemon:10"}}'):
+            for text in (None, "{", "[]", '{"shop": 1}', '{"shop": {"instance": "daemon:10"}}'):
                 with self.subTest(text=text), patch.object(reaper.time, "time", return_value=50):
                     if text is not None:
                         path.write_text(text)

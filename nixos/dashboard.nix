@@ -32,6 +32,25 @@ in
       default = 9401;
       description = "Port on localhost for backend API.";
     };
+
+    extraCatalog = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [ ];
+      example = [
+        {
+          id = "ollama-remote";
+          port = "11434";
+          name = "Ollama on another host";
+          group = "external";
+          state = "external";
+          purpose = "Remote Ollama API.";
+          source = "hosts/example/default.nix";
+          access = "http://ollama.example:11434";
+          matchCurrentHost = false;
+        }
+      ];
+      description = "Port catalog entries of the portal. An entry replaces the built-in one with the same id.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -47,6 +66,12 @@ in
         root = frontend;
         locations."/" = {
           tryFiles = "$uri /index.html";
+        };
+        locations."= /catalog.json" = {
+          alias = pkgs.writeText "dashboard-catalog.json" (builtins.toJSON cfg.extraCatalog);
+          extraConfig = ''
+            add_header Cache-Control "no-store";
+          '';
         };
         locations."/data/" = {
           proxyPass = "http://127.0.0.1:${toString cfg.backendPort}/data/";

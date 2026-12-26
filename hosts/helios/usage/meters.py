@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
+from settings import setting
+
 READ_METERS = r"""async () => {
   if (location.origin !== "https://claude.ai" || location.pathname === "/login") return null;
   const expected = EXPECTED_PROFILE;
@@ -327,7 +329,7 @@ def gemini():
 
 
 # The home page creates an untitled notebook. Only open this featured notebook.
-NOTEBOOK_URL = "https://notebook.google.com/notebook/[REDACTED-NOTEBOOK]"
+NOTEBOOK_URL = setting("notebook", "url")
 
 READ_NOTEBOOK = r"""async () => {
   const account = EXPECTED_ACCOUNT;
@@ -422,6 +424,8 @@ def notebook_meters(text, now):
 
 
 def notebook():
+    if not NOTEBOOK_URL:
+        raise ValueError("Missing notebook URL")
     email = google_email()
     result = read_meters(
         NOTEBOOK_URL + "?" + urlencode({"authuser": email, "hl": "ja"}),

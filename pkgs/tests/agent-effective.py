@@ -19,7 +19,8 @@ SPEC = importlib.util.spec_from_file_location("agent_effective", TOOL_PATH)
 assert SPEC is not None and SPEC.loader is not None
 ae = importlib.util.module_from_spec(SPEC)
 sys.modules["agent_effective"] = ae
-SPEC.loader.exec_module(ae)
+with mock.patch.dict(os.environ, AGENT_EFFECTIVE_TOKEN_DIRS="examplememory"):
+    SPEC.loader.exec_module(ae)
 
 SECRET = "planted-secret-token-123"
 GENERAL = "general-token-value-456"
@@ -37,8 +38,8 @@ class Fixture:
         (self.cwd / ".git").mkdir(parents=True)
         self.session_cwd = self.home / "elsewhere" if shared else self.cwd
         for service, scope, value in (
-            ("[REDACTED-APP]", "full", SECRET),
-            ("[REDACTED-APP]", "general", GENERAL),
+            ("examplememory", "full", SECRET),
+            ("examplememory", "general", GENERAL),
         ):
             d = self.home / ".config" / service
             d.mkdir(parents=True, exist_ok=True)
@@ -49,14 +50,14 @@ class Fixture:
         (self.codex_home / "config.toml").write_text(
             'model_reasoning_effort = "medium"\n'
             f'[projects."{self.cwd}"]\ntrust_level = "trusted"\n'
-            "[mcp_servers.[REDACTED-APP]]\n"
-            'url = "https://user:pw@[REDACTED-APP].example/mcp?token=abc"\n'
+            "[mcp_servers.examplememory]\n"
+            'url = "https://user:pw@examplememory.example/mcp?token=abc"\n'
             f'http_headers = {{ Authorization = "Bearer {GENERAL}" }}\n'
         )
         (self.cwd / ".codex").mkdir()
         (self.cwd / ".codex" / "config.toml").write_text(
-            "[mcp_servers.[REDACTED-APP]]\n"
-            'url = "https://[REDACTED-APP].example/mcp"\n'
+            "[mcp_servers.examplememory]\n"
+            'url = "https://examplememory.example/mcp"\n'
             f'http_headers = {{ Authorization = "Bearer {SECRET}" }}\n'
         )
         if rollout:
@@ -146,9 +147,9 @@ class AgentEffectiveTest(unittest.TestCase):
         self.assertEqual(rep["cwd"], str(fx.cwd))
         self.assertTrue(rep["config"]["trust"].startswith("trusted"))
         mcp = {m["name"]: m for m in rep["config"]["mcp"]}
-        self.assertEqual(mcp["[REDACTED-APP]"]["auth"], "[REDACTED-APP]:full")
-        self.assertIn("project", mcp["[REDACTED-APP]"]["source"])
-        self.assertIn("[REDACTED-APP]:general", mcp["[REDACTED-APP]"]["shadows"][0])
+        self.assertEqual(mcp["examplememory"]["auth"], "examplememory:full")
+        self.assertIn("project", mcp["examplememory"]["source"])
+        self.assertIn("examplememory:general", mcp["examplememory"]["shadows"][0])
 
     def test_missing_rollout_is_unknown(self):
         fx = Fixture(self.root, rollout=False)
@@ -200,7 +201,7 @@ class AgentEffectiveTest(unittest.TestCase):
         (fx.codex_home / "config.toml").write_text(cfg)
         rep = json.loads(self.run_tool(fx, "--json", "codex", "--home", str(fx.codex_home), "--cwd", str(fx.cwd)))
         mcp = {m["name"]: m for m in rep["config"]["mcp"]}
-        self.assertEqual(mcp["[REDACTED-APP]"]["auth"], "[REDACTED-APP]:general")
+        self.assertEqual(mcp["examplememory"]["auth"], "examplememory:general")
 
     def test_cwd_prefers_applied_over_shared_session(self):
         fx = Fixture(self.root, shared=True)

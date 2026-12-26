@@ -1,11 +1,5 @@
 {
-  host,
-  boardUrl,
-  serveOn ? null,
-  hosts ? [ ],
-  slots ? { },
-}:
-{
+  config,
   inputs,
   lib,
   pkgs,
@@ -13,6 +7,14 @@
   ...
 }:
 let
+  cfg = config.conao3.agentBoard;
+  inherit (cfg)
+    boardUrl
+    host
+    hosts
+    serveOn
+    slots
+    ;
   vb = pkgs.callPackage ../../pkgs/vercel-board.nix { };
   t3 = (import ../../pkgs/t3code.nix { inherit inputs pkgs system; }).t3code;
   bb = "${inputs.llm-agents.packages.${system}.bb-app}/bin/bb";
@@ -49,17 +51,59 @@ let
     "AGENT_BOARD_BB=${bb}"
     "AGENT_BOARD_CLAUDE_CONFIG_DIR=%h/.agents/.claude.conao3"
     "AGENT_BOARD_CODEX_HOME=%h/.agents/.codex.agent001"
-    "AGENT_BOARD_CODEX_CLOUD_ENV=[REDACTED-CODEX]~[REDACTED-CODEX]"
-  ];
+  ]
+  ++ lib.optional (
+    cfg.codexCloudEnvironment != null
+  ) "AGENT_BOARD_CODEX_CLOUD_ENV=${cfg.codexCloudEnvironment}"
+  ++ lib.optional (cfg.promptDir != null) "AGENT_BOARD_PROMPT_DIR=${cfg.promptDir}";
 in
 {
-  home.packages = [ vb ];
-  home.sessionVariables.BOARD_URL = boardUrl;
+  options.conao3.agentBoard = {
+    host = lib.mkOption {
+      type = lib.types.str;
+      default = "localhost";
+      description = "Label of this host on the board.";
+    };
+    boardUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "http://127.0.0.1:4100/api/board";
+      description = "API of the board.";
+    };
+    serveOn = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "host.example.ts.net";
+      description = "Tailnet name that serves the board. Set it only on the host that runs the board.";
+    };
+    hosts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Hosts whose tasks the server runs.";
+    };
+    slots = lib.mkOption {
+      type = lib.types.attrsOf lib.types.int;
+      default = { };
+      description = "Tasks that run at the same time per host. A host without a value runs 5.";
+    };
+    codexCloudEnvironment = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Environment id for `codex exec --cloud`.";
+    };
+    promptDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Directory with the texts that pkgs/agent-board-server.py adds to the worker prompts.";
+    };
+  };
+
+  config.home.packages = [ vb ];
+  config.home.sessionVariables.BOARD_URL = boardUrl;
 
   # Vercel Board (エージェントの仕事の列)。board は 1 ホストの `vb serve` を Tailscale Serve で tailnet に出し、
   # board のホストの agent-board-server が、hosts のどれかを host のラベルに持つ着手可のタスクを、ホストごとに同時に slots のそのホストの件数 (slots に無いホストは 5 件) まで取り、harness のラベル (無ければ bb にして記録する) のエージェントをそのホストで起動する。bb のエージェントは、チャンネル work/<repo> の repo の bb のプロジェクト (無ければ作る) に、新しい worktree で立て、完了したタスクのスレッドを archive する。host=claudecodeweb は tmux から claude --cloud を、host=codexcloud は codex exec --cloud (--env) を実行し、ワーカーの board の返信の最後の行で完了、確認待ち、失敗にする。
   # tailnet への公開は board のホストで一度 `tailscale serve --bg 4100` を実行する (tailscaled が設定を保持する)
-  systemd.user.services = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
+  config.systemd.user.services = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
     lib.optionalAttrs (serveOn != null) {
       agent-board = {
         Unit = {

@@ -1,0 +1,47 @@
+# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。
+# ~/.config/pick-model/model-routes.toml へコピーして使う。読み書きは pick-model.py が行う。
+
+[[route]]
+id = "opus-claude"
+class = "opus"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "opus"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "opus-codex"
+class = "opus"
+provider = "codex_conao3"
+bb_provider = "codex"
+launch = "delegate"
+series = "astra"
+fixed_effort = "medium"
+status = "available"
+until = ""
+note = ""
+
+[[route]]
+id = "sonnet-codex"
+class = "sonnet"
+provider = "codex_conao3"
+bb_provider = "codex"
+launch = "delegate"
+series = "sol"
+status = "limited"
+until = "2026-01-01T00:00:00Z"
+note = "limited は until を過ぎると使用可能に戻る"
+
+[[route]]
+id = "haiku-claude"
+class = "haiku"
+provider = "claude_conao3"
+bb_provider = "claude-code"
+launch = "agent"
+series = "haiku"
+status = "available"
+until = ""
+note = ""

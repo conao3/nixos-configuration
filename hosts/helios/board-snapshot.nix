@@ -1,16 +1,24 @@
 {
+  config,
+  lib,
   pkgs,
   ...
 }:
 let
-  boardSnapshotGistId = "[REDACTED-GIST]";
+  inherit (config.conao3.boardSnapshot) gistId;
   boardTasks = pkgs.lib.fileset.toSource {
     root = ./usage;
     fileset = ./usage/board_tasks.py;
   };
 in
 {
-  systemd.user.services.board-snapshot-update = {
+  options.conao3.boardSnapshot.gistId = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    description = "Gist that receives board-snapshot.json. Null turns the job off.";
+  };
+
+  config.systemd.user.services.board-snapshot-update = lib.mkIf (gistId != null) {
     description = "Publish Board snapshot to the dashboard Gist";
     serviceConfig = {
       Type = "oneshot";
@@ -26,12 +34,12 @@ in
         ${pkgs.jq}/bin/jq -e '.tiles and .repos and .recent' "$tmp" > /dev/null
 
         ${pkgs.jq}/bin/jq -Rs '{files: {"board-snapshot.json": {content: .}}}' "$tmp" \
-          | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${boardSnapshotGistId}" --input - > /dev/null
+          | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${gistId}" --input - > /dev/null
       ''}";
     };
   };
 
-  systemd.user.timers.board-snapshot-update = {
+  config.systemd.user.timers.board-snapshot-update = lib.mkIf (gistId != null) {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*:0/5:20";

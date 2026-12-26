@@ -9,176 +9,53 @@
 }:
 let
   t3codePackages = import ../../pkgs/t3code.nix { inherit inputs pkgs system; };
-  isNixos = pkgs.stdenv.hostPlatform.isLinux && osConfig != null;
-
-  hostName = osConfig.networking.hostName;
+  cfg = config.conao3.t3code;
+  json = pkgs.formats.json { };
 
   threadTitleInstructions = "Write the title in English, and end it with category tags separated by single spaces (e.g. \"Find a home in Toronto #housing #canada\"). Each tag is # followed by one lowercase English word naming the area of the work (e.g. #job #accounting #housing #english #routine #t3code #nixos). Add as many tags as apply. Keep the tags of the previous title when they still fit the current work.";
 
-  claudeLaunchArgs = "--append-system-prompt-file ${./claude/t3-code-session.md} --append-system-prompt \"このセッションが動いているホストは ${lib.removePrefix "conao-nixos-" hostName} (${hostName})。\" --disallowedTools AskUserQuestion,EnterPlanMode,ExitPlanMode";
-
-  boardEnvironment = lib.optional (config.home.sessionVariables ? BOARD_URL) {
-    name = "BOARD_URL";
-    value = config.home.sessionVariables.BOARD_URL;
-    sensitive = false;
-  };
-
-  agentInstances = [
-    "claude_conao3"
-    "claude_agent001"
-    "codex_agent001"
-    "codex_agent002"
-  ];
-
-  cgpuProvider = endpointSecret: servedModel: {
-    npm = "@ai-sdk/openai-compatible";
-    name = "cgpu modal";
-    options = {
-      baseURL = config.[REDACTED-SECRET-TOOL].placeholder.${endpointSecret};
-      apiKey = "{file:/home/conao/.config/cgpu/modal/api-key}";
-      timeout = 600000;
-    };
-    models.${servedModel} = {
-      name = "${servedModel} (Modal)";
-      tool_call = true;
-      reasoning = true;
-      limit = {
-        context = 131072;
-        output = 32768;
-      };
-    };
-  };
-
-  cgpuProviderInstance = {
-    driver = "opencode";
-    displayName = "cgpu modal";
-    environment = [
-      {
-        name = "OPENCODE_CONFIG";
-        value = "/home/conao/.config/cgpu/modal/opencode.json";
-        sensitive = false;
-      }
-      {
-        name = "OPENCODE_ENABLE_EXA";
-        value = "1";
-      }
-    ]
-    ++ boardEnvironment;
-    enabled = true;
-    config = {
-      binaryPath = "${inputs.llm-agents.packages.${system}.opencode}/bin/opencode";
-    };
-  };
-
-  opencodeAgent001ProviderInstance = {
-    driver = "opencode";
-    displayName = "OpenCode agent001";
-    environment = [
-      {
-        name = "OPENCODE_DB";
-        value = "/home/conao/.agents/.opencode.agent001/opencode.db";
-        sensitive = false;
-      }
-    ]
-    ++ boardEnvironment;
-    enabled = true;
-    config = {
-      binaryPath = "/etc/profiles/per-user/conao/bin/opencode.agent001";
-    };
-  };
-
-  cwireAcp = pkgs.writeShellScriptBin "[REDACTED-REPO]" ''
-    export PATH="/etc/profiles/per-user/conao/bin:$PATH"
-    exec ${pkgs.python3}/bin/python3 -I ${../../pkgs/[REDACTED-REPO]/agent.py} "$@"
-  '';
-  cwireHosts = [
-    "conao-nixos-helios"
-    "conao-nixos-eos"
-  ];
-  cwireProviders = lib.optionalAttrs (isNixos && builtins.elem hostName cwireHosts) (
-    lib.mapAttrs'
-      (
-        service: label:
-        lib.nameValuePair "cwire_${service}" {
-          driver = "acpRegistry";
-          displayName = label;
-          enabled = true;
-          config = {
-            source = "local";
-            commandPath = lib.getExe' cwireAcp "[REDACTED-REPO]";
-            commandArgs = [ service ];
-          };
-        }
-      )
-      {
-        gemini = "Gemini Task";
-        duet = "Claude Duet";
-        dots = "Dots";
-        muse = "Muse";
-      }
+  hostName = osConfig.networking.hostName or null;
+  sessionPromptArgs = lib.optionals (cfg.sessionPromptFile != null) (
+    [ "--append-system-prompt-file ${cfg.sessionPromptFile}" ]
+    ++
+      lib.optional (hostName != null)
+        "--append-system-prompt \"このセッションが動いているホストは ${lib.removePrefix "conao-nixos-" hostName} (${hostName})。\""
+  );
+  claudeLaunchArgs = lib.concatStringsSep " " (
+    sessionPromptArgs ++ [ "--disallowedTools AskUserQuestion,EnterPlanMode,ExitPlanMode" ]
   );
 
-  devinProviderInstance = {
-    driver = "acpRegistry";
-    displayName = "Devin";
-    enabled = true;
-    config = {
-      source = "registry";
-      agentId = "devin";
-      commandPath = "/etc/profiles/per-user/conao/bin/devin";
-    };
-  };
-
-  antigravityAgent001ProviderInstance = {
-    driver = "antigravity";
-    displayName = "Antigravity agent001";
-    environment = boardEnvironment;
-    enabled = true;
-    config = {
-      authMethod = "oauth-personal";
-      binaryPath = lib.getExe' inputs.llm-agents.packages.${system}.antigravity-cli "agy";
-    };
-  };
+  claudeInstances = lib.genAttrs' cfg.claudeAccounts (
+    account:
+    lib.nameValuePair "claude_${account}" {
+      driver = "claudeAgent";
+      displayName = "Claude ${account}";
+      environment = cfg.boardEnvironment;
+      config = {
+        homePath = "${config.home.homeDirectory}/.agents/.claude.${account}";
+        launchArgs = claudeLaunchArgs;
+      };
+    }
+  );
+  codexInstances = lib.genAttrs' cfg.codexAccounts (
+    account:
+    lib.nameValuePair "codex_${account}" {
+      driver = "codex";
+      displayName = "Codex ${account}";
+      environment = cfg.boardEnvironment;
+      config = {
+        homePath = "${config.home.homeDirectory}/.agents/.codex.${account}";
+      };
+    }
+  );
 
   # Initial content of ~/.t3/userdata/settings.json, used only when the
   # file does not exist yet. After that the file is T3 Code's own: the
-  # merge below applies only the OpenCode provider instances and keeps every
-  # other key as the file holds it.
+  # merge below applies only the ops and keeps every other key as the file
+  # holds it.
   t3SettingsSeed = {
-    favorites = [
-      {
-        provider = "opencode_cgpu_modal";
-        model = "qwen3-8-27b/qwen3.8-27b";
-      }
-      {
-        provider = "opencode_cgpu_modal";
-        model = "qwen3-6-35b-a3b/qwen3.6-35b-a3b";
-      }
-      {
-        provider = "opencode_cgpu_modal";
-        model = "qwen3-6-35b-a3b-abliterated/qwen3.6-35b-a3b-abliterated";
-      }
-    ];
-    providerModelPreferences = {
-      opencode_textllm = {
-        hiddenModels = [ ];
-        modelOrder = [
-          "text-llm/qwen3.6-35b-a3b"
-          "opencode/beam-free"
-          "opencode/big-pickle"
-          "opencode/crouton-alpha-free"
-          "opencode/deepseek-v4.1-flash-free"
-          "opencode/flint-40b-free"
-          "opencode/glm-5.3-flash-free"
-          "opencode/mimo-v2.6-flash-free"
-          "opencode/nemotron-3.5-lightning-free"
-          "opencode/nemotron-3.5-super-vl-free"
-          "opencode/pulse-alpha-free"
-        ];
-      };
-    };
     defaultModelSelection = {
-      instanceId = "claude_conao3";
+      instanceId = "claude_${builtins.head cfg.claudeAccounts}";
       model = "claude-opus-5-6";
     };
     projectSettingsFolded = true;
@@ -186,137 +63,52 @@ let
     idleCompaction = "beforeCacheExpires";
     snoozeLimitedThreads = true;
     autoResumeLimitedThreads = true;
-    providerInstances = {
-      claude_conao3 = {
-        driver = "claudeAgent";
-        displayName = "Claude conao3";
-        environment = boardEnvironment;
-        config = {
-          homePath = "/home/conao/.agents/.claude.conao3";
-          launchArgs = claudeLaunchArgs;
-        };
-      };
-      claude_agent001 = {
-        driver = "claudeAgent";
-        displayName = "Claude agent001";
-        environment = boardEnvironment;
-        config = {
-          homePath = "/home/conao/.agents/.claude.agent001";
-          launchArgs = claudeLaunchArgs;
-        };
-      };
-      codex_agent001 = {
-        driver = "codex";
-        displayName = "Codex agent001";
-        environment = boardEnvironment;
-        config = {
-          homePath = "/home/conao/.agents/.codex.agent001";
-        };
-      };
-      codex_agent002 = {
-        driver = "codex";
-        displayName = "Codex agent002";
-        environment = boardEnvironment;
-        config = {
-          homePath = "/home/conao/.agents/.codex.agent002";
-        };
-      };
-      opencode_cgpu_modal = cgpuProviderInstance;
-      opencode_agent001 = opencodeAgent001ProviderInstance;
-      acp_devin = devinProviderInstance;
-      antigravity_agent001 = antigravityAgent001ProviderInstance;
-    };
-  };
+    providerInstances = claudeInstances // codexInstances // cfg.providerInstances;
+  }
+  // cfg.settingsSeed;
 
   t3SettingsSeedFile = pkgs.writeText "t3-settings-seed.json" (builtins.toJSON t3SettingsSeed);
 
-  # A programs.agents force op (nix-agents merge.jq format): replaces
-  # the OpenCode provider instance subtrees, the Claude launch arguments
-  # and the Claude / Codex environment, keeps every other key.
+  # programs.agents force ops (nix-agents merge.jq format): replace the
+  # provider instances that this configuration declares, the Claude launch
+  # arguments and the Claude / Codex environment, keep every other key.
+  force = path: value: {
+    op = "force";
+    inherit path value;
+  };
   t3SettingsOps = pkgs.writeText "t3-settings-ops.json" (
     builtins.toJSON (
-      [
-        {
-          op = "force";
-          path = [
-            "providerInstances"
-            "opencode_agent001"
-          ];
-          value = opencodeAgent001ProviderInstance;
-        }
-        {
-          op = "force";
-          path = [
-            "providerInstances"
-            "acp_devin"
-          ];
-          value = devinProviderInstance;
-        }
-        {
-          op = "force";
-          path = [
-            "providerInstances"
-            "antigravity_agent001"
-          ];
-          value = antigravityAgent001ProviderInstance;
-        }
-      ]
-      ++
-        map
-          (instance: {
-            op = "force";
-            path = [
-              "providerInstances"
-              instance
-              "config"
-              "launchArgs"
-            ];
-            value = claudeLaunchArgs;
-          })
-          [
-            "claude_conao3"
-            "claude_agent001"
-          ]
-      ++ map (instance: {
-        op = "force";
-        path = [
-          "providerInstances"
-          instance
-          "environment"
-        ];
-        value = boardEnvironment;
-      }) agentInstances
-      ++ [
-        {
-          op = "force";
-          path = [ "threadTitleInstructions" ];
-          value = threadTitleInstructions;
-        }
-        {
-          op = "force";
-          path = [ "textGenerationModelSelection" ];
-          value = {
-            instanceId = "claude_conao3";
-            model = "claude-haiku-5-5";
-          };
-        }
-      ]
-      ++ lib.mapAttrsToList (name: value: {
-        op = "force";
-        path = [
+      lib.mapAttrsToList (
+        name:
+        force [
           "providerInstances"
           name
-        ];
-        inherit value;
-      }) cwireProviders
-      ++ lib.optional isNixos {
-        op = "force";
-        path = [
+        ]
+      ) cfg.providerInstances
+      ++ map (
+        name:
+        force [
           "providerInstances"
-          "opencode_cgpu_modal"
-        ];
-        value = cgpuProviderInstance;
-      }
+          name
+          "config"
+          "launchArgs"
+        ] claudeLaunchArgs
+      ) (builtins.attrNames claudeInstances)
+      ++ map (
+        name:
+        force [
+          "providerInstances"
+          name
+          "environment"
+        ] cfg.boardEnvironment
+      ) (builtins.attrNames (claudeInstances // codexInstances))
+      ++ [
+        (force [ "threadTitleInstructions" ] threadTitleInstructions)
+        (force [ "textGenerationModelSelection" ] {
+          instanceId = "claude_${builtins.head cfg.claudeAccounts}";
+          model = "claude-haiku-5-5";
+        })
+      ]
     )
   );
 
@@ -346,103 +138,61 @@ let
   '';
 in
 {
-  imports = [ inputs.[REDACTED-SECRET-TOOL]-nix.homeManagerModules.[REDACTED-SECRET-TOOL] ];
+  options.conao3.t3code = {
+    sessionPromptFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Text added to the system prompt of every Claude session.";
+    };
+    claudeAccounts = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      default = [ "conao3" ];
+      description = "Claude instances of programs.agents that become T3 Code providers. The first one is the default.";
+    };
+    codexAccounts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "conao3" ];
+      description = "Codex instances of programs.agents that become T3 Code providers.";
+    };
+    providerInstances = lib.mkOption {
+      type = lib.types.attrsOf json.type;
+      default = { };
+      description = "More provider instances. Every switch writes them over the ones in settings.json.";
+    };
+    settingsSeed = lib.mkOption {
+      type = lib.types.attrsOf json.type;
+      default = { };
+      description = "Top-level keys of settings.json, used only when the file does not exist yet.";
+    };
+    boardEnvironment = lib.mkOption {
+      type = json.type;
+      readOnly = true;
+      default = lib.optional (config.home.sessionVariables ? BOARD_URL) {
+        name = "BOARD_URL";
+        value = config.home.sessionVariables.BOARD_URL;
+        sensitive = false;
+      };
+      description = "Provider environment entries for the task board.";
+    };
+  };
 
-  home.packages = [
+  config.conao3.t3code.providerInstances.acp_devin = {
+    driver = "acpRegistry";
+    displayName = "Devin";
+    enabled = true;
+    config = {
+      source = "registry";
+      agentId = "devin";
+      commandPath = "/etc/profiles/per-user/conao/bin/devin";
+    };
+  };
+
+  config.home.packages = [
     t3codePackages.t3code
     t3codePackages.t3code-desktop
   ];
 
-  [REDACTED-SECRET-TOOL] = lib.mkIf isNixos {
-    defaultSopsFile = ../../[REDACTED-SECRETS]/secrets.yaml;
-    age.keyFile = "/home/conao/.config/[REDACTED-SECRET-TOOL]/age/keys.txt";
-
-    secrets = {
-      "cgpu-modal-api-key" = { };
-      "exa-api-key" = { };
-      "nexus-agent002-api-key" = { };
-      "boundless-agent001-api-key" = { };
-      "gcp-pick-model-decision-sa" = { };
-      "kaggle-api-token" = { };
-      "elevenlabs-api-key" = { };
-      "elevenlabs-gen-api-key" = { };
-      "fish-audio-api-key" = { };
-      "fish-audio-gen-api-key" = { };
-      "vercel-ai-gateway-key" = { };
-      "aws-conao3-billing-creds" = { };
-      "aws-[REDACTED]-billing-creds" = { };
-      "cgpu-modal-endpoint-qwen3-6-35b-a3b" = { };
-      "cgpu-modal-endpoint-qwen3-8-27b" = { };
-      "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" = { };
-    };
-
-    templates."cgpu-opencode-json" = {
-      mode = "0600";
-      path = "/home/conao/.config/cgpu/modal/opencode.json";
-      content = builtins.toJSON {
-        "$schema" = "https://opencode.ai/config.json";
-        agent = {
-          minimal = {
-            mode = "primary";
-            description = "Minimal system prompt without OpenCode's default CLI instructions";
-            prompt = "Answer the user's request directly and accurately. Use file and shell tools only when needed for the task.";
-          };
-        };
-        provider = {
-          "qwen3-6-35b-a3b-abliterated" =
-            cgpuProvider "cgpu-modal-endpoint-qwen3-6-35b-a3b-abliterated" "qwen3.6-35b-a3b-abliterated";
-          "qwen3-6-35b-a3b" = cgpuProvider "cgpu-modal-endpoint-qwen3-6-35b-a3b" "qwen3.6-35b-a3b";
-          "qwen3-8-27b" = cgpuProvider "cgpu-modal-endpoint-qwen3-8-27b" "qwen3.8-27b";
-        };
-      };
-    };
-  };
-
-  home.activation = {
-    # The decrypted secret paths are runtime paths, so they cannot be
-    # home.file sources. Link them into place after activation instead.
-    linkAgentSecrets = lib.mkIf isNixos (
-      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        $DRY_RUN_CMD mkdir -p /home/conao/.config/cgpu/modal /home/conao/.config/exa /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.config/[REDACTED-APP] /home/conao/.config/aws-billing /home/conao/.kaggle
-        $DRY_RUN_CMD chmod 0700 /home/conao/.config/nexus /home/conao/.config/boundless /home/conao/.config/gcp /home/conao/.config/elevenlabs /home/conao/.config/fish-audio /home/conao/.config/[REDACTED-APP] /home/conao/.config/aws-billing /home/conao/.kaggle
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."cgpu-modal-api-key".path
-        } /home/conao/.config/cgpu/modal/api-key
-        $DRY_RUN_CMD ln -sf ${config.[REDACTED-SECRET-TOOL].secrets."exa-api-key".path} /home/conao/.config/exa/key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."nexus-agent002-api-key".path
-        } /home/conao/.config/nexus/agent002.key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."boundless-agent001-api-key".path
-        } /home/conao/.config/boundless/agent001.key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."gcp-pick-model-decision-sa".path
-        } /home/conao/.config/gcp/pick-model-decision-sa.json
-        $DRY_RUN_CMD ln -sf ${config.[REDACTED-SECRET-TOOL].secrets."kaggle-api-token".path} /home/conao/.kaggle/access_token
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."elevenlabs-api-key".path
-        } /home/conao/.config/elevenlabs/api-key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."elevenlabs-gen-api-key".path
-        } /home/conao/.config/elevenlabs/gen-api-key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."fish-audio-api-key".path
-        } /home/conao/.config/fish-audio/api-key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."fish-audio-gen-api-key".path
-        } /home/conao/.config/fish-audio/gen-api-key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."vercel-ai-gateway-key".path
-        } /home/conao/.config/[REDACTED-APP]/ai-gateway.key
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."aws-conao3-billing-creds".path
-        } /home/conao/.config/aws-billing/conao3.json
-        $DRY_RUN_CMD ln -sf ${
-          config.[REDACTED-SECRET-TOOL].secrets."aws-[REDACTED]-billing-creds".path
-        } /home/conao/.config/aws-billing/[REDACTED].json
-      ''
-    );
-
+  config.home.activation = {
     mergeT3Settings = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       ${t3SettingsMerge} "$HOME/.t3/userdata/settings.json" ${t3SettingsOps} ${t3SettingsSeedFile}
     '';

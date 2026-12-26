@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  inputs,
   ...
 }:
 
@@ -15,10 +14,8 @@
     ./kill-orphan.nix
     ./memory.nix
     ./portless.nix
-    ./secrets.nix
     ./tmux-server.nix
     ./workstation.nix
-    (inputs.[REDACTED-REPO] + "/nixos/substituters.nix")
   ];
 
   system.stateVersion = "24.11";
@@ -245,7 +242,6 @@
 
   users.users.conao = {
     isNormalUser = true;
-    [REDACTED-PASSWORD-OPT] = "[REDACTED-HASH]";
     shell = pkgs.zsh;
     extraGroups = [
       # keep-sorted start

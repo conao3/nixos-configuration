@@ -554,7 +554,6 @@
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
-    <a href="https://console.cloud.google.com/billing/[REDACTED-GCP];organizationId=[REDACTED-GCP]" target="_blank" rel="noopener">GCP クレジット ↗</a>
     <a href="https://gemini.google.com/usage" target="_blank" rel="noopener">Gemini アプリ ↗</a>
     <a href="https://notebook.google.com/" target="_blank" rel="noopener">Gemini Notebook ↗</a>
     <a href="https://one.google.com/ai/activity" target="_blank" rel="noopener">Google AI クレジット ↗</a>
@@ -566,13 +565,11 @@
     <a href="https://modal.com/settings/conao3/usage" target="_blank" rel="noopener">Modal ↗</a>
     <a href="https://elevenlabs.io/app/subscription" target="_blank" rel="noopener">ElevenLabs ↗</a>
     <a href="https://fish.audio/app/billing/" target="_blank" rel="noopener">Fish Audio ↗</a>
-    <a href="https://appstoreconnect.apple.com/teams/[REDACTED-ASC]/xcode-cloud" target="_blank" rel="noopener">Xcode Cloud ↗</a>
     <a href="https://expo.dev/" target="_blank" rel="noopener">Expo ↗</a>
-    <a href="https://vercel.com/[REDACTED]-system/~/ai-gateway" target="_blank" rel="noopener">Vercel AI Gateway ↗</a>
     <a href="https://dashboard.exa.ai/billing" target="_blank" rel="noopener">Exa ↗</a>
     <a href="https://us-east-1.console.aws.amazon.com/billing/home#/budgets" target="_blank" rel="noopener">AWS Budgets ↗</a>
     <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare ↗</a>
-    <a href="https://conao-nixos-helios.[REDACTED-TAILNET].ts.net/" target="_blank" rel="noopener">Board ↗</a>
+    <span id="links"></span>
   </details>
   <script>
     const el = (id) => document.getElementById(id);
@@ -2165,7 +2162,19 @@
         historyCache.clear();
       }
     }
+    async function showLinks() {
+      const res = await fetch("links.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      for (const { label, url } of await res.json()) {
+        if (!String(url).startsWith("https://")) continue;
+        const link = document.createElement("a");
+        Object.assign(link, { href: url, target: "_blank", rel: "noopener", textContent: `${label} ↗` });
+        el("links").append(link, " ");
+      }
+    }
     if (deck.nodeType === 1) hydrate();
+    // The links are inside the closed details, so read them on the first opening.
+    el("links").closest?.("details").addEventListener("toggle", () => showLinks().catch(() => {}), { once: true });
     el("reload").onclick = () => refresh(true);
     window.addEventListener("pageshow", () => refresh());
     document.addEventListener("visibilitychange", () => {

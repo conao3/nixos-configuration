@@ -1,5 +1,6 @@
 import argparse
 import base64
+import contextlib
 import datetime
 import fcntl
 import functools
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from board_tasks import count_tasks
 from meters import monthly_period
+from settings import SETTINGS, path_setting, setting
 
 
 def now():
@@ -151,7 +153,7 @@ def ms(text):
 
 
 BOARD_HISTORY_PATH = Path.home() / ".local/share/board-history/history.json"
-BOARD_GIST_ID = "[REDACTED-GIST]"
+BOARD_GIST_ID = setting("gists", "board")
 
 
 def _recorded_board(path):
@@ -179,10 +181,10 @@ def fetch_board(history_path=BOARD_HISTORY_PATH, count=count_tasks, meter_path=N
             raise
         data, field = {"points": []}, "points"
     except FileNotFoundError:
-        try:
-            data = get("gh", "gist", "view", BOARD_GIST_ID, "--raw", "--filename", "board-history.json")
-        except (OSError, subprocess.SubprocessError):
-            data = {"history": []}
+        data = {"history": []}
+        if BOARD_GIST_ID:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                data = get("gh", "gist", "view", BOARD_GIST_ID, "--raw", "--filename", "board-history.json")
         field = "history"
     points = data.get(field) if isinstance(data, dict) else None
     if not isinstance(points, list):
@@ -611,7 +613,7 @@ def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
 
 
 SYSMON_LATEST_PATH = Path.home() / ".local/share/sysmon/latest.json"
-SYSMON_GIST_ID = "[REDACTED-GIST]"
+SYSMON_GIST_ID = setting("gists", "sysmon")
 SYSMON_KEYS = ("eosMem", "eosCpu", "heliosMem", "heliosCpu")
 
 
@@ -619,6 +621,8 @@ def fetch_sysmon(latest_path=SYSMON_LATEST_PATH):
     try:
         data = json.loads(latest_path.read_text())
     except FileNotFoundError:
+        if not SYSMON_GIST_ID:
+            raise
         data = get("gh", "gist", "view", SYSMON_GIST_ID, "--raw", "--filename", "sysmon.json")
     if not isinstance(data, dict) or not isinstance(data.get("updated_at"), str):
         raise ValueError("Invalid sysmon timestamp")
@@ -694,15 +698,14 @@ def api_json(url, key=None, body=None, headers=None):
         return json.load(response)
 
 
-GCP_SA_PATH = Path.home() / ".config/gcp/pick-model-decision-sa.json"
-GCP_PROJECT = "[REDACTED-GCP]"
-GCP_DATASET = "billing_export"
-GCP_TABLE = "gcp_billing_export_v1_[REDACTED-GCP]"
-GCP_LOCATION = "asia-northeast1"
+GCP_SA_PATH = path_setting("gcp", "service_account", "~/.config/gcp/pick-model-decision-sa.json")
+GCP_DATASET = setting("gcp", "dataset", "billing_export")
+GCP_TABLE = setting("gcp", "table")
+GCP_LOCATION = setting("gcp", "location", "US")
 GCP_INTERVAL_SECONDS = 55 * 60
-GCP_CREDIT_GRANT_JPY = 47159.0
-GCP_CREDIT_START = "2026-12-03T00:00:00Z"
-GCP_CREDIT_RESET = "2027-01-28T23:59:59Z"
+GCP_CREDIT_GRANT_JPY = float(setting("gcp", "credit_grant_jpy", 1))
+GCP_CREDIT_START = setting("gcp", "credit_start", "1970-01-01T00:00:00Z")
+GCP_CREDIT_RESET = setting("gcp", "credit_reset", "1970-01-31T00:00:00Z")
 GCP_CREDIT_PERIOD = ms(GCP_CREDIT_RESET) - ms(GCP_CREDIT_START)
 
 
@@ -749,7 +752,8 @@ def _b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-ASC_ENV_PATH = Path.home() / ".config/[REDACTED-APP]/eas.env"
+ASC_ENV_PATH = path_setting("app_store_connect", "env_file", "~/.config/app-store-connect/eas.env")
+ASC_KEY_DIR = setting("app_store_connect", "key_dir", "~/.config/app-store-connect/keys")
 ASC_API = "https://api.appstoreconnect.apple.com/v1"
 _P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
 _P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
@@ -835,7 +839,7 @@ def asc_access_token(env_path=ASC_ENV_PATH):
     if configured:
         path = Path(configured.replace("$HOME/", "~/").replace("${HOME}/", "~/")).expanduser()
     else:
-        path = Path.home() / ".config/[REDACTED-APP]/asc" / f"AuthKey_{key_id}.p8"
+        path = Path(ASC_KEY_DIR).expanduser() / f"AuthKey_{key_id}.p8"
     issued = int(time.time())
     header = _b64url(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}).encode())
     claims = _b64url(json.dumps({
@@ -931,10 +935,10 @@ def fetch_xcode_cloud(output, env_path=ASC_ENV_PATH, limit_hours=25.0):
     )}
 
 
-EAS_TOKEN_PATH = Path.home() / ".config/[REDACTED-APP]/expo-token"
+EAS_TOKEN_PATH = path_setting("expo", "token_file", "~/.config/expo/token")
 EAS_GRAPHQL_URL = "https://api.expo.dev/graphql"
 EAS_USER_AGENT = "llm-usage/1.0"
-EAS_ACCOUNT_NAME = "[REDACTED-ORG]"
+EAS_ACCOUNT_NAME = setting("expo", "account")
 EAS_IOS_BUILD_LIMIT = 15.0
 EAS_USAGE_QUERY = """
 query ExpoBuildUsage($accountName: String!, $date: DateTime!) {
@@ -1058,13 +1062,20 @@ def gcp_access_token(sa_path, scope="https://www.googleapis.com/auth/bigquery.re
         return json.load(response)["access_token"]
 
 
+def gcp_project(sa_path=GCP_SA_PATH):
+    return setting("gcp", "project") or json.loads(Path(sa_path).read_text())["project_id"]
+
+
 def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
+    if not GCP_TABLE:
+        raise ValueError("Missing GCP billing table")
     stamp = now()
+    project = gcp_project(sa_path)
     reset, period = calendar_month(stamp)
     credit = dict(time=stamp, reset=GCP_CREDIT_RESET, period=GCP_CREDIT_PERIOD,
                   left=100.0, remaining=GCP_CREDIT_GRANT_JPY, limit=GCP_CREDIT_GRANT_JPY)
     token = gcp_access_token(sa_path)
-    base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{GCP_PROJECT}"
+    base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}"
     try:
         api_json(f"{base}/datasets/{GCP_DATASET}/tables/{GCP_TABLE}", token)
     except urllib.error.HTTPError as exc:
@@ -1082,10 +1093,10 @@ def fetch_gcp(sa_path=GCP_SA_PATH, budget=5.0):
           COALESCE(SUM((SELECT COALESCE(SUM(c.amount), 0) FROM UNNEST(credits) c)
             / IF(currency = 'USD', 1.0, NULLIF(currency_conversion_rate, 0))), 0) AS credits_usd,
           (SELECT COALESCE(SUM(c.amount), 0)
-            FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`, UNNEST(credits) c
+            FROM `{project}.{GCP_DATASET}.{GCP_TABLE}`, UNNEST(credits) c
             WHERE c.type = 'PROMOTION'
               AND LOWER(COALESCE(c.full_name, c.name, '')) LIKE '%free trial%') AS free_trial_credits_jpy
-        FROM `{GCP_PROJECT}.{GCP_DATASET}.{GCP_TABLE}`
+        FROM `{project}.{GCP_DATASET}.{GCP_TABLE}`
         WHERE invoice.month = FORMAT_TIMESTAMP('%Y%m', CURRENT_TIMESTAMP(), 'UTC')
     """
     resp = api_json(f"{base}/queries", token, body={
@@ -1224,15 +1235,14 @@ def fetch_boundless(output):
     }
 
 
-VERCEL_AI_GATEWAY_KEY_PATH = Path.home() / ".config/[REDACTED-APP]/ai-gateway.key"
-AWS_CONAO3_CREDS_PATH = Path.home() / ".config/aws-billing/conao3.json"
-AWS_[REDACTED]_CREDS_PATH = Path.home() / ".config/aws-billing/[REDACTED].json"
+VERCEL_AI_GATEWAY_KEY_PATH = path_setting("vercel", "key_file", "~/.config/ai-gateway/key")
+AWS_CREDS_PATHS = {key: Path(path).expanduser() for key, path in SETTINGS.get("aws", {}).items()}
 
 CF_CONFIG_DIR = Path.home() / ".config/cloudflare/config"
 CF_GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql"
-CF_ACCOUNTS = (
-    ("Main", "personal", "[REDACTED-CF]", False),
-    ("Sub", "[REDACTED]", "[REDACTED-CF]", True),
+CF_ACCOUNTS = tuple(
+    (account["label"], account["profile"], account["account_id"], account.get("r2", False))
+    for account in SETTINGS.get("cloudflare", [])
 )
 CF_KEYS = ("cfWorkersMain", "cfWorkersSub", "cfR2Sub", "cfAiMain", "cfAiSub")
 
@@ -1814,22 +1824,23 @@ def write_split(output, state):
 
 
 def api_jobs(widget, output):
+    text = widget.read_text()
     sources = {
         name: gist
         for gist, name in re.findall(
             r"gist\.githubusercontent\.com/conao3/([a-f0-9]+)/raw/([a-z]+)-usage\.json",
-            widget.read_text(),
+            text,
         )
     }
-    names = ("claude", "codex", "devin", "muse", "antigravity")
+    names = ("claude", "codex", "devin", "muse", "antigravity") if text.strip() else ()
     if not set(names) <= sources.keys():
         raise ValueError("Missing usage widget sources")
     jobs = {(name,): lambda name=name: {name: read(name, sources[name])} for name in names}
     jobs[("boundlessRate", "boundlessBucket")] = lambda: fetch_boundless(output)
     jobs[("nexus", "nexusFiveHour")] = fetch_nexus
     jobs[("vercelGateway",)] = fetch_vercel_gateway
-    jobs[("awsPersonal",)] = lambda: fetch_aws_budget(AWS_CONAO3_CREDS_PATH, "awsPersonal")
-    jobs[("awsCompany",)] = lambda: fetch_aws_budget(AWS_[REDACTED]_CREDS_PATH, "awsCompany")
+    for key, path in AWS_CREDS_PATHS.items():
+        jobs[(key,)] = lambda path=path, key=key: fetch_aws_budget(path, key)
     for label, profile, account_id, include_r2 in CF_ACCOUNTS:
         kinds = ("Workers", "R2", "Ai") if include_r2 else ("Workers", "Ai")
         keys = tuple(f"cf{kind}{label}" for kind in kinds)
@@ -1904,7 +1915,7 @@ def refresh_meters(dashboard, keys, fetch):
 
 
 def export_data(dashboard):
-    """Rebuild data.json for readers of the old layout, such as [REDACTED-REPO]'s
+    """Rebuild data.json for readers of the old layout, such as an ACP bridge's
     Duet balance check. Only update_api calls this, so it has one writer."""
     output = dashboard / "data.json"
     items = {key: load_meter(dashboard / "meters", key, output) for key in sorted(ACTIVE_KEYS)}
@@ -2031,7 +2042,7 @@ def run_every(interval, actions, watch=lambda: None):
     raise SystemExit("A collector thread stopped")  # Let systemd restart the service.
 
 
-SYSMON_EOS = "conao@[REDACTED-TAILNET]"
+SYSMON_EOS = setting("sysmon", "eos", "conao-nixos-eos")
 SYSMON_POINTS = 360  # One hour of 10-second samples.
 SYSMON_WIDGET_POINTS = 60  # One hour of 1-minute samples in the Scriptable widget.
 SYSMON_PROBE = "head -n 1 /proc/stat; cat /proc/meminfo"
@@ -2162,6 +2173,8 @@ def write_sysmon(state_dir, latest):
 
 
 def publish_sysmon(content):
+    if not SYSMON_GIST_ID:
+        return
     try:
         subprocess.run(
             ["gh", "api", "-X", "PATCH", f"/gists/{SYSMON_GIST_ID}", "--input", "-"],

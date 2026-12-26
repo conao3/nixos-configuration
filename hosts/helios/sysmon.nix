@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   ...
 }:
@@ -9,10 +10,13 @@ let
       ./usage/board_tasks.py
       ./usage/collect.py
       ./usage/meters.py
+      ./usage/settings.py
     ];
   };
 in
 {
+  imports = [ ./usage/options.nix ];
+
   # Samples helios and eos every 10 seconds for the usage dashboard, and updates
   # the Gist of the Scriptable System Monitor widget once a minute.
   systemd.user.services.sysmon-publish = {
@@ -23,6 +27,7 @@ in
       pkgs.gh
       pkgs.openssh
     ];
+    environment.LLM_USAGE_CONFIG = "${config.conao3.llmUsageDashboard.settingsFile}";
     serviceConfig = {
       Type = "simple";
       Restart = "always";

@@ -17,6 +17,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+# The ids and accounts of the example file stand in for the real ones.
+os.environ["LLM_USAGE_CONFIG"] = str(Path(__file__).with_name("config.example.toml"))
+
 import history
 import board_tasks
 import collect
@@ -299,7 +302,7 @@ class NotebookTests(unittest.TestCase):
             notebook()
         read.assert_called_once()
         url, script = read.call_args.args
-        self.assertEqual(url, "https://notebook.google.com/notebook/[REDACTED-NOTEBOOK]"
+        self.assertEqual(url, "https://notebook.google.com/notebook/00000000-0000-0000-0000-000000000000"
                          "?authuser=agent%40example.com&hl=ja")
         self.assertIn(email.return_value, script)
 
@@ -506,6 +509,13 @@ class ApiTests(unittest.TestCase):
         self.api.side_effect = HTTPError("url", 403, "denied", {}, None)
         with self.assertRaises(HTTPError):
             collect.fetch_gcp()
+
+    def test_gcp_project_comes_from_the_service_account(self):
+        account = self.root / "sa.json"
+        account.write_text('{"project_id": "from-account"}')
+        self.assertEqual(collect.gcp_project(account), "example-project")
+        with patch.dict(collect.SETTINGS, {"gcp": {}}):
+            self.assertEqual(collect.gcp_project(account), "from-account")
 
     @patch("collect.gcp_access_token", return_value="token")
     def test_gcp_query(self, token):
@@ -875,7 +885,7 @@ class XcodeCloudTests(unittest.TestCase):
             return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
         env = self.root / "eas.env"
-        key = self.root / ".config/[REDACTED-APP]/asc/AuthKey_test.p8"
+        key = self.root / ".config/app-store-connect/keys/AuthKey_test.p8"
         key.parent.mkdir(parents=True)
         key.write_text(self.pem())
         (self.root / "custom.p8").write_text(self.pem(False))
@@ -1046,7 +1056,7 @@ class EasBuildTests(unittest.TestCase):
         self.assertEqual(result["easBuildIos"]["left"], 100.0)
         self.api.return_value = self.response(builds=[])
         collect.fetch_eas_build(token_path=self.token)
-        self.assertEqual(self.api.call_args.kwargs["body"]["variables"]["accountName"], "[REDACTED-ORG]")
+        self.assertEqual(self.api.call_args.kwargs["body"]["variables"]["accountName"], "example-org")
 
     def test_missing_token_and_http_or_graphql_errors(self):
         with self.assertRaises(OSError):
@@ -1327,7 +1337,7 @@ class CloudflareTests(unittest.TestCase):
             for day in range(1, 7)
         ]
         with patch("collect.api_json", return_value=self.account(40000, 5000.0, r2)) as api:
-            samples = collect.fetch_cloudflare_account("Sub", "[REDACTED]", "acct-sub", True)
+            samples = collect.fetch_cloudflare_account("Sub", "work", "acct-sub", True)
         self.assertIn("r2StorageAdaptiveGroups", api.call_args.args[2]["query"])
         self.assertEqual(samples["cfWorkersSub"], dict(
             time=self.stamp, reset=self.midnight, period=86400000,
@@ -1342,7 +1352,7 @@ class CloudflareTests(unittest.TestCase):
     @patch("collect.cf_access_token", return_value="tok")
     def test_empty_datasets_report_full_quotas(self, token):
         with patch("collect.api_json", return_value=self.account()):
-            samples = collect.fetch_cloudflare_account("Sub", "[REDACTED]", "acct-sub", True)
+            samples = collect.fetch_cloudflare_account("Sub", "work", "acct-sub", True)
         self.assertEqual(samples["cfWorkersSub"]["left"], 100.0)
         self.assertEqual(samples["cfWorkersSub"]["remaining"], 100000)
         self.assertEqual(samples["cfAiSub"]["left"], 100.0)
@@ -2351,7 +2361,7 @@ class MeterFileTests(unittest.TestCase):
         self.assertEqual(self.read("claude")["history"], [[self.at, 50, None]])
         self.assertEqual(self.read("codex"), self.sample(error=True))
         self.assertEqual(self.read("muse"), self.sample(error=True))
-        # [REDACTED-REPO] still reads the Duet balance from data.json.
+        # The ACP bridge still reads the Duet balance from data.json.
         exported = json.loads(self.legacy.read_text())
         self.assertEqual(set(exported), {"at", "items"})
         self.assertEqual(exported["items"], {p.stem: self.read(p.stem) for p in self.meters.glob("*.json")})
@@ -2722,7 +2732,7 @@ class SysmonTests(unittest.TestCase):
     def test_publish_payload(self, run):
         collect.publish_sysmon("content")
         self.assertEqual(run.call_args.args[0][:5],
-                         ["gh", "api", "-X", "PATCH", "/gists/[REDACTED-GIST]"])
+                         ["gh", "api", "-X", "PATCH", f"/gists/{collect.SYSMON_GIST_ID}"])
         self.assertEqual(json.loads(run.call_args.kwargs["input"]),
                          {"files": {"sysmon.json": {"content": "content"}}})
         self.assertTrue(run.call_args.kwargs["timeout"] < 60)

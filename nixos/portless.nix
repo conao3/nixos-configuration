@@ -1,13 +1,12 @@
 {
+  config,
+  lib,
   pkgs,
   ...
 }:
 let
+  cfg = config.services.portless;
   portlessPackage = pkgs.callPackage ../pkgs/portless.nix { };
-
-  # [REDACTED-CLIENT] の開発環境 (k3s) の traefik の web NodePort。Service を作り直して番号が変わったら合わせる:
-  # kubectl -n traefik get svc traefik -o jsonpath='{.spec.ports[?(@.name=="web")].nodePort}'
-  [REDACTED-CLIENT]TraefikWebPort = 30868;
 
   localhostListen = [
     {
@@ -21,10 +20,18 @@ let
   ];
 in
 {
-  # 80 番は portless ではなく nginx が受ける。[REDACTED-CLIENT] はリポジトリの手順どおり http のまま traefik へ渡し
-  # (https にすると React Router の CSRF 検査や OIDC の http の redirect_uri と合わない)、
-  # それ以外のホストは portless の https へリダイレクトする。
-  services.nginx = {
+  options.services.portless.caCertificate = lib.mkOption {
+    type = lib.types.nullOr lib.types.path;
+    default = null;
+    description = ''
+      CA certificate that the system trusts and portless signs with. The matching key belongs at
+      /home/conao/.portless/ca-key.pem. Without a certificate, portless creates its own CA there.
+    '';
+  };
+
+  # 80 番は portless ではなく nginx が受け、portless の https へリダイレクトする。
+  # http のまま開発サーバーへ渡すホストは virtualHosts に足す。
+  config.services.nginx = {
     enable = true;
     virtualHosts."localhost-https-redirect" = {
       default = true;
@@ -32,44 +39,23 @@ in
       listen = localhostListen;
       locations."/".return = "302 https://$host$request_uri";
     };
-    virtualHosts."[REDACTED-CLIENT].localhost" = {
-      serverAliases = [ "*.[REDACTED-CLIENT].localhost" ];
-      listen = localhostListen;
-      locations."/" = {
-        proxyPass = "http://127.0.0.1:${toString [REDACTED-CLIENT]TraefikWebPort}";
-        proxyWebsockets = true;
-        extraConfig = ''
-          proxy_set_header Host $host;
-          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_set_header X-Forwarded-Proto $scheme;
-          proxy_buffering off;
-          proxy_read_timeout 1h;
-          client_max_body_size 0;
-        '';
-      };
-    };
   };
 
-  [REDACTED-SECRET-TOOL].secrets.portless-ca-key = {
-    owner = "conao";
-    group = "users";
-    mode = "0600";
-    path = "/home/conao/.portless/ca-key.pem";
-  };
+  config.security.pki.certificateFiles = lib.optional (cfg.caCertificate != null) cfg.caCertificate;
 
-  security.pki.certificateFiles = [ ../[REDACTED-SECRETS]/portless-ca.crt ];
-
-  system.activationScripts.portless-state = ''
+  config.system.activationScripts.portless-state = ''
     mkdir -p /home/conao/.portless
     chown conao:users /home/conao/.portless
     chmod 755 /home/conao/.portless
-    cp -f ${../[REDACTED-SECRETS]/portless-ca.crt} /home/conao/.portless/ca.pem
-    chown conao:users /home/conao/.portless/ca.pem
-    chmod 644 /home/conao/.portless/ca.pem
+    ${lib.optionalString (cfg.caCertificate != null) ''
+      cp -f ${cfg.caCertificate} /home/conao/.portless/ca.pem
+      chown conao:users /home/conao/.portless/ca.pem
+      chmod 644 /home/conao/.portless/ca.pem
+    ''}
     ${pkgs.findutils}/bin/find /home/conao/.portless -mindepth 1 ! -name 'ca-key.pem' -exec chown conao:users {} +
   '';
 
-  systemd.services.portless-proxy = {
+  config.systemd.services.portless-proxy = {
     description = "Portless HTTPS proxy (port 443)";
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" ];

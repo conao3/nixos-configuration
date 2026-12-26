@@ -1,4 +1,5 @@
 {
+  config,
   inputs,
   lib,
   pkgs,
@@ -8,9 +9,7 @@
 let
   dsh = inputs.llm-agents.packages.${system}.dsh.override { nodejs = pkgs.nodejs_24; };
 
-  publicOrigin = "https://conao-nixos-helios.[REDACTED-TAILNET].ts.net:3080";
-  publicAuthority = "conao-nixos-helios.[REDACTED-TAILNET].ts.net:3080";
-  allowedTailscaleLogin = "conao3@gmail.com";
+  cfg = config.conao3.deepseekHarness;
 
   tailscaleAuthPlugin = pkgs.writeText "dsh-tailscale-auth.mjs" ''
     export const name = "tailscale-auth";
@@ -40,7 +39,7 @@ let
           name: ${tailscaleAuthPlugin}
           config:
             allowedLogins:
-              - ${allowedTailscaleLogin}
+              - ${cfg.allowedLogin}
   '';
 
   seedPatch = pkgs.writeText "deepseek-harness-web-cordis.patch.yml" ''
@@ -88,14 +87,14 @@ let
 
   service = pkgs.writeShellScript "deepseek-harness" ''
     set -euo pipefail
-    export BOUNDLESS_API_KEY="$(< "$HOME/.config/boundless/agent001.key")"
+    export BOUNDLESS_API_KEY="$(< "${cfg.keyFile}")"
     exec ${lib.getExe dsh} --profile web \
       --patch ${tailscaleAuthPatch} \
       --host 127.0.0.1 \
       --port 3080 \
       --no-open \
-      --public-url ${publicOrigin}/ \
-      --trusted-host ${publicAuthority}
+      --public-url https://${cfg.publicAuthority}/ \
+      --trusted-host ${cfg.publicAuthority}
   '';
 
   runtimePath = lib.makeBinPath [
@@ -108,11 +107,30 @@ let
   ];
 in
 {
-  home.packages = [ dsh ];
+  options.conao3.deepseekHarness = {
+    publicAuthority = lib.mkOption {
+      type = lib.types.str;
+      default = "localhost:3080";
+      example = "host.example.ts.net:3080";
+      description = "Host and port of the HTTPS URL that the browser opens.";
+    };
+    allowedLogin = lib.mkOption {
+      type = lib.types.str;
+      default = "nobody@example.com";
+      description = "Tailscale login that owns the harness.";
+    };
+    keyFile = lib.mkOption {
+      type = lib.types.str;
+      default = "$HOME/.config/boundless/api.key";
+      description = "File with the Boundless API key. The service shell expands $HOME.";
+    };
+  };
+
+  config.home.packages = [ dsh ];
 
   # DeepSeek Harness Web UI。127.0.0.1:3080 で待ち、tailnet へは `tailscale serve --bg --https=3080 http://127.0.0.1:3080` を
   # 一度実行して出す。Tailscale Serve が付与する `Tailscale-User-Login` で自動認証するため、トークン URL なしでそのまま開ける
-  home.activation.deepseekHarnessSeed = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
+  config.home.activation.deepseekHarnessSeed = lib.mkIf pkgs.stdenv.hostPlatform.isLinux (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       patch="$HOME/.dsh/profiles/web/cordis.patch.yml"
       $DRY_RUN_CMD ${pkgs.coreutils}/bin/mkdir -p "$(${pkgs.coreutils}/bin/dirname "$patch")"
@@ -123,7 +141,7 @@ in
     ''
   );
 
-  systemd.user.services.deepseek-harness = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+  config.systemd.user.services.deepseek-harness = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     Unit = {
       Description = "DeepSeek Harness Web UI (Tailscale Serve :3080)";
       After = [ "network-online.target" ];

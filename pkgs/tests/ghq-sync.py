@@ -95,6 +95,15 @@ sys.exit(subprocess.call(['sh', '-c', sys.argv[-1]]))
     result = run(binary, "-j2", "--connect-timeout=4", "--fetch-retries=0")
     assert "all repositories are up to date" in result.stdout
     assert "ConnectTimeout=4" in (root / "ssh-args").read_text()
+    # No repository of these owners, so ssh is not called.
+    (root / "ssh-args").write_text("")
+    env["GHQ_SYNC_OWNERS"] = "nobody,nobody-else"
+    run(binary, "--fetch-retries=0", expected=1)
+    assert (root / "ssh-args").read_text() == ""
+    env["GHQ_SYNC_OWNERS"] = "nobody,conao3"
+    run(binary, "--fetch-retries=0")
+    assert (root / "ssh-args").read_text() != ""
+    del env["GHQ_SYNC_OWNERS"]
     (root / "failures").write_text("1")
     assert "FETCH-FAIL" in run(binary, "--jobs=2", "--fetch-retries=0", expected=1).stdout
     second = repo.parent / "second"

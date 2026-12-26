@@ -7,14 +7,6 @@
 
     ignores = import ./ignore.nix;
 
-    includes = [
-      {
-        condition = "gitdir:~/ghq/github.com/[REDACTED-CLIENT]/";
-        contents.user.name = "Naoya Yamashita";
-        contents.user.email = "[REDACTED-HOST]";
-      }
-    ];
-
     settings = {
       user = {
         name = "conao3";

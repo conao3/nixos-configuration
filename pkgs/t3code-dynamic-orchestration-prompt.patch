@@ -121,7 +121,7 @@ index b74868c574..745ee5ed0a 100644
 +    const home = NodeOS.homedir();
 +    signatures.push(
 +      statSignature(
-+        NodePath.join(home, "ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/model-routes.toml"),
++        NodePath.join(home, ".config/pick-model/model-routes.toml"),
 +      ),
 +    );
 +    signatures.push(statSignature(NodePath.join(home, ".t3/userdata/settings.json")));

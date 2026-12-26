@@ -2,7 +2,7 @@
 """Cross-provider media generation and local processing CLI + stdio MCP server.
 
 Zero external dependencies (Python 3 standard library only). Uses Vercel AI Gateway
-(~/.config/[REDACTED-APP]/ai-gateway.key) for voice/TTS, sound effects, music, image
+(~/.config/ai-gateway/key) for voice/TTS, sound effects, music, image
 generation, and audio transcription, plus local ffmpeg/ImageMagick/speak for
 zero-cost audio mixing, image post-processing, and offline TTS.
 """
@@ -36,7 +36,7 @@ SUPPORTED_PROTOCOL_VERSIONS = {
 
 GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh"
 GATEWAY_PROTOCOL_VERSION = "0.0.1"
-DEFAULT_KEY_FILE = pathlib.Path("~/.config/[REDACTED-APP]/ai-gateway.key")
+DEFAULT_KEY_FILE = pathlib.Path("~/.config/ai-gateway/key")
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io"
 DEFAULT_ELEVENLABS_KEY_FILE = pathlib.Path("~/.config/elevenlabs/gen-api-key")
 FISH_AUDIO_BASE_URL = "https://api.fish.audio"

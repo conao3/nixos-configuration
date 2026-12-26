@@ -3,18 +3,41 @@
   lib,
   system,
   inputs,
+  config,
   osConfig ? null,
   ...
 }:
+let
+  cfg = config.conao3;
+in
 {
+  options.conao3 = {
+    agentEffective.tokenDirs = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "More directories of ~/.config whose *-token files agent-effective names in its output.";
+    };
+    firefox.extraCertificates = lib.mkOption {
+      type = lib.types.listOf lib.types.path;
+      default = [ ];
+      description = "CA certificates that the Firefox policy installs.";
+    };
+    ghqSync.owners = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      default = [ "conao3" ];
+      description = "Owners that ghq-sync syncs without --owner and GHQ_SYNC_OWNERS.";
+    };
+  };
+
   # https://search.nixos.org/packages?channel=24.11
-  home.packages =
+  config.home.packages =
     let
       agent-effective = pkgs.writeShellScriptBin "agent-effective" ''
+        ${lib.optionalString (cfg.agentEffective.tokenDirs != [ ])
+          ''export AGENT_EFFECTIVE_TOKEN_DIRS="''${AGENT_EFFECTIVE_TOKEN_DIRS-${lib.concatStringsSep ":" cfg.agentEffective.tokenDirs}}"''
+        }
         exec ${pkgs.python3}/bin/python3 ${../pkgs/agent-effective.py} "$@"
       '';
-      [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
-      [REDACTED-REPO] = inputs.[REDACTED-REPO].packages.${system}.default;
       brave = pkgs.callPackage ../pkgs/brave { };
       cf = pkgs.symlinkJoin {
         name = "cf";
@@ -35,7 +58,6 @@
       comma = pkgs.callPackage ../pkgs/comma.nix {
         inherit (inputs.nix-index-database.packages.${system}) comma-with-db;
       };
-      cwire = inputs.cwire.packages.${system}.default;
       devin-cli = pkgs.callPackage ../pkgs/yolo-flag.nix { } {
         package = pkgs.callPackage ../pkgs/devin-cli.nix { };
         flags = [
@@ -47,10 +69,14 @@
       };
       cosense-cli = pkgs.callPackage ../pkgs/cosense-cli.nix { src = inputs.cosense-cli; };
       document-packet = inputs.document-packet.packages.${system}.default;
-      firefox = pkgs.firefox.override {
-        extraPolicies.Certificates.Install = [ "${../[REDACTED-SECRETS]/portless-ca.crt}" ];
-      };
-      ghq-sync = pkgs.callPackage ../pkgs/ghq-sync.nix { };
+      firefox =
+        if cfg.firefox.extraCertificates == [ ] then
+          pkgs.firefox
+        else
+          pkgs.firefox.override {
+            extraPolicies.Certificates.Install = map (path: "${path}") cfg.firefox.extraCertificates;
+          };
+      ghq-sync = pkgs.callPackage ../pkgs/ghq-sync.nix { defaultOwners = cfg.ghqSync.owners; };
       latest-model = pkgs.writeShellScriptBin "latest-model" ''
         exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/latest-model.py" "$@"
       '';
@@ -68,9 +94,6 @@
             ];
       };
       rec-screen = pkgs.callPackage ../pkgs/rec-screen.nix { };
-      [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.cli;
-      [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.cli;
-      [REDACTED-APP] = inputs.[REDACTED-APP].packages.${system}.default;
       speak = pkgs.callPackage ../pkgs/speak.nix { };
       voice-type = pkgs.callPackage ../pkgs/voice-type.nix { };
       x-search = inputs.x-search.packages.${system}.default;
@@ -120,8 +143,6 @@
       commonPackages = with pkgs; [
         # keep-sorted start
         agent-effective
-        [REDACTED-REPO]
-        [REDACTED-REPO]
         babashka
         bottom
         cf
@@ -134,7 +155,6 @@
         comma
         coreutils
         cosense-cli
-        cwire
         dev
         dev-stop
         devenv
@@ -173,9 +193,6 @@
         rar
         rlwrap
         ruby
-        [REDACTED-APP]
-        [REDACTED-APP]
-        [REDACTED-APP]
         sqldef
         sqlite
         ssm-session-manager-plugin

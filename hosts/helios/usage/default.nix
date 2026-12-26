@@ -1,9 +1,14 @@
-{ pkgs, inputs, ... }:
+{
+  config,
+  pkgs,
+  inputs,
+  ...
+}:
 let
-  cwire = inputs.cwire.packages.${pkgs.stdenv.hostPlatform.system}.default;
-  widget = pkgs.writeText "usage-widget.js" (
-    builtins.readFile "${inputs.[REDACTED-REPO]}/widgets/usage-widget.js"
-  );
+  cfg = config.conao3.llmUsageDashboard;
+  widget = if cfg.widgetFile != null then cfg.widgetFile else pkgs.emptyFile;
+  links = pkgs.writeText "links.json" (builtins.toJSON (cfg.settings.links or [ ]));
+  environment.LLM_USAGE_CONFIG = "${cfg.settingsFile}";
   usage = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
@@ -11,6 +16,7 @@ let
       ./browser-intervals.toml
       ./collect.py
       ./meters.py
+      ./settings.py
       ./serve.py
       ./index.html
     ];
@@ -19,6 +25,8 @@ let
   collect = "${pkgs.python3}/bin/python3 ${usage}/collect.py";
 in
 {
+  imports = [ ./options.nix ];
+
   systemd.user.services.llm-usage-serve = {
     description = "Serve the AI usage dashboard at /usage/ on the tailnet";
     wantedBy = [ "default.target" ];
@@ -26,7 +34,10 @@ in
     serviceConfig = {
       Restart = "on-failure";
       RestartSec = "30s";
-      ExecStartPre = "${pkgs.coreutils}/bin/install -Dm644 ${usage}/index.html ${dashboard}/index.html";
+      ExecStartPre = [
+        "${pkgs.coreutils}/bin/install -Dm644 ${usage}/index.html ${dashboard}/index.html"
+        "${pkgs.coreutils}/bin/install -Dm644 ${links} ${dashboard}/links.json"
+      ];
       ExecStart = "${pkgs.python3}/bin/python3 ${usage}/serve.py --bind 127.0.0.1 --port 18765 --directory ${dashboard}";
       ExecStartPost = "${pkgs.tailscale}/bin/tailscale serve --bg --https=8765 --set-path=/usage/ http://127.0.0.1:18765";
     };
@@ -36,11 +47,8 @@ in
     description = "Collect Board tasks (10s), T3 Code threads (10s), Pick Model routes (10s), and Dots queue status (60s)";
     wantedBy = [ "default.target" ];
     unitConfig.ConditionUser = "conao";
-    # Only a remote Dots queue runs cwire, which reaches it over ssh.
-    path = [
-      cwire
-      pkgs.openssh
-    ];
+    inherit environment;
+    path = cfg.extraPath ++ [ pkgs.openssh ];
     serviceConfig = {
       Type = "simple";
       Restart = "always";
@@ -50,6 +58,7 @@ in
   };
 
   systemd.user.services.llm-usage-refresh = {
+    inherit environment;
     description = "Collect AI quotas from Gists and provider APIs";
     unitConfig.ConditionUser = "conao";
     path = [
@@ -73,6 +82,7 @@ in
   };
 
   systemd.user.services.llm-usage-browser = {
+    inherit environment;
     description = "Collect AI quotas from signed-in browser pages";
     unitConfig.ConditionUser = "conao";
     path = [ inputs.chrome-devtools.packages.${pkgs.stdenv.hostPlatform.system}.default ];
@@ -92,6 +102,7 @@ in
   };
 
   systemd.user.services.llm-usage-gcp = {
+    inherit environment;
     description = "Collect GCP billing";
     unitConfig.ConditionUser = "conao";
     serviceConfig = {

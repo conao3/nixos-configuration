@@ -9,6 +9,7 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -24,6 +25,11 @@ assert SPEC is not None and SPEC.loader is not None
 pick_model = importlib.util.module_from_spec(SPEC)
 sys.modules["pick_model"] = pick_model
 SPEC.loader.exec_module(pick_model)
+
+PROMPT_CONFIG = '''
+advisor = "Advisor: run `cwire gemini send-message --text file:///dev/stdin`."
+memory = "`example-memory`"
+'''
 
 SAMPLE_ROUTES = """# sample routes
 [[route]]
@@ -277,6 +283,8 @@ class PickModelTest(unittest.TestCase):
         self.routes_path = self.root / "pkgs" / "pick-model" / "model-routes.toml"
         self.routes_path.parent.mkdir(parents=True)
         self.routes_path.write_text(SAMPLE_ROUTES, encoding="utf-8")
+        self.prompt_path = self.root / "prompt.toml"
+        self.prompt_path.write_text(PROMPT_CONFIG, encoding="utf-8")
         self.last_path = self.root / "state" / "last.json"
         self.route_history_path = self.root / "state" / "route-history.jsonl"
         self.t3_dir = self.root / ".t3"
@@ -373,6 +381,7 @@ class PickModelTest(unittest.TestCase):
 
         self.patchers = [
             mock.patch.object(pick_model, "ROUTES", self.routes_path),
+            mock.patch.object(pick_model, "PROMPT_CONFIG", self.prompt_path),
             mock.patch.object(pick_model, "LAST", self.last_path),
             mock.patch.object(pick_model, "ROUTE_HISTORY", self.route_history_path),
         ]
@@ -1058,8 +1067,7 @@ class PickModelTest(unittest.TestCase):
 
         available = pick_model.render_prompt(routes=gemini_routes(), now=now)
         self.assertIn(
-            "cwire gemini send-message --profile conao3 --model carbon --thinking high"
-            " --wait-seconds 300 --text file:///dev/stdin",
+            "cwire gemini send-message --text file:///dev/stdin",
             available,
         )
         self.assertNotIn("Currently unavailable", available)
@@ -1090,7 +1098,7 @@ class PickModelTest(unittest.TestCase):
             now=now,
         )
         self.assertIn(
-            "cwire gemini send-message --profile conao3 --model carbon --thinking high",
+            "cwire gemini send-message --text file:///dev/stdin",
             recovered,
         )
         self.assertNotIn("Currently unavailable", recovered)
@@ -1262,7 +1270,7 @@ class PickModelTest(unittest.TestCase):
         self.assertEqual(routes["proofread-gemini"]["status"], "available")
 
     def test_resolve_maps_cwire_gemini_thinking_option(self) -> None:
-        # [REDACTED-REPO] exposes ACP config options "mode" and "thinking"; T3 mirrors
+        # The cwire ACP bridge exposes ACP config options "mode" and "thinking"; T3 mirrors
         # the thought_level option as a reasoning optionDescriptor, which
         # pick-model must map to delegate options without code changes.
         write_json(
@@ -1325,7 +1333,7 @@ class PickModelTest(unittest.TestCase):
         local = ["/test/bin/ghq-sync", f"--repo={self.root}"]
         peer = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "conao-nixos-helios",
-            "ghq-sync", '--repo="$HOME/ghq/github.com/conao3/nixos-configuration"',
+            "ghq-sync", f'--repo="$HOME"/{self.root.name}',
         ]
         run_git = subprocess.run
         sync_commands = []
@@ -1341,6 +1349,7 @@ class PickModelTest(unittest.TestCase):
         with (
             mock.patch.object(pick_model.shutil, "which", return_value=local[0]),
             mock.patch.object(pick_model.socket, "gethostname", return_value="conao-nixos-eos"),
+            mock.patch.object(pick_model.pathlib.Path, "home", return_value=self.root.parent),
             mock.patch.object(pick_model.subprocess, "run", side_effect=run),
         ):
             stdout, stderr = self.run_command("prefer", "claude", "--t3-dir", str(self.t3_dir), "--class", "opus")
@@ -1367,12 +1376,10 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
         self.assertIn(
-            "cwire gemini send-message --profile conao3 --model carbon --thinking high"
-            " --wait-seconds 300",
+            "Advisor: run `cwire gemini send-message --text file:///dev/stdin`.",
             rendered,
         )
-        self.assertIn("omit `--thinking` then because Gemini Task has no thinking level selector", rendered)
-        self.assertIn("--mode task", rendered)
+        self.assertIn("never copy model names or versions into `example-memory`", rendered)
         self.assertNotIn('"providerInstanceId": "codex_agent001"', rendered)
         self.assertNotIn('"model": "gpt-6.2-sol"', rendered)
         self.assertIn("model-routes.toml", rendered)
@@ -1384,6 +1391,42 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("doc-office", rendered)
         self.assertIn("media-tools", rendered)
         self.assertIn("t3-media", rendered)
+
+    def test_prompt_without_personal_lines(self) -> None:
+        self.prompt_path.unlink()
+        rendered = pick_model.render_prompt(t3_dir=self.t3_dir)
+        self.assertNotIn("cwire", rendered)
+        self.assertIn("into shared notes)", rendered)
+
+    def test_decision_endpoint_uses_the_service_account_project(self) -> None:
+        account = self.root / "sa.json"
+        account.write_text('{"project_id": "from-account"}', encoding="utf-8")
+        config = {**pick_model.API_ENDPOINTS["vertex-decision"], "key_file": str(account)}
+        with mock.patch.dict(pick_model.os.environ):
+            pick_model.os.environ.pop("PICK_MODEL_GCP_PROJECT", None)
+            self.assertIn("/projects/from-account/locations/", pick_model.api_endpoint(config))
+            pick_model.os.environ["PICK_MODEL_GCP_PROJECT"] = "from-env"
+            self.assertIn("/projects/from-env/locations/", pick_model.api_endpoint(config))
+
+    def test_route_table_follows_a_symlink_and_a_missing_table_is_an_error(self) -> None:
+        link = self.root / "home" / ".config" / "pick-model" / "model-routes.toml"
+        env = {**os.environ, "HOME": str(self.home_dir)}
+        env.pop("PICK_MODEL_ROUTES", None)
+        command = [sys.executable, pick_model.__file__, "list"]
+        missing = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("model-routes.example.toml", missing.stderr)
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.routes_path)
+        subprocess.run([*command[:2], "prefer", "claude", "--class", "opus", "--no-sync", "--t3-dir", str(self.t3_dir)],
+                       env=env, capture_output=True, check=True)
+        self.assertTrue(link.is_symlink())
+        self.assertNotEqual(self.routes_path.read_text(encoding="utf-8"), SAMPLE_ROUTES)
+
+    def test_example_routes_are_valid(self) -> None:
+        path = pathlib.Path(pick_model.__file__).with_name("model-routes.example.toml")
+        _, errors = pick_model.validate_routes(pick_model.tomllib.loads(path.read_text(encoding="utf-8"))["route"])
+        self.assertEqual(errors, [])
 
     def test_route_selects_class_and_effort_via_decision_api(self) -> None:
         routes = pick_model.load()

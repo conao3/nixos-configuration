@@ -7,6 +7,8 @@
   parallel,
   ghq,
   openssh,
+  lib,
+  defaultOwners ? [ "conao3" ],
 }:
 
 writeShellScriptBin "ghq-sync" ''
@@ -20,7 +22,8 @@ writeShellScriptBin "ghq-sync" ''
     -h, --help            show this help message and exit
     -o OWNER, --owner=OWNER
                           sync the repositories of OWNER; may be given more
-                          than once (default: conao3, [REDACTED-ORG])
+                          than once (default: the comma-separated
+                          GHQ_SYNC_OWNERS, or ${lib.concatStringsSep ", " defaultOwners})
     --repo=PATH           sync only the repository at PATH
     -j N, --jobs=N        concurrent repositories (default: 8)
     --connect-timeout=N   SSH connection timeout in seconds (default: 10)
@@ -216,7 +219,9 @@ writeShellScriptBin "ghq-sync" ''
     exit 0
   fi
 
-  [ "''${#owners[@]}" -gt 0 ] || owners=(conao3 [REDACTED-ORG])
+  if [ "''${#owners[@]}" -eq 0 ]; then
+    IFS=, read -ra owners <<< "''${GHQ_SYNC_OWNERS:-${lib.concatStringsSep "," defaultOwners}}"
+  fi
 
   log_dir="''${XDG_CACHE_HOME:-$HOME/.cache}/ghq-sync"
   ${coreutils}/bin/mkdir -p "$log_dir"

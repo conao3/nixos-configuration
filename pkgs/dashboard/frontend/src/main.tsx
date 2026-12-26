@@ -207,30 +207,6 @@ const PORT_CATALOG: PortCatalogEntry[] = [
     checkCurrentHostStatus: true,
   },
   {
-    id: "contextforge-mcp-gateway",
-    port: "4444",
-    name: "IBM ContextForge MCP Gateway",
-    group: "helios",
-    state: "local",
-    purpose: "Centralized MCP gateway and virtual server router exposed via Cloudflare Tunnel at https://[REDACTED-ENDPOINT] (nginx front on :4444 -> ContextForge :4446).",
-    source: "hosts/helios/contextforge.nix",
-    access: "http://127.0.0.1:4444/admin (public: https://[REDACTED-ENDPOINT])",
-    href: "https://[REDACTED-ENDPOINT]/admin",
-    checkCurrentHostStatus: true,
-  },
-  {
-    id: "contextforge-progressive-proxy",
-    port: "4445",
-    name: "ContextForge Progressive + OAuth 2.1 Proxy",
-    group: "helios",
-    state: "local",
-    purpose: "4-tool progressive disclosure MCP wrapper and OAuth 2.1 + DCR server for SaaS clients at https://[REDACTED-ENDPOINT]/p/<profile>/mcp.",
-    source: "hosts/helios/contextforge.nix",
-    access: "http://127.0.0.1:4445/p/health (public: https://[REDACTED-ENDPOINT]/p/general/mcp)",
-    href: "https://[REDACTED-ENDPOINT]/.well-known/oauth-authorization-server",
-    checkCurrentHostStatus: true,
-  },
-  {
     id: "sellaite-mcp",
     port: "3734",
     name: "sellaite-mcp",
@@ -249,9 +225,9 @@ const PORT_CATALOG: PortCatalogEntry[] = [
     state: "local",
     purpose: "DeepSeek Harness Web UI server behind Tailscale Serve HTTPS.",
     source: "home-manager/features/deepseek-harness.nix",
-    access: "http://127.0.0.1:3080/ (tailnet: https://conao-nixos-helios.[REDACTED-TAILNET].ts.net:3080/)",
-    href: "https://conao-nixos-helios.[REDACTED-TAILNET].ts.net:3080/",
-    note: "Authenticates tailnet requests automatically via Tailscale-User-Login (conao3@gmail.com).",
+    access: "http://127.0.0.1:3080/",
+    href: "http://127.0.0.1:3080/",
+    note: "Authenticates tailnet requests automatically via Tailscale-User-Login.",
     checkCurrentHostStatus: true,
   },
   {
@@ -379,18 +355,6 @@ const PORT_CATALOG: PortCatalogEntry[] = [
     matchCurrentHost: false,
   },
   {
-    id: "ollama-tailnet",
-    port: "11434",
-    name: "Ollama on remote Tailscale host",
-    group: "external",
-    state: "external",
-    purpose: "Remote Ollama API used for OpenClaw heartbeat models.",
-    source: "hosts/agent-vm/home.nix",
-    access: "http://[REDACTED-HOST]",
-    note: "This is an upstream remote endpoint, not a local listener on helios or agent-vm.",
-    matchCurrentHost: false,
-  },
-  {
     id: "dashboard-vite-dev",
     port: "5173",
     name: "Dashboard Vite dev server",
@@ -510,7 +474,21 @@ function sortCatalogEntries(entries: PortCatalogEntry[]): PortCatalogEntry[] {
   });
 }
 
-const SORTED_PORT_CATALOG = sortCatalogEntries(PORT_CATALOG);
+async function loadExtraCatalog(): Promise<PortCatalogEntry[]> {
+  // services.dashboard.extraCatalog. The Vite dev server has no such file and answers with HTML.
+  try {
+    const response = await fetch("/catalog.json");
+    return response.ok ? ((await response.json()) as PortCatalogEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+const EXTRA_CATALOG = await loadExtraCatalog();
+const SORTED_PORT_CATALOG = sortCatalogEntries([
+  ...PORT_CATALOG.filter((entry) => !EXTRA_CATALOG.some((extra) => extra.id === entry.id)),
+  ...EXTRA_CATALOG,
+]);
 const CATALOG_BY_GROUP = PORT_GROUPS.map((group) => ({
   ...group,
   items: SORTED_PORT_CATALOG.filter((entry) => entry.group === group.id),

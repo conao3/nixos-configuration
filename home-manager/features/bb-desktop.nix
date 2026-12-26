@@ -10,7 +10,8 @@
 let
   hostName = if osConfig != null then osConfig.networking.hostName else null;
   isNixos = pkgs.stdenv.hostPlatform.isLinux && osConfig != null;
-  isServer = pkgs.stdenv.hostPlatform.isLinux && hostName == "conao-nixos-helios";
+  cfg = config.conao3.bb;
+  isServer = pkgs.stdenv.hostPlatform.isLinux && cfg.serverHost != null && hostName == cfg.serverHost;
 
   home = config.home.homeDirectory;
   profileBin = "${config.home.profileDirectory}/bin";
@@ -18,8 +19,6 @@ let
   tailscale = "/run/current-system/sw/bin/tailscale";
   jq = lib.getExe pkgs.jq;
   bbServerPort = "38886";
-  bbServerUrl = "https://conao-nixos-helios.[REDACTED-TAILNET].ts.net:38443";
-  bbServerDataDir = ".bb-machines/conao-nixos-eos.[REDACTED-TAILNET].ts.net-38886";
   envBin = "${pkgs.coreutils}/bin/env";
 
   # Global machine variables: bb's built-in claude-code and codex providers
@@ -30,53 +29,6 @@ let
   }
   // lib.optionalAttrs (config.home.sessionVariables ? BOARD_URL) {
     inherit (config.home.sessionVariables) BOARD_URL;
-  };
-
-  # ACP providers for the other T3 Code provider instances. The machine
-  # variables above take precedence over a custom agent's `env`, so the
-  # agent homes are set through `env` in the command instead.
-  customAgents = [
-    {
-      id = "claude-agent001";
-      displayName = "Claude agent001";
-      command = envBin;
-      args = [
-        "CLAUDE_CONFIG_DIR=${home}/.agents/.claude.agent001"
-        "${profileBin}/claude-agent-acp"
-      ];
-    }
-    {
-      id = "codex-agent002";
-      displayName = "Codex agent002";
-      command = envBin;
-      args = [
-        "CODEX_HOME=${home}/.agents/.codex.agent002"
-        "${profileBin}/codex-acp"
-      ];
-    }
-    {
-      id = "devin";
-      displayName = "Devin";
-      command = "${profileBin}/devin";
-      args = [ "acp" ];
-    }
-    {
-      id = "agy-agent001";
-      displayName = "Antigravity agent001";
-      command = "${profileBin}/agy.agent001";
-      args = [ "acp" ];
-    }
-  ]
-  ++ lib.optional isNixos {
-    id = "cgpu-modal";
-    displayName = "cgpu modal";
-    command = "${inputs.llm-agents.packages.${system}.opencode}/bin/opencode";
-    args = [ "acp" ];
-    dialect = "opencode";
-    env = {
-      OPENCODE_CONFIG = "${home}/.config/cgpu/modal/opencode.json";
-      OPENCODE_ENABLE_EXA = "1";
-    };
   };
 
   # bb-plugins/tweaks carries the features that T3 Code gets from
@@ -130,7 +82,7 @@ let
         "cd /tmp && ${envBin} CLAUDE_CONFIG_DIR=${home}/.agents/.claude.conao3 ${profileBin}/claude -p --model claude-haiku-5-5 --system-prompt 'You write titles for coding-agent conversations.' --setting-sources '' --strict-mcp-config --no-session-persistence";
   };
 
-  customAgentsFile = pkgs.writeText "bb-custom-agents.json" (builtins.toJSON customAgents);
+  customAgentsFile = pkgs.writeText "bb-custom-agents.json" (builtins.toJSON cfg.customAgents);
 
   # The settings live in bb's database, so they are applied through the
   # running server. A switch while bb is not running skips them; the next
@@ -168,33 +120,74 @@ let
     )}
     ${lib.optionalString isServer ''
       ${tailscale} serve --bg --https 38443 http://127.0.0.1:${bbServerPort} >/dev/null || warn "tailscale serve"
-      ${bbCli} settings general machineServerUrl ${bbServerUrl} >/dev/null || warn "machineServerUrl"
+      ${bbCli} settings general machineServerUrl ${cfg.serverUrl} >/dev/null || warn "machineServerUrl"
       ${bbCli} settings general defaultMachineAccess direct >/dev/null || warn "defaultMachineAccess"
     ''}
   '';
 in
-lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-  home.packages = [
-    (pkgs.callPackage ../../pkgs/bb-desktop.nix { })
-  ];
-
-  home.file.${if isServer then "${bbServerDataDir}/AGENTS.md" else ".bb/AGENTS.md"}.source =
-    ./claude/bb-session.md;
-
-  xdg.configFile."systemd/user/bb-host-daemon-.service.d/claude.conf".text = ''
-    [Service]
-    Environment=BB_CLAUDE_CODE_EXECUTABLE=${profileBin}/claude
-  '';
-
-  xdg.configFile."systemd/user/bb-host-daemon-.service.d/scheduling.conf" = lib.mkIf isServer {
-    text = ''
-      [Service]
-      Nice=10
-      CPUWeight=50
-    '';
+{
+  options.conao3.bb = {
+    sessionPromptFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "AGENTS.md of the bb data directory.";
+    };
+    serverHost = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Host name of the machine whose bb serves the other machines.";
+    };
+    serverUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://localhost:38443";
+      description = "URL that the other machines reach the server at.";
+    };
+    serverDataDir = lib.mkOption {
+      type = lib.types.str;
+      default = ".bb";
+      description = "Data directory of bb on the server host, relative to the home directory.";
+    };
+    # The machine variables (CLAUDE_CONFIG_DIR, CODEX_HOME) take precedence over a custom agent's `env`,
+    # so an agent home is set through `env` in the command instead.
+    customAgents = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [
+        {
+          id = "devin";
+          displayName = "Devin";
+          command = "${profileBin}/devin";
+          args = [ "acp" ];
+        }
+      ];
+      description = "ACP providers besides the built-in claude-code and codex.";
+    };
   };
 
-  home.activation.configureBb = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    $DRY_RUN_CMD ${bbConfigure}
-  '';
+  config = lib.mkIf (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+    home.packages = [
+      (pkgs.callPackage ../../pkgs/bb-desktop.nix { })
+    ];
+
+    home.file = lib.mkIf (cfg.sessionPromptFile != null) {
+      ${if isServer then "${cfg.serverDataDir}/AGENTS.md" else ".bb/AGENTS.md"}.source =
+        cfg.sessionPromptFile;
+    };
+
+    xdg.configFile."systemd/user/bb-host-daemon-.service.d/claude.conf".text = ''
+      [Service]
+      Environment=BB_CLAUDE_CODE_EXECUTABLE=${profileBin}/claude
+    '';
+
+    xdg.configFile."systemd/user/bb-host-daemon-.service.d/scheduling.conf" = lib.mkIf isServer {
+      text = ''
+        [Service]
+        Nice=10
+        CPUWeight=50
+      '';
+    };
+
+    home.activation.configureBb = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+      $DRY_RUN_CMD ${bbConfigure}
+    '';
+  };
 }

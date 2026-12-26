@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   inputs,
@@ -103,7 +104,7 @@ in
     };
   };
   home.file = {
-    ".gemini/AGENTS.md".source = ./AGENTS.md;
+    ".gemini/AGENTS.md".source = config.programs.agents.instructions;
     ".gemini/config/hooks.json".text = hooks;
     ".agents/.agy.agent001/config/hooks.json".text = hooks;
   };

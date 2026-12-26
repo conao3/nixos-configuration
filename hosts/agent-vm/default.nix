@@ -19,7 +19,6 @@
       inherit inputs;
       system = pkgs.stdenv.hostPlatform.system;
     };
-    sharedModules = [ inputs.[REDACTED-SECRET-TOOL]-nix.homeManagerModules.[REDACTED-SECRET-TOOL] ];
     users.conao = import ./home.nix;
   };
 
@@ -111,21 +110,11 @@
 
   systemd.tmpfiles.rules = [
     "d /home/conao/.config 0755 conao users -"
-    "d /home/conao/.config/[REDACTED-SECRET-TOOL] 0755 conao users -"
-    "d /home/conao/.config/[REDACTED-SECRET-TOOL]/age 0755 conao users -"
     "d /home/conao/.agents 0755 conao users -"
     "d /home/conao/ghq 0755 conao users -"
   ];
 
   systemd.mounts = [
-    {
-      type = "9p";
-      options = "trans=virtio,version=9p2000.L";
-      what = "[REDACTED-SECRET-TOOL]-age";
-      where = "/home/conao/.config/[REDACTED-SECRET-TOOL]/age";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "systemd-modules-load.service" ];
-    }
     {
       type = "9p";
       options = "trans=virtio,version=9p2000.L";
@@ -156,7 +145,6 @@
     qemu.options = [
       "-vga virtio"
       "-display gtk,zoom-to-fit=on"
-      "-virtfs local,path=/home/conao/.config/[REDACTED-SECRET-TOOL]/age,security_model=none,mount_tag=[REDACTED-SECRET-TOOL]-age"
       "-virtfs local,path=/home/conao/.agents,security_model=none,mount_tag=agents"
       "-chardev socket,id=char-dev-repos,path=/tmp/virtiofsd-dev-repos.sock"
       "-device vhost-user-fs-pci,chardev=char-dev-repos,tag=dev-repos"

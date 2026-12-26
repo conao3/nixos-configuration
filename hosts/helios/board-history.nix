@@ -1,12 +1,20 @@
 {
+  config,
+  lib,
   pkgs,
   ...
 }:
 let
-  boardGistId = "[REDACTED-GIST]";
+  inherit (config.conao3.boardHistory) gistId;
 in
 {
-  systemd.user.services.board-history-update = {
+  options.conao3.boardHistory.gistId = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    description = "Gist that receives board-history.json. Null turns the job off.";
+  };
+
+  config.systemd.user.services.board-history-update = lib.mkIf (gistId != null) {
     description = "Publish Board task counts history to the widget Gist";
     serviceConfig = {
       Type = "oneshot";
@@ -22,7 +30,7 @@ in
         ${pkgs.coreutils}/bin/mkdir -p "$state_dir"
         if [ ! -s "$state" ]; then
           # Seed from the Gist so the series continues seamlessly.
-          ${pkgs.curl}/bin/curl -fsSL "https://gist.githubusercontent.com/conao3/${boardGistId}/raw/board-history.json" \
+          ${pkgs.curl}/bin/curl -fsSL "https://gist.githubusercontent.com/conao3/${gistId}/raw/board-history.json" \
             | ${pkgs.jq}/bin/jq -c '{points: [.history[] | {at, o, b, r}]}' > "$state" \
             || echo '{"points":[]}' > "$state"
         fi
@@ -33,12 +41,12 @@ in
         ${pkgs.jq}/bin/jq -cnj --arg now "$now" --argjson o "$open" --argjson b "$blocked" --argjson r "$running" --slurpfile state "$state" \
           '{updated_at: $now, open: $o, blocked: $b, running: $r, history: $state[0].points}' \
           | ${pkgs.jq}/bin/jq -Rs '{files: {"board-history.json": {content: .}}}' \
-          | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${boardGistId}" --input - >/dev/null
+          | ${pkgs.gh}/bin/gh api -X PATCH "/gists/${gistId}" --input - >/dev/null
       ''}";
     };
   };
 
-  systemd.user.timers.board-history-update = {
+  config.systemd.user.timers.board-history-update = lib.mkIf (gistId != null) {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*:1/15:20";

@@ -18,7 +18,13 @@ CLAIM = {"actor": "local:user:conao+runner-claudecodeweb"}
 def load(root, board_url="http://127.0.0.1/api/board"):
     (root / "hosts.json").write_text('["helios"]')
     (root / "slots.json").write_text('{"helios": 5, "claudecodeweb": 20, "codexcloud": 10}')
+    prompts = root / "prompts"
+    prompts.mkdir()
+    (prompts / "cloud-access.md").write_text("For notes, use\nexample-notes.\n")
+    (prompts / "codexcloud-setup.md").write_text("bash /workspace/tools/setup.sh\n")
+    (prompts / "local-intro.md").write_text("First read the worker notes.\n")
     env = {
+        "AGENT_BOARD_PROMPT_DIR": str(prompts),
         "AGENT_BOARD_HOSTS": str(root / "hosts.json"),
         "AGENT_BOARD_SLOTS": str(root / "slots.json"),
         "AGENT_BOARD_HOST": "helios",
@@ -87,8 +93,13 @@ class CloudWaitTest(unittest.TestCase):
         self.assertIn("--no-link", prompt)
         self.assertIn("never run rm on a symlink", prompt)
         self.assertIn("standalone command", prompt)
-        self.assertIn("[REDACTED-APP]-mcp", prompt)
+        self.assertIn("For notes, use example-notes. Read only", prompt)
         self.assertIn("git diff --binary", prompt)
+
+    def test_local_prompt_starts_with_the_configured_text(self):
+        with mock.patch.object(self.server, "repo_path", return_value="/repo"):
+            prompt = self.server.first_prompt(TASK, "helios", "bb")
+        self.assertIn("HEAD:<branch>. First read the worker notes. Then do these steps", prompt)
 
     def test_cloud_session_retries_transient_timeout_and_stops_on_permanent_error(self):
         with (
@@ -375,7 +386,7 @@ class CodexCloudTest(unittest.TestCase):
         self.assertEqual(result, ["-m", "gpt-6.3-astra"])
         self.assertEqual(run.call_args.args[0][2:], ["board", "opus", "--harness", "codexcloud"])
 
-    def test_codexcloud_prompt_includes_repo_clone_[REDACTED-APP]_and_embedded_thread(self):
+    def test_codexcloud_prompt_includes_repo_clone_private_texts_and_embedded_thread(self):
         thread_doc = {
             "message": {"id": TASK, "channel": "work/keg-el", "text": "Fix test bug", "by": {"actor": "u1"}},
             "replies": [
@@ -390,10 +401,10 @@ class CodexCloudTest(unittest.TestCase):
             prompt = self.server.first_prompt(TASK, "codexcloud", "codexcloud")
         self.assertIn("conao3/keg.el", prompt)
         self.assertIn("git clone https://github.com/conao3/keg.el.git /workspace/keg.el", prompt)
-        self.assertIn("codexcloud-setup.sh", prompt)
+        self.assertIn("First run bash /workspace/tools/setup.sh && git config", prompt)
         self.assertIn("conao3@gmail.com", prompt)
         self.assertIn(f"codex/board-task-{TASK}", prompt)
-        self.assertIn("[REDACTED-APP]-mcp", prompt)
+        self.assertIn("For notes, use example-notes. Read only", prompt)
         self.assertIn("BOARD_PATCH_GZIP_BASE64", prompt)
         self.assertIn("Fix test bug", prompt)
         self.assertIn("OWNER/CREATOR REPLY", prompt)

@@ -1,4 +1,9 @@
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   # 1Password CLI はデスクトップアプリの承認を「制御端末 (tty) + その開始時刻」単位で覚える。
   # エージェントの Bash は呼び出しごとに tty の無いプロセスで動くため、op のたびに Authorize が出る。
@@ -111,12 +116,18 @@ let
   };
 in
 {
-  home.packages = [
+  options.conao3.onepassword.chromeProfiles = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ "conao3" ];
+    description = "chrome-devtools profiles whose 1Password extension talks to the desktop app.";
+  };
+
+  config.home.packages = [
     opAgent
     opUnlock
   ];
 
-  systemd.user.services.onepassword = {
+  config.systemd.user.services.onepassword = {
     Unit = {
       Description = "1Password desktop app";
       PartOf = [ "graphical-session.target" ];
@@ -140,19 +151,10 @@ in
 
   # chrome-devtools の Chrome は profile ごとの user-data-dir から native messaging host 設定を読む。
   # この設定が無い profile の拡張は、アプリを解除してもロックされたままになる。
-  xdg.configFile = pkgs.lib.listToAttrs (
-    map
-      (profile: {
-        name = "chrome-devtools/profiles/${profile}/NativeMessagingHosts/com.1password.1password.json";
-        value.source = config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/google-chrome/NativeMessagingHosts/com.1password.1password.json";
-      })
-      [
-        "conao3"
-        "agent001"
-        "agent002"
-        "agent003"
-        "[REDACTED]"
-        "[REDACTED]"
-      ]
+  config.xdg.configFile = pkgs.lib.listToAttrs (
+    map (profile: {
+      name = "chrome-devtools/profiles/${profile}/NativeMessagingHosts/com.1password.1password.json";
+      value.source = config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/google-chrome/NativeMessagingHosts/com.1password.1password.json";
+    }) config.conao3.onepassword.chromeProfiles
   );
 }

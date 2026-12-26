@@ -4,6 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 // Exercise the actual page script without starting its refresh loop.
+const forbidden = new RegExp(["会社", "法人", ...(process.env.LLM_USAGE_FORBIDDEN_WORDS ?? "").split(",").filter(Boolean)].join("|"), "i");
 const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const elements = {};
 const page = {
@@ -976,10 +977,10 @@ test("Expo EAS Build iOS and total quotas use their own monthly limits and reset
   page.showDetails(mi);
   assert.match(elements.detail.innerHTML, /EAS Build iOS/);
   assert.match(elements.detail.innerHTML, /15 回/);
-  assert.doesNotMatch(elements.detail.innerHTML, /[REDACTED]|[REDACTED]|会社|法人|合同会社/i);
+  assert.doesNotMatch(elements.detail.innerHTML, forbidden);
   page.showDetails(mt);
   assert.match(elements.detail.innerHTML, /30 回/);
-  assert.doesNotMatch(elements.detail.innerHTML, /[REDACTED]|[REDACTED]|会社|法人|合同会社/i);
+  assert.doesNotMatch(elements.detail.innerHTML, forbidden);
   const low = page.buildMeters({ easBuildIos: { ...ios, left: 49.99 } }).easBuildIos;
   const high = page.buildMeters({ easBuildIos: { ...ios, left: 50 } }).easBuildIos;
   assert.equal(low.tone, "var(--red)");
@@ -1847,7 +1848,7 @@ test("UI HTML contains no middle dots or em dashes", () => {
   assert.doesNotMatch(html, /[\u00b7\u30fb\u2014]/);
 });
 
-test("visible UI text contains no company or [REDACTED] identifiers", () => {
+test("visible UI text contains no company identifiers", () => {
   const visibleHtml = html
     .replace(/<style>[\s\S]*?<\/style>/g, "")
     .replace(/<script>[\s\S]*?<\/script>/g, "")
@@ -1858,5 +1859,24 @@ test("visible UI text contains no company or [REDACTED] identifiers", () => {
     ...companies.flatMap((c) => [c.name, ...c.rows.flatMap(([, label, period]) => [label, period])]),
     ...Object.values(specs).map((s) => typeof s.about === "function" ? s.about({}) : s.about || ""),
   ].join("\n");
-  assert.doesNotMatch(texts, /[REDACTED]|[REDACTED]|会社|法人|合同会社/i);
+  assert.doesNotMatch(texts, forbidden);
+});
+
+test("configured links open safely and follow the general links", async () => {
+  const added = [];
+  const context = {
+    ...page,
+    document: {
+      ...page.document,
+      createElement: () => ({}),
+      getElementById: (id) => (id === "links" ? { append: (link) => added.push(link) } : {}),
+    },
+    fetch: async (url) => ({
+      ok: url === "links.json",
+      json: async () => [{ label: "Example", url: "https://example.com/" }, { label: "Bad", url: "javascript:alert(1)" }],
+    }),
+  };
+  runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  await context.showLinks();
+  assert.deepEqual(added.map(({ href, textContent, rel }) => [href, textContent, rel]), [["https://example.com/", "Example ↗", "noopener"]]);
 });

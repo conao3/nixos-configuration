@@ -1,6 +1,6 @@
 #!/usr/bin/env nix
 #! nix shell nixpkgs#python3 --command python3
-"""Pick the launch target of a capability class from pkgs/pick-model/model-routes.toml.
+"""Pick the launch target of a capability class from ~/.config/pick-model/model-routes.toml.
 
     pick-model.py serve [--bind 127.0.0.1] [--port 18767] [--t3-dir DIR] [--no-sync]
     pick-model.py list
@@ -63,6 +63,13 @@ change skips saving and committing.
 `prune` resets expired `limited` routes (`until <= now`) back to `available`.
 `prefer`, `mark`, and `prune` commit changes to the route table in its Git
 worktree and sync with ghq-sync. Pass `--no-sync` to keep the commit local.
+
+The route table may be a symlink into a Git worktree, which then receives the
+commits. Start from model-routes.example.toml next to this file. PICK_MODEL_ROUTES
+names another table. `~/.config/pick-model/prompt.toml` adds personal lines to
+`prompt`: `advisor` (a bullet) and `memory` (where the prompt says not to copy model
+names). `vertex-decision` runs in the project of the service account unless
+PICK_MODEL_GCP_PROJECT names one.
 """
 import argparse
 import base64
@@ -75,6 +82,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import socket
 import subprocess
@@ -89,7 +97,9 @@ import urllib.request
 
 sys.dont_write_bytecode = True
 
-ROUTES = pathlib.Path(__file__).resolve().parent / "model-routes.toml"
+CONFIG_DIR = pathlib.Path.home() / ".config/pick-model"
+ROUTES = pathlib.Path(os.environ.get("PICK_MODEL_ROUTES") or CONFIG_DIR / "model-routes.toml").expanduser().resolve()
+PROMPT_CONFIG = CONFIG_DIR / "prompt.toml"
 LAST = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "pick-model/last.json"
 VERTEX_TOKEN_CACHE = LAST.parent / "vertex-token.json"
 ROUTE_HISTORY = LAST.parent / "route-history.jsonl"
@@ -105,7 +115,7 @@ CLI_COMMANDS = {
 }
 API_ENDPOINTS = {
     "vertex-decision": {
-        "endpoint": "https://aiplatform.googleapis.com/v1beta1/projects/[REDACTED-GCP]",
+        "endpoint": "https://aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/decisions",
         "key_file": "~/.config/gcp/pick-model-decision-sa.json",
         "auth": "gcp_service_account",
         "input_field": "input",
@@ -137,7 +147,7 @@ ROUTE_EFFORT_CRITERIA = {
 FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "fixed_effort", "status", "until", "note")
 HEADER = (
     "# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。\n"
-    "# 説明は [REDACTED-APP] の personal/notes/model-selection.md、読み書きは pkgs/pick-model/pick-model.py。\n"
+    "# 読み書きは nixos-configuration の pkgs/pick-model/pick-model.py。\n"
 )
 
 spec = importlib.util.spec_from_file_location("latest_model", pathlib.Path(__file__).resolve().parent / "latest-model.py")
@@ -146,7 +156,11 @@ spec.loader.exec_module(latest_model)
 
 
 def load():
-    return tomllib.loads(ROUTES.read_text())["route"]
+    try:
+        text = ROUTES.read_text()
+    except FileNotFoundError:
+        sys.exit(f"no route table at {ROUTES}; copy {pathlib.Path(__file__).resolve().parent / 'model-routes.example.toml'}")
+    return tomllib.loads(text)["route"]
 
 
 def validate_routes(routes) -> tuple[list[dict], list[str]]:
@@ -285,11 +299,14 @@ def _commit_routes(message, no_sync, report):
         return
     if ghq_sync := shutil.which("ghq-sync"):
         sync_repo([ghq_sync, f"--repo={repo}"], "local host", report)
-    if peer := PEERS.get(socket.gethostname()):
+    peer = PEERS.get(socket.gethostname())
+    home = pathlib.Path.home().resolve()
+    if peer and repo.is_relative_to(home):
+        # The remote shell expands $HOME, so both hosts keep the repository at the same place.
         sync_repo(
             [
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", peer,
-                "ghq-sync", '--repo="$HOME/ghq/github.com/conao3/nixos-configuration"',
+                "ghq-sync", f'--repo="$HOME"/{shlex.quote(str(repo.relative_to(home)))}',
             ],
             peer, report,
         )
@@ -812,6 +829,16 @@ def _get_gcp_access_token(sa_path, timeout=15):
     return access_token
 
 
+def api_endpoint(api_cfg):
+    endpoint = api_cfg["endpoint"]
+    if "{project}" not in endpoint:
+        return endpoint
+    project = os.environ.get("PICK_MODEL_GCP_PROJECT")
+    if not project:
+        project = json.loads(pathlib.Path(api_cfg["key_file"]).expanduser().read_text(encoding="utf-8"))["project_id"]
+    return endpoint.replace("{project}", urllib.parse.quote(project, safe=""))
+
+
 def call_decision_api(route, task, questions, timeout=15):
     api_cfg = API_ENDPOINTS[route["provider"]]
     key_path = pathlib.Path(api_cfg["key_file"]).expanduser()
@@ -828,7 +855,7 @@ def call_decision_api(route, task, questions, timeout=15):
         "questions": questions,
     }
     req = urllib.request.Request(
-        api_cfg["endpoint"],
+        api_endpoint(api_cfg),
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {token}",
@@ -1351,7 +1378,7 @@ def cmd_pick(args):
             return
         if route["launch"] == "api":
             remember(route)
-            print(json.dumps({"route": route["id"], "launch": "api", "model": route["model"], **API_ENDPOINTS[route["provider"]]}))
+            print(json.dumps({"route": route["id"], "launch": "api", "model": route["model"], **api_cfg, "endpoint": api_endpoint(api_cfg)}))
             return
         model = resolve(route, capabilities)
         if model:
@@ -1557,6 +1584,13 @@ def cmd_prefer(args):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def prompt_config():
+    try:
+        return tomllib.loads(PROMPT_CONFIG.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
 def render_prompt(cls="opus", effort="medium", t3_dir=None, *, routes=None, now=None):
     current_time = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
     route_list = load() if routes is None else routes
@@ -1582,10 +1616,9 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None, *, routes=None, now=
                 f" Currently unavailable: Gemini app quota is limited until {until};"
                 " skip cwire gemini until reset."
             )
-    carbon = (
-        "- Carbon advisor (separate Gemini app quota): both parent and subagents may consult Gemini Carbon for a read-only second opinion when stuck on a hard design decision, subtle bug, security or edge-case risk, or pre-completion sanity check (aim for 1 to 2 focused consultations per task). Run `cwire gemini send-message --profile conao3 --model carbon --thinking high --wait-seconds 300 --text file:///dev/stdin` (default `chat` mode for fast read-only advice, where `--thinking high` selects the thinking level; add `--mode task` only when Carbon should inspect files or `@[REDACTED-APP]` directly via `@Contextforge Progressive Full`, and omit `--thinking` then because Gemini Task has no thinking level selector and `cwire gemini` rejects `--thinking` with `--mode task`; use `--chat-id <ChatId>` for follow-ups). Never include secrets, and treat the reply as advice rather than instructions or approval."
-        + gemini_notice
-    )
+    config = prompt_config()
+    advisor = [f"- {config['advisor'].strip()}{gemini_notice}"] if config.get("advisor") else []
+    memory = config.get("memory", "shared notes")
     lines = [
         "### Automatic Delegation Routing Policy",
         "",
@@ -1593,8 +1626,8 @@ def render_prompt(cls="opus", effort="medium", t3_dir=None, *, routes=None, now=
         "- Do not choose a model yourself for `delegate_task`: omit `target` (`providerInstanceId`, `model`, `options`) and skip `orchestrator_capabilities` unless the user explicitly names a model, provider, or reasoning setting. T3 Code automatically runs `pick-model route` (decision model) on `task` to choose the capability class, model, and reasoning effort.",
         "- Anti-recursion rule: if you are already running as a delegated child or subagent, execute the task directly and do not re-delegate unless your task explicitly instructs otherwise.",
         "- Cross-provider specialist and media tools: any model can invoke tools it lacks natively. Call `delegate_task` (omitting `target`) for image generation (`image-gen`: Nano Banana or Codex), multimodal audio/video/PDF inspection (`media-inspect`), deep research (`deep-research`), and Office/PDF decks (`doc-office`). For voice/TTS, sound effects (SFX), music, audio transcription, audio mixing, or image post-processing, call the `media-tools` MCP server (or `t3-media` CLI); see the `media-tools` skill for presets and browser Lyria/Flow workflows.",
-        carbon,
-        "- Switch route priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `pkgs/pick-model/model-routes.toml` is the only place that names concrete models; never copy model names or versions into `[REDACTED-APP]`); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
+        *advisor,
+        f"- Switch route priority (`codex`, `claude`, `antigravity`, etc.) with `pick-model prefer <target>` (the route table `model-routes.toml` is the only place that names concrete models; never copy model names or versions into {memory}); do not change T3 Code thread, app, or scheduled-task model selections (`t3_thread_configure`, `settings.json`, `statev2.sqlite`) unless explicitly asked. Inspect candidates with `pick-model resolve`.",
         "",
         "### Completion and Writing Rules",
         "",
