@@ -94,6 +94,10 @@ class CloudWaitTest(unittest.TestCase):
         self.assertIn("never run rm on a symlink", prompt)
         self.assertIn("standalone command", prompt)
         self.assertIn("For notes, use example-notes. Read only", prompt)
+        self.assertIn("conao3@gmail.com", prompt)
+        self.assertIn("commit.gpgsign false", prompt)
+        self.assertIn("git push -u origin HEAD", prompt)
+        self.assertIn("assigned `claude/*`", prompt)
         self.assertIn("git diff --binary", prompt)
 
     def test_local_prompt_starts_with_the_configured_text(self):
