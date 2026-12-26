@@ -1378,6 +1378,12 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("model-routes.toml", rendered)
         self.assertNotIn("personal/notes/model-selection.md", rendered)
         self.assertIn("t3_thread_configure", rendered)
+        self.assertIn("image-gen", rendered)
+        self.assertIn("media-inspect", rendered)
+        self.assertIn("deep-research", rendered)
+        self.assertIn("doc-office", rendered)
+        self.assertIn("media-tools", rendered)
+        self.assertIn("t3-media", rendered)
 
     def test_route_selects_class_and_effort_via_decision_api(self) -> None:
         routes = pick_model.load()
@@ -2123,6 +2129,40 @@ else:
         )
         with mock.patch.object(pick_model, "VERTEX_TOKEN_CACHE", token_cache):
             self.assertEqual(pick_model._get_gcp_access_token(sa_path), "cached-token-123")
+
+    def test_specialist_classes_present_and_preserved_by_prefer(self) -> None:
+        for cls in ("image-gen", "media-inspect", "deep-research", "doc-office"):
+            self.assertIn(cls, pick_model.ROUTE_CLASS_CRITERIA)
+            self.assertIn(cls, pick_model.CLASS_INFO)
+
+        routes = pick_model.load()
+        routes.extend([
+            {
+                "id": "image-gen-antigravity",
+                "class": "image-gen",
+                "provider": "antigravity_agent001",
+                "launch": "delegate",
+                "model": "gemini-4-carbon",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "image-gen-codex",
+                "class": "image-gen",
+                "provider": "codex_agent001",
+                "launch": "delegate",
+                "series": "sol",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        ])
+        pick_model.save(routes)
+
+        self.run_command("prefer", "codex", "--no-sync", "--t3-dir", str(self.t3_dir))
+        after = [r["id"] for r in pick_model.load() if r["class"] == "image-gen"]
+        self.assertEqual(after, ["image-gen-antigravity", "image-gen-codex"])
 
 
 if __name__ == "__main__":

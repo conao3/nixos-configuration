@@ -97,6 +97,9 @@
       pick-model = pkgs.writeShellScriptBin "pick-model" ''
         exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/pick-model/pick-model.py" "$@"
       '';
+      t3-media = pkgs.writeShellScriptBin "t3-media" ''
+        exec ${pkgs.python3}/bin/python3 ${../pkgs/t3-media/t3-media.py} "$@"
+      '';
       t3-prompt-filter = pkgs.writeShellScriptBin "t3-prompt-filter" ''
         exec ${pkgs.python3}/bin/python3 "$HOME/ghq/github.com/conao3/nixos-configuration/pkgs/t3-prompt-filter/t3-prompt-filter.py" "$@"
       '';
@@ -176,6 +179,7 @@
         sqldef
         sqlite
         ssm-session-manager-plugin
+        t3-media
         t3-prompt-filter
         tig
         tokei
