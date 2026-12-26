@@ -391,6 +391,8 @@ class CodexCloudTest(unittest.TestCase):
         self.assertIn("conao3/keg.el", prompt)
         self.assertIn("git clone https://github.com/conao3/keg.el.git /workspace/keg.el", prompt)
         self.assertIn("codexcloud-setup.sh", prompt)
+        self.assertIn("conao3@gmail.com", prompt)
+        self.assertIn(f"codex/board-task-{TASK}", prompt)
         self.assertIn("sanmemory-mcp", prompt)
         self.assertIn("BOARD_PATCH_GZIP_BASE64", prompt)
         self.assertIn("Fix test bug", prompt)
