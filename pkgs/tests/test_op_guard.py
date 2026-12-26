@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -170,11 +171,12 @@ class HookTest(unittest.TestCase):
         )
 
     def test_bash_dispatch(self):
+        failing = shutil.which("false")  # NixOS has no /bin/false.
         for command, code in [("git status", 0), ("op whoami", 2), ("gh run watch", 2),
                               ("bb thread spawn", 2), ("g\0h run watch", 2)]:
             with self.subTest(command=command):
                 payload = {"tool_name": "Bash", "tool_input": {"command": command}}
-                result = self.run_hook(payload, "claude-bash", "/bin/false", "/bin/false")
+                result = self.run_hook(payload, "claude-bash", failing, failing)
                 self.assertEqual(result.returncode, code)
 
     def test_claude_and_codex(self):
