@@ -192,11 +192,12 @@ function editor(r) {
   const kind = 'series' in r ? 'series' : 'model'
   const input = (key,label = key) => `<label>${label}<input data-key="${key}" value="${esc(r[key])}"></label>`
   const select = (key,list) => `<label>${key}<select data-key="${key}">${options(list,r[key] || '')}</select></label>`
+  const fastSelect = `<label>fast<select data-key="fast"><option value="" ${!r.fast ? 'selected' : ''}>指定なし</option><option value="true" ${r.fast ? 'selected' : ''}>true</option></select></label>`
   return `<div class="editor">
     ${input('id')}${select('class',classes())}${input('provider')}${input('bb_provider')}
     ${select('launch',launches)}
     <label>指定方法<select data-key="kind">${options(['series','model'],kind)}</select></label>
-    ${input(kind)}${select('fixed_effort',efforts)}${select('status',statuses)}
+    ${input(kind)}${select('fixed_effort',efforts)}${fastSelect}${select('status',statuses)}
     ${input('until','until (ISO 8601)')}
     ${r.status === 'limited' ? '<div class="row"><button data-act="hour">+1h UTC</button><button data-act="day">+24h UTC</button></div>' : ''}
     <label class="wide">note<textarea data-key="note" rows="2">${esc(r.note)}</textarea></label>
@@ -222,7 +223,7 @@ function card(r, index, list) {
       <div><strong></strong>
         <div class="providers"></div>
         <span class="badge">${esc(r.launch)}</span></div>
-      <div class="model"><small>${'series' in r ? 'series' : 'model'} / effort ${esc(r.fixed_effort || '自動')}</small>
+      <div class="model"><small>${'series' in r ? 'series' : 'model'} / effort ${esc(r.fixed_effort || '自動')}${r.fast ? ' / fast' : ''}</small>
         <div><code></code></div><div class="resolution hint"></div></div>
       <select aria-label="状態" class="quick ${esc(r.status)}" data-key="status">${options(original.options.statuses,r.status)}</select>
       <div class="row actions">
@@ -387,7 +388,10 @@ sections.onchange = ({target}) => {
     delete r.model
     r[value] = name
   } else if (key === 'fixed_effort' && !value) delete r[key]
-  else {
+  else if (key === 'fast') {
+    if (value === 'true') r.fast = true
+    else delete r.fast
+  } else {
     r[key] = value
     if (key === 'status' && value === 'limited') expanded.add(r)
     if (key === 'status' && value !== 'limited') r.until = ''

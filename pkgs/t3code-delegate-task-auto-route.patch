@@ -2,11 +2,12 @@ diff --git a/apps/server/src/mcp/OrchestratorMcpService.ts b/apps/server/src/mcp
 index 3485859b49..3dd6afc0e5 100644
 --- a/apps/server/src/mcp/OrchestratorMcpService.ts
 +++ b/apps/server/src/mcp/OrchestratorMcpService.ts
-@@ -158,6 +158,11 @@ import {
+@@ -158,6 +158,12 @@ import {
    runtimeModeRank,
    taskPrompt,
  } from "./delegatedTaskModes.ts";
 +import {
++  applyDefaultFastSubagentSelection,
 +  mergeAutoRoutedTarget,
 +  routeDelegateTaskTarget,
 +  shouldAutoRouteTarget,
@@ -14,7 +15,7 @@ index 3485859b49..3dd6afc0e5 100644
  import {
    assertSendableThread,
    DEFAULT_WAIT_TIMEOUT_MS,
-@@ -3340,11 +3345,21 @@ const make = Effect.gen(function* () {
+@@ -3340,11 +3346,21 @@ const make = Effect.gen(function* () {
        if (input.target !== undefined && environmentId !== undefined) {
          yield* requireCapability(callerScope);
          const scope = yield* requireThreadScope(callerScope, "delegate_task");
@@ -37,7 +38,7 @@ index 3485859b49..3dd6afc0e5 100644
          });
          return yield* input.mode === "wait"
            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-@@ -3381,13 +3396,44 @@ const make = Effect.gen(function* () {
+@@ -3381,13 +3397,55 @@ const make = Effect.gen(function* () {
          operation: "delegate-task",
        });
        const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
@@ -56,36 +57,47 @@ index 3485859b49..3dd6afc0e5 100644
 +        role: input.role,
 +      };
 +      const target = yield* Effect.gen(function* () {
-+        if (!isRetryOfAcceptedDelegation && shouldAutoRouteTarget(input.target)) {
-+          const candidates = yield* routeDelegateTaskTarget(taskPrompt(input), routeContext);
-+          for (const candidate of candidates) {
-+            const resolved = yield* resolveTargetRechecking({
-+              parent,
-+              target: mergeAutoRoutedTarget(input.target, candidate),
-+              providers,
-+              cwd,
-+              skipProjectEnablementFilter: false,
-+              skipAgentModeRefusal: false,
-+            }).pipe(
-+              Effect.catchIf(
-+                (error) =>
-+                  error.code === "provider_unavailable" ||
-+                  error.code === "model_unavailable" ||
-+                  error.code === "invalid_request",
-+                () => Effect.undefined,
-+              ),
-+            );
-+            if (resolved !== undefined) return resolved;
++        const resolvedTarget = yield* Effect.gen(function* () {
++          if (!isRetryOfAcceptedDelegation && shouldAutoRouteTarget(input.target)) {
++            const candidates = yield* routeDelegateTaskTarget(taskPrompt(input), routeContext);
++            for (const candidate of candidates) {
++              const resolved = yield* resolveTargetRechecking({
++                parent,
++                target: mergeAutoRoutedTarget(input.target, candidate),
++                providers,
++                cwd,
++                skipProjectEnablementFilter: false,
++                skipAgentModeRefusal: false,
++              }).pipe(
++                Effect.catchIf(
++                  (error) =>
++                    error.code === "provider_unavailable" ||
++                    error.code === "model_unavailable" ||
++                    error.code === "invalid_request",
++                  () => Effect.undefined,
++                ),
++              );
++              if (resolved !== undefined) return resolved;
++            }
 +          }
-+        }
-+        return yield* resolveTargetRechecking({
-+          parent,
-+          target: input.target,
-+          providers,
-+          cwd,
-+          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-+          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
++          return yield* resolveTargetRechecking({
++            parent,
++            target: input.target,
++            providers,
++            cwd,
++            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
++            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
++          });
 +        });
++        const latestProviders = yield* loadProviders;
++        return {
++          ...resolvedTarget,
++          modelSelection: applyDefaultFastSubagentSelection({
++            modelSelection: resolvedTarget.modelSelection,
++            requestedTarget: input.target,
++            providers: latestProviders,
++          }),
++        };
        });
        const runtimeMode = yield* resolveRuntimeMode(
          parent.thread.runtimeMode,
@@ -94,7 +106,7 @@ new file mode 100644
 index 0000000000..f5386a0487
 --- /dev/null
 +++ b/apps/server/src/mcp/delegateTaskAutoRoute.test.ts
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,279 @@
 +// @effect-diagnostics nodeBuiltinImport:off - the fixture is an executable on the host filesystem.
 +import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
@@ -105,9 +117,12 @@ index 0000000000..f5386a0487
 +  ProjectId,
 +  ProviderDriverKind,
 +  ProviderInstanceId,
++  type ProviderOptionDescriptor,
++  type ServerProvider,
 +} from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import {
++  applyDefaultFastSubagentSelection,
 +  type DelegateRouteContext,
 +  mergeAutoRoutedTarget,
 +  routeDelegateTaskTarget,
@@ -141,6 +156,147 @@ index 0000000000..f5386a0487
 +    ...routed,
 +    options: [],
 +  });
++});
++
++it("applies default fast options only to claudeAgent, codex, and antigravity subagents", () => {
++  const makeProvider = (
++    id: string,
++    driver: string,
++    model: string,
++    optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>,
++  ): Pick<ServerProvider, "instanceId" | "driver" | "models"> => ({
++    instanceId: ProviderInstanceId.make(id),
++    driver: ProviderDriverKind.make(driver),
++    models: [
++      {
++        slug: model,
++        name: model,
++        isCustom: false,
++        capabilities: { optionDescriptors: [...optionDescriptors] },
++      },
++    ],
++  });
++
++  const providers = [
++    makeProvider("codex_agent001", "codex", "gpt-6.3-astra", [
++      {
++        id: "serviceTier",
++        label: "Service Tier",
++        type: "select",
++        options: [
++          { id: "default", label: "Standard", isDefault: true },
++          { id: "priority", label: "Fast" },
++        ],
++      },
++    ]),
++    makeProvider("claude_conao3", "claudeAgent", "claude-fable-5-2", [
++      { id: "fastMode", label: "Fast Mode", type: "boolean" },
++    ]),
++    makeProvider("antigravity_agent001", "antigravity", "gemini-4-neon", [
++      {
++        id: "thought_level",
++        label: "Thinking Level",
++        type: "select",
++        options: [{ id: "medium", label: "Medium" }],
++      },
++    ]),
++    makeProvider("acp_devin", "acpRegistry", "swe-2-1-medium", [
++      {
++        id: "speed",
++        label: "Speed",
++        type: "select",
++        options: [
++          { id: "standard", label: "Standard" },
++          { id: "ultrafast", label: "Ultrafast" },
++        ],
++      },
++    ]),
++  ];
++
++  // Codex replaces inherited default serviceTier with priority (Fast)
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("codex_agent001"),
++        model: "gpt-6.3-astra",
++        options: [
++          { id: "reasoningEffort", value: "high" },
++          { id: "serviceTier", value: "default" },
++        ],
++      },
++      requestedTarget: { model: "gpt-6.3-astra" },
++      providers,
++    }),
++  ).toEqual({
++    instanceId: ProviderInstanceId.make("codex_agent001"),
++    model: "gpt-6.3-astra",
++    options: [
++      { id: "reasoningEffort", value: "high" },
++      { id: "serviceTier", value: "priority" },
++    ],
++  });
++
++  // Explicit caller speed option or empty reset is respected
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("codex_agent001"),
++        model: "gpt-6.3-astra",
++        options: [{ id: "serviceTier", value: "default" }],
++      },
++      requestedTarget: { options: [{ id: "serviceTier", value: "default" }] },
++      providers,
++    }).options,
++  ).toEqual([{ id: "serviceTier", value: "default" }]);
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("codex_agent001"),
++        model: "gpt-6.3-astra",
++      },
++      requestedTarget: { options: [] },
++      providers,
++    }).options,
++  ).toBeUndefined();
++
++  // Claude adds fastMode: true when advertised
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("claude_conao3"),
++        model: "claude-fable-5-2",
++        options: [{ id: "effort", value: "high" }],
++      },
++      requestedTarget: undefined,
++      providers,
++    }).options,
++  ).toEqual([
++    { id: "effort", value: "high" },
++    { id: "fastMode", value: true },
++  ]);
++
++  // Antigravity without a fast descriptor stays unchanged; Devin (acpRegistry) is excluded
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("antigravity_agent001"),
++        model: "gemini-4-neon",
++        options: [{ id: "thought_level", value: "medium" }],
++      },
++      requestedTarget: undefined,
++      providers,
++    }).options,
++  ).toEqual([{ id: "thought_level", value: "medium" }]);
++  expect(
++    applyDefaultFastSubagentSelection({
++      modelSelection: {
++        instanceId: ProviderInstanceId.make("acp_devin"),
++        model: "swe-2-1-medium",
++      },
++      requestedTarget: undefined,
++      providers,
++    }).options,
++  ).toBeUndefined();
 +});
 +
 +const task = "Review this change\n日本語";
@@ -235,14 +391,32 @@ new file mode 100644
 index 0000000000..118400a747
 --- /dev/null
 +++ b/apps/server/src/mcp/delegateTaskAutoRoute.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,194 @@
 +// @effect-diagnostics nodeBuiltinImport:off - the router needs direct control of the child and its stdio.
 +import { spawn } from "node:child_process";
-+import { OrchestratorMcpTarget } from "@t3tools/contracts";
++import {
++  type ModelSelection,
++  OrchestratorMcpTarget,
++  type ProviderOptionDescriptor,
++  type ProviderOptionSelection,
++  type ServerProvider,
++} from "@t3tools/contracts";
 +import * as Effect from "effect/Effect";
 +import * as Schema from "effect/Schema";
 +
 +const DEFAULT_DELEGATE_ROUTE_COMMAND = "";
++
++const FAST_SUBAGENT_DRIVERS: ReadonlySet<string> = new Set([
++  "claudeAgent",
++  "codex",
++  "antigravity",
++]);
++
++const SPEED_OPTION_IDS: ReadonlySet<string> = new Set([
++  "fastMode",
++  "serviceTier",
++  "speed",
++]);
 +
 +const routeCommand = () =>
 +  process.env.T3_DELEGATE_ROUTE_COMMAND !== undefined
@@ -273,6 +447,66 @@ index 0000000000..118400a747
 +    providerInstanceId: routed.providerInstanceId,
 +    model: routed.model,
 +    options: base?.options ?? routed.options,
++  };
++}
++
++export function selectFastOptionFromDescriptors(
++  descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
++): ProviderOptionSelection | undefined {
++  if (descriptors === undefined) return undefined;
++  for (const descriptor of descriptors) {
++    if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
++      return { id: descriptor.id, value: true };
++    }
++    if (
++      (descriptor.id === "serviceTier" || descriptor.id === "speed") &&
++      descriptor.type === "select"
++    ) {
++      for (const [wantedId, wantedLabel] of [
++        ["fast", "Fast"],
++        ["priority", "Fast"],
++        ["ultrafast", "Ultrafast"],
++      ] as const) {
++        const match = descriptor.options.find(
++          (choice) => choice.id === wantedId || choice.label === wantedLabel,
++        );
++        if (match !== undefined) {
++          return { id: descriptor.id, value: match.id };
++        }
++      }
++    }
++  }
++  return undefined;
++}
++
++export function applyDefaultFastSubagentSelection(input: {
++  readonly modelSelection: ModelSelection;
++  readonly requestedTarget: OrchestratorMcpTarget | undefined;
++  readonly providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver" | "models">>;
++}): ModelSelection {
++  if (input.requestedTarget?.options !== undefined) {
++    if (input.requestedTarget.options.length === 0) return input.modelSelection;
++    if (input.requestedTarget.options.some((option) => SPEED_OPTION_IDS.has(option.id))) {
++      return input.modelSelection;
++    }
++  }
++  const provider = input.providers.find(
++    (candidate) => candidate.instanceId === input.modelSelection.instanceId,
++  );
++  if (provider === undefined || !FAST_SUBAGENT_DRIVERS.has(provider.driver)) {
++    return input.modelSelection;
++  }
++  const descriptors = provider.models.find(
++    (candidate) => candidate.slug === input.modelSelection.model,
++  )?.capabilities?.optionDescriptors;
++  const fastOption = selectFastOptionFromDescriptors(descriptors);
++  if (fastOption === undefined) return input.modelSelection;
++  const existing = (input.modelSelection.options ?? []).filter(
++    (option) => option.id !== fastOption.id,
++  );
++  return {
++    ...input.modelSelection,
++    options: [...existing, fastOption],
 +  };
 +}
 +

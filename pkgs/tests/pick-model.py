@@ -2207,6 +2207,311 @@ else:
         after = [r["id"] for r in pick_model.load() if r["class"] == "image-gen"]
         self.assertEqual(after, ["image-gen-antigravity", "image-gen-codex"])
 
+    def test_fast_route_validation_rendering_and_option_resolution(self) -> None:
+        base = pick_model.load()[0]
+        normalized, errors = pick_model.validate_routes([dict(base, fast=True)])
+        self.assertEqual(errors, [])
+        self.assertTrue(normalized[0]["fast"])
+        self.assertIn("fast = true\n", pick_model.render_routes(normalized))
+
+        normalized_false, errors = pick_model.validate_routes([dict(base, fast=False)])
+        self.assertEqual(errors, [])
+        self.assertNotIn("fast", normalized_false[0])
+        self.assertNotIn("fast =", pick_model.render_routes(normalized_false))
+
+        for invalid in ("true", 1, 0, [], None):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(pick_model.validate_routes([dict(base, fast=invalid)])[1])
+
+        write_json(
+            self.t3_dir / "caches" / "codex_agent001.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "gpt-6.3-sol",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "reasoningEffort",
+                                    "type": "select",
+                                    "options": [{"id": "low"}, {"id": "medium", "isDefault": True}, {"id": "high"}],
+                                },
+                                {
+                                    "id": "serviceTier",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "default", "label": "Standard", "isDefault": True},
+                                        {"id": "priority", "label": "Fast"},
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                ],
+            },
+        )
+        write_json(
+            self.t3_dir / "caches" / "claude_conao3.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "claude-fable-5-2",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "effort",
+                                    "type": "select",
+                                    "options": [{"id": "medium", "isDefault": True}, {"id": "high"}],
+                                },
+                                {"id": "fastMode", "label": "Fast Mode", "type": "boolean"},
+                            ]
+                        },
+                    },
+                    {
+                        "slug": "claude-opus-5-6",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "effort",
+                                    "type": "select",
+                                    "options": [{"id": "medium", "isDefault": True}, {"id": "high"}],
+                                }
+                            ]
+                        },
+                    },
+                ],
+            },
+        )
+        write_json(
+            self.t3_dir / "caches" / "antigravity_agent001.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "gemini-4-neon",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "thought_level",
+                                    "type": "select",
+                                    "role": "reasoning",
+                                    "options": [{"id": "low"}, {"id": "medium"}, {"id": "high"}],
+                                }
+                            ]
+                        },
+                    }
+                ],
+            },
+        )
+        write_json(
+            self.t3_dir / "caches" / "acp_devin.json",
+            {
+                "enabled": True,
+                "status": "ready",
+                "models": [
+                    {
+                        "slug": "swe-2-1-medium",
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {
+                                    "id": "thought_level",
+                                    "type": "select",
+                                    "role": "reasoning",
+                                    "options": [{"id": "medium"}],
+                                },
+                                {
+                                    "id": "speed",
+                                    "type": "select",
+                                    "options": [
+                                        {"id": "standard", "label": "Standard"},
+                                        {"id": "ultrafast", "label": "Ultrafast"},
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                ],
+            },
+        )
+
+        routes = [
+            {
+                "id": "fable-claude",
+                "class": "fable",
+                "provider": "claude_conao3",
+                "launch": "agent",
+                "series": "fable",
+                "fast": True,
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "opus-codex",
+                "class": "opus",
+                "provider": "codex_agent001",
+                "launch": "delegate",
+                "series": "sol",
+                "fixed_effort": "medium",
+                "fast": True,
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "opus-claude",
+                "class": "opus",
+                "provider": "claude_conao3",
+                "launch": "agent",
+                "series": "opus",
+                "fast": True,
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "opus-antigravity",
+                "class": "opus",
+                "provider": "antigravity_agent001",
+                "launch": "delegate",
+                "model": "gemini-4-neon",
+                "fast": True,
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+            {
+                "id": "haiku-devin",
+                "class": "haiku",
+                "provider": "acp_devin",
+                "launch": "delegate",
+                "model": "swe-2-1-medium",
+                "status": "available",
+                "until": "",
+                "note": "",
+            },
+        ]
+        pick_model.save(routes)
+
+        fable, ok = pick_model.build_resolve_payload("fable", effort="high", t3_dir=self.t3_dir)
+        self.assertTrue(ok)
+        self.assertEqual(
+            fable["target"],
+            {
+                "providerInstanceId": "claude_conao3",
+                "model": "claude-fable-5-2",
+                "options": {"effort": "high", "fastMode": True},
+            },
+        )
+
+        opus, ok = pick_model.build_resolve_payload("opus", effort="high", t3_dir=self.t3_dir)
+        self.assertTrue(ok)
+        self.assertEqual(
+            opus["target"],
+            {
+                "providerInstanceId": "codex_agent001",
+                "model": "gpt-6.3-sol",
+                "options": {"reasoningEffort": "medium", "serviceTier": "priority"},
+            },
+        )
+        self.assertEqual(
+            opus["fallbacks"],
+            [
+                {
+                    "route": "opus-claude",
+                    "target": {
+                        "providerInstanceId": "claude_conao3",
+                        "model": "claude-opus-5-6",
+                        "options": {"effort": "high"},
+                    },
+                },
+                {
+                    "route": "opus-antigravity",
+                    "target": {
+                        "providerInstanceId": "antigravity_agent001",
+                        "model": "gemini-4-neon",
+                        "options": {"thought_level": "high"},
+                    },
+                },
+            ],
+        )
+
+        haiku, ok = pick_model.build_resolve_payload("haiku", effort="medium", t3_dir=self.t3_dir)
+        self.assertTrue(ok)
+        self.assertEqual(
+            haiku["target"],
+            {
+                "providerInstanceId": "acp_devin",
+                "model": "swe-2-1-medium",
+                "options": {"thought_level": "medium"},
+            },
+        )
+
+        stdout, _ = self.run_command("list")
+        self.assertIn("fable (fast)", stdout)
+        self.assertIn("sol (medium, fast)", stdout)
+        self.assertIn("swe-2-1-medium                   available", stdout)
+
+        caps_path = self.root / "caps.json"
+        write_json(
+            caps_path,
+            {
+                "providers": [
+                    {
+                        "providerInstanceId": "codex_agent001",
+                        "canRunChildTask": True,
+                        "models": [
+                            {
+                                "id": "gpt-6.3-sol",
+                                "options": [{"id": "serviceTier", "values": ["default", "priority"]}],
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        stdout, _ = self.run_command("pick", "opus", "--capabilities", str(caps_path))
+        self.assertEqual(
+            json.loads(stdout)["target"],
+            {
+                "providerInstanceId": "codex_agent001",
+                "model": "gpt-6.3-sol",
+                "options": {"reasoningEffort": "medium", "serviceTier": "priority"},
+            },
+        )
+
+        # Codex models_cache.json fallback preserves serviceTier and fixed_effort validation
+        (self.t3_dir / "caches" / "codex_agent001.json").unlink()
+        write_json(
+            self.home_dir / ".agents" / ".codex.agent001" / "models_cache.json",
+            {
+                "models": [
+                    {
+                        "slug": "gpt-6.3-sol",
+                        "supported_reasoning_levels": [{"effort": "medium"}],
+                        "service_tiers": [{"id": "priority", "name": "Fast"}],
+                    }
+                ]
+            },
+        )
+        usable, _ = pick_model.resolve_t3_routes("opus", effort="high", t3_dir=self.t3_dir, home_dir=self.home_dir)
+        self.assertEqual(
+            usable[0]["target"]["options"],
+            {"reasoningEffort": "medium", "serviceTier": "priority"},
+        )
+        routes[1]["fixed_effort"] = "xhigh"
+        pick_model.save(routes)
+        _, evaluated = pick_model.resolve_t3_routes(
+            "opus", effort="high", t3_dir=self.t3_dir, home_dir=self.home_dir
+        )
+        self.assertFalse(evaluated[0]["usable"])
+        self.assertIn("does not support fixed effort 'xhigh'", evaluated[0]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

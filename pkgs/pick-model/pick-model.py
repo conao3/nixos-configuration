@@ -26,7 +26,9 @@ gives `target` for T3 Code's delegate_task; its `series` is resolved to the
 highest version among the provider's models in the orchestrator_capabilities
 JSON passed with --capabilities (`search` the series name when calling it).
 A delegate route with `fixed_effort` pins its reasoning level even when
---effort is supplied. Other routes keep the requested level.
+--effort is supplied. Other routes keep the requested level. A route with
+`fast = true` enables the model's T3 Code fast option (`fastMode`,
+`serviceTier`, or `speed`) when advertised.
 A route with `launch = "dots"` gives the model and reasoning_effort for a Dots subagent.
 A route with `launch = "cli"` gives `command`, the argv of the headless CLI named
 by `provider` with its `model`; append the instruction as the last argument.
@@ -144,7 +146,7 @@ ROUTE_EFFORT_CRITERIA = {
     "medium": "Standard task needing normal reasoning and verification.",
     "high": "Complex, subtle, or high-stakes task needing deep reasoning and thorough edge-case analysis.",
 }
-FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "fixed_effort", "status", "until", "note")
+FIELDS = ("id", "class", "provider", "bb_provider", "launch", "series", "model", "fixed_effort", "fast", "status", "until", "note")
 HEADER = (
     "# 能力クラスごとのモデルの経路。同じ class の中では上の行から使う。\n"
     "# 読み書きは nixos-configuration の pkgs/pick-model/pick-model.py。\n"
@@ -177,6 +179,15 @@ def validate_routes(routes) -> tuple[list[dict], list[str]]:
             errors.append(prefix + f"unknown field {key}")
         route = {}
         for key in FIELDS:
+            if key == "fast":
+                if "fast" not in item:
+                    continue
+                value = item["fast"]
+                if not isinstance(value, bool):
+                    errors.append(prefix + "fast must be a boolean")
+                elif value:
+                    route["fast"] = True
+                continue
             value = item.get(key, "")
             if not isinstance(value, str) or any(0xd800 <= ord(c) <= 0xdfff for c in value):
                 errors.append(prefix + f"{key} must be a valid string")
@@ -444,6 +455,57 @@ def _select_t3_reasoning_option(entry, effort):
     return None
 
 
+def _pick_fast_choice_id(choices, *, label_key="label"):
+    items = [c for c in choices if isinstance(c, dict) and isinstance(c.get("id"), str)]
+    for wanted_id, wanted_label in (("fast", "Fast"), ("priority", "Fast"), ("ultrafast", "Ultrafast")):
+        for choice in items:
+            if choice["id"] == wanted_id or choice.get(label_key) == wanted_label:
+                return choice["id"]
+    return None
+
+
+def _select_t3_fast_option(entry):
+    descriptors = entry.get("capabilities", {}).get("optionDescriptors", [])
+    for descriptor in descriptors:
+        if not isinstance(descriptor, dict):
+            continue
+        did = descriptor.get("id")
+        dtype = descriptor.get("type")
+        if did == "fastMode" and dtype == "boolean":
+            return {"fastMode": True}
+        if did in ("serviceTier", "speed") and dtype == "select":
+            choice_id = _pick_fast_choice_id(descriptor.get("options", []))
+            if choice_id:
+                return {did: choice_id}
+    return None
+
+
+def _select_capabilities_fast_option(route, model, capabilities):
+    if not capabilities:
+        return None
+    provider = next(
+        (p for p in capabilities.get("providers", []) if p.get("providerInstanceId") == route["provider"]),
+        None,
+    )
+    if not provider:
+        return None
+    entry = next((m for m in provider.get("models", []) if m.get("id") == model), None)
+    if not entry:
+        return None
+    for opt in entry.get("options", []):
+        if not isinstance(opt, dict):
+            continue
+        oid = opt.get("id")
+        values = opt.get("values") if isinstance(opt.get("values"), list) else []
+        if oid == "fastMode" and any(v is True for v in values):
+            return {"fastMode": True}
+        if oid in ("serviceTier", "speed"):
+            for wanted in ("fast", "priority", "ultrafast"):
+                if any(v == wanted and isinstance(v, str) for v in values):
+                    return {oid: wanted}
+    return None
+
+
 def _resolve_route_from_cache(route, cache, effort):
     if cache.get("enabled") is False:
         return None, None, "disabled in T3 cache"
@@ -459,7 +521,13 @@ def _resolve_route_from_cache(route, cache, effort):
     if entry is None:
         wanted = route.get("model") or route.get("series")
         return None, None, f"no matching model for {wanted} in T3 cache"
-    return entry["slug"], _select_t3_reasoning_option(entry, effort), None
+    options = _select_t3_reasoning_option(entry, effort)
+    if "fixed_effort" in route and effort not in (options or {}).values():
+        return None, None, f"{entry['slug']} does not support fixed effort {effort!r}"
+    if route.get("fast"):
+        if fast_opt := _select_t3_fast_option(entry):
+            options = {**(options or {}), **fast_opt}
+    return entry["slug"], options, None
 
 
 def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home_dir=None, *, routes=None):
@@ -507,15 +575,20 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
                 resolved_model, options, fail_reason = _resolve_route_from_cache(route, cache, route_effort)
         else:
             driver, _, name = provider.partition("_")
+            fast_opt = None
             if driver == "codex":
                 codex_cache = _load_json(home_path / f".agents/.codex.{name}/models_cache.json")
                 if not isinstance(codex_cache, dict):
                     fail_reason = "T3 cache not found"
                 else:
-                    efforts_by_slug = {
-                        m["slug"]: [e["effort"] for e in m.get("supported_reasoning_levels", []) if isinstance(e, dict) and "effort" in e]
+                    models_by_slug = {
+                        m["slug"]: m
                         for m in codex_cache.get("models", [])
                         if isinstance(m, dict) and isinstance(m.get("slug"), str)
+                    }
+                    efforts_by_slug = {
+                        slug: [e["effort"] for e in m.get("supported_reasoning_levels", []) if isinstance(e, dict) and "effort" in e]
+                        for slug, m in models_by_slug.items()
                     }
                     if "model" in route:
                         resolved_model = route["model"] if route["model"] in efforts_by_slug else None
@@ -524,8 +597,16 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
                     if resolved_model is None:
                         wanted = route.get("model") or route.get("series")
                         fail_reason = f"no matching model for {wanted} in codex models_cache"
-                    elif route_effort and route_effort in efforts_by_slug.get(resolved_model, []):
-                        options = {"reasoningEffort": route_effort}
+                    else:
+                        if route_effort and route_effort in efforts_by_slug.get(resolved_model, []):
+                            options = {"reasoningEffort": route_effort}
+                        if route.get("fast"):
+                            tier_id = _pick_fast_choice_id(
+                                models_by_slug[resolved_model].get("service_tiers", []),
+                                label_key="name",
+                            )
+                            if tier_id:
+                                fast_opt = {"serviceTier": tier_id}
             elif driver == "claude":
                 resolved_model = route.get("model") or route.get("series")
                 if route_effort and route_effort in T3_EFFORT["claude"][1]:
@@ -536,9 +617,11 @@ def resolve_t3_routes(cls, effort="medium", t3_dir=None, skip=(), now=None, home
                     options = {T3_EFFORT[driver][0]: route_effort}
             else:
                 fail_reason = "T3 cache not found"
+            if resolved_model and "fixed_effort" in route and route_effort not in (options or {}).values():
+                fail_reason = f"{resolved_model} does not support fixed effort {route_effort!r}"
+            elif fast_opt:
+                options = {**(options or {}), **fast_opt}
 
-        if resolved_model and "fixed_effort" in route and route_effort not in (options or {}).values():
-            fail_reason = f"{resolved_model} does not support fixed effort {route_effort!r}"
         if fail_reason or not resolved_model:
             evaluated.append({**record, "usable": False, "reason": fail_reason or "unresolved model"})
             continue
@@ -1344,8 +1427,13 @@ def cmd_list(_args):
     clear_expired_limits(routes)
     for route in routes:
         name = route.get("model") or route.get("series")
+        tags = []
         if "fixed_effort" in route:
-            name += f" ({route['fixed_effort']})"
+            tags.append(route["fixed_effort"])
+        if route.get("fast"):
+            tags.append("fast")
+        if tags:
+            name += f" ({', '.join(tags)})"
         until = f" until {route['until']}" if route.get("until") else ""
         print(f"{route['class']:7} {route['id']:24} {route['provider']:18} {name:32} {route['status']}{until}")
 
@@ -1383,9 +1471,15 @@ def cmd_pick(args):
         model = resolve(route, capabilities)
         if model:
             target = {"providerInstanceId": route["provider"], "model": model}
+            options = {}
             if "fixed_effort" in route:
                 option = T3_EFFORT[route["provider"].partition("_")[0]][0]
-                target["options"] = {option: route["fixed_effort"]}
+                options[option] = route["fixed_effort"]
+            if route.get("fast"):
+                if fast_opt := _select_capabilities_fast_option(route, model, capabilities):
+                    options.update(fast_opt)
+            if options:
+                target["options"] = options
             remember(route)
             print(json.dumps({"route": route["id"], "launch": "delegate", "target": target}))
             return
