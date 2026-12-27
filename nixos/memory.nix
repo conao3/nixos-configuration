@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   ...
 }:
@@ -12,7 +13,7 @@ let
     pkgs.zenity
   ];
   topCgroups = pkgs.writeShellScript "memory-top-cgroups" ''
-    systemd-cgtop -m -b -n 1 --depth=6 -r 2>/dev/null \
+    systemd-cgtop -m -b -n 1 --depth=10 -r 2>/dev/null \
       | awk '$1 ~ /\.(scope|service)$/ && $1 !~ /user@[0-9]+\.service$/ && $4 ~ /^[0-9]+$/ {
           n = split($1, p, "/"); name = p[n]
           if (name ~ /^cri-containerd-/) name = "k3s pod " substr(name, 16, 12)
@@ -73,6 +74,33 @@ in
   systemd.services.systemd-oomd.restartTriggers = [
     config.environment.etc."systemd/oomd.conf".source
   ];
+  systemd.slices."-".sliceConfig = {
+    ManagedOOMMemoryPressureLimit = "50%";
+    ManagedOOMSwap = "kill";
+  };
+  systemd.slices."system".sliceConfig.ManagedOOMMemoryPressureLimit = "50%";
+  systemd.slices."user".sliceConfig.ManagedOOMMemoryPressureLimit = "50%";
+  systemd.user.units."slice" = {
+    text = lib.mkForce ''
+      [Slice]
+      ManagedOOMMemoryPressure=kill
+      ManagedOOMMemoryPressureLimit=50%
+    '';
+    overrideStrategy = "asDropin";
+  };
+
+  systemd.user.slices."app-t3code-agents".sliceConfig = {
+    TasksMax = 2048;
+    MemorySwapMax = "8G";
+  };
+  systemd.user.units."t3code-.scope" = {
+    text = ''
+      [Scope]
+      TasksMax=1024
+      MemorySwapMax=4G
+    '';
+    overrideStrategy = "asDropin";
+  };
 
   programs.atop = {
     enable = true;
