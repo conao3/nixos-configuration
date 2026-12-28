@@ -14,7 +14,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 # The ids and accounts of the example file stand in for the real ones.
@@ -739,6 +739,7 @@ class ApiTests(unittest.TestCase):
               patch("collect.fetch_eas_build", side_effect=OSError()),
               patch("collect.fetch_fish_audio", side_effect=OSError()),
               patch("collect.fetch_modal", side_effect=OSError()),
+              patch("collect.fetch_cloudferro", side_effect=OSError()),
               patch("collect.fetch_vercel_gateway", side_effect=OSError()),
               patch("collect.fetch_aws_budget", side_effect=OSError()),
               patch("collect.fetch_kaggle", side_effect=OSError()),
@@ -1112,6 +1113,137 @@ class ComputeTests(unittest.TestCase):
         read.side_effect = [None, None, None, {"ccu": [10, 0, 0], "zone": "UTC"}]
         self.assertEqual(colab()["colab"]["balance"], 10)
         self.assertEqual([call.args[0].split("=")[-1] for call in read.call_args_list], ["2", "0", "1", "3"])
+
+
+class CloudFerroTests(unittest.TestCase):
+    stamp = "2026-12-28T12:00:00+00:00"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.token = self.root / "cloudferro-refresh.token"
+        self.token.write_text("old-refresh\n")
+        os.chmod(self.token, 0o600)
+        self.enterContext(patch("collect.now", return_value=self.stamp))
+
+    @staticmethod
+    def token_reply(payload):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        return response
+
+    def test_fetch_rotates_token_atomically_and_parses_wallet(self):
+        urlopen = self.enterContext(patch("collect.urllib.request.urlopen"))
+        urlopen.return_value = self.token_reply({
+            "access_token": "access-1", "refresh_token": "new-refresh",
+        })
+        api = self.enterContext(patch("collect.api_json", return_value={
+            "id": 10000, "type": "PPU", "value": "249.50000000000000000000", "status": "active",
+        }))
+        data = collect.fetch_cloudferro(self.token, wallet_id="10000")["cloudferro"]
+        self.assertEqual(data, dict(
+            time=self.stamp, reset=collect.CLOUDFERRO_CREDIT_RESET,
+            period=collect.CLOUDFERRO_CREDIT_PERIOD,
+            left=99.8, remaining=249.5, limit=collect.CLOUDFERRO_CREDIT_GRANT_EUR,
+        ))
+        self.assertEqual(self.token.read_text(), "new-refresh\n")
+        self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith(".tmp")], [])
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, collect.CLOUDFERRO_TOKEN_URL)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(parse_qs(request.data.decode()), {
+            "grant_type": ["refresh_token"],
+            "client_id": ["my-portal"],
+            "refresh_token": ["old-refresh"],
+        })
+        self.assertEqual(request.get_header("Origin"), collect.CLOUDFERRO_ORIGIN)
+        self.assertEqual(request.get_header("Content-type"), "application/x-www-form-urlencoded")
+        api.assert_called_once_with(
+            "https://wekeoelasticity.cloudferro.com/api/wallets/10000", "access-1",
+            headers={"Accept": "application/json"},
+        )
+
+    def test_rotation_survives_wallet_failure_and_replace_is_atomic(self):
+        urlopen = self.enterContext(patch("collect.urllib.request.urlopen"))
+        urlopen.return_value = self.token_reply({
+            "access_token": "access-2", "refresh_token": "rotated",
+        })
+        self.enterContext(patch("collect.api_json", side_effect=OSError("wallet down")))
+        with self.assertRaises(OSError):
+            collect.fetch_cloudferro(self.token, wallet_id=10000)
+        self.assertEqual(self.token.read_text(), "rotated\n")
+
+        self.token.write_text("old-refresh\n")
+        urlopen.return_value = self.token_reply({
+            "access_token": "access-3", "refresh_token": "lost",
+        })
+        with patch("collect.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                collect.fetch_cloudferro(self.token, wallet_id=10000)
+        self.assertEqual(self.token.read_text(), "old-refresh\n")
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_missing_config_invalid_responses_and_balance(self):
+        self.assertEqual(collect.CLOUDFERRO_WALLET_ID, "10000")
+        self.assertEqual(collect.CLOUDFERRO_CREDIT_GRANT_EUR, 250.0)
+        self.assertEqual(collect.CLOUDFERRO_CREDIT_PERIOD,
+                         collect.ms("2027-06-28T23:59:59Z") - collect.ms("2026-12-28T10:04:07Z"))
+        urlopen = self.enterContext(patch("collect.urllib.request.urlopen"))
+        api = self.enterContext(patch("collect.api_json"))
+        with self.assertRaises(ValueError):
+            collect.fetch_cloudferro(self.token, wallet_id="")
+        urlopen.assert_not_called()
+
+        self.token.write_text("  \n")
+        with self.assertRaises(ValueError):
+            collect.fetch_cloudferro(self.token, wallet_id=10000)
+        urlopen.assert_not_called()
+
+        self.token.write_text("refresh\n")
+        for payload in ({}, {"access_token": ""}, {"refresh_token": "x"}, []):
+            urlopen.return_value = self.token_reply(payload)
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                collect.fetch_cloudferro(self.token, wallet_id=10000)
+            api.assert_not_called()
+
+        urlopen.return_value = self.token_reply({"access_token": "access"})
+        for body in ({"value": "-0.01"}, {"value": "NaN"}, {"value": "inf"}, {"value": "bad"}, {}, []):
+            api.return_value = body
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                collect.fetch_cloudferro(self.token, wallet_id=10000)
+
+    def test_due_interval_and_errors(self):
+        base = dt.datetime.fromisoformat(self.stamp)
+
+        def at(seconds):
+            return (base + dt.timedelta(seconds=seconds)).isoformat()
+
+        cases = (
+            (None, True), ({}, True), ("not-a-dict", True),
+            ({"time": self.stamp}, False),
+            ({"time": at(-3539)}, False),
+            ({"time": at(-3540)}, True),
+            ({"time": at(1)}, True),
+            ({"time": "bad"}, True),
+            ({"time": self.stamp, "error": True}, True),
+        )
+        for meter, expected in cases:
+            with self.subTest(meter=meter), patch("collect.now", return_value=self.stamp):
+                self.assertEqual(collect.cloudferro_due(meter), expected)
+
+    def test_api_job_requires_wallet_and_token_file(self):
+        widget = self.root / "widget"
+        widget.write_text("")
+        output = self.root / "data.json"
+        with patch.object(collect, "CLOUDFERRO_TOKEN_PATH", self.token):
+            with patch.object(collect, "CLOUDFERRO_WALLET_ID", ""):
+                self.assertNotIn(("cloudferro",), collect.api_jobs(widget, output))
+            with patch.object(collect, "CLOUDFERRO_WALLET_ID", "10000"):
+                self.assertIn(("cloudferro",), collect.api_jobs(widget, output))
+        self.token.unlink()
+        with patch.object(collect, "CLOUDFERRO_TOKEN_PATH", self.token), \
+             patch.object(collect, "CLOUDFERRO_WALLET_ID", "10000"):
+            self.assertNotIn(("cloudferro",), collect.api_jobs(widget, output))
 
 
 class BillingTests(unittest.TestCase):
@@ -2272,6 +2404,7 @@ class MeterFileTests(unittest.TestCase):
             raise OSError("cf" + label)
 
         fetchers = dict(fetch_vercel_gateway="vercelGateway", fetch_modal="modal",
+                        fetch_cloudferro="cloudferro",
                         fetch_elevenlabs="elevenLabs", fetch_fish_audio="fishAudio", fetch_xcode_cloud="xcodeCloud",
                         fetch_kaggle="kaggleGpu", fetch_duet="duet")
         patches = [patch(f"collect.{name}", side_effect=lambda *_, key=key: one(key)) for name, key in fetchers.items()]
@@ -2352,6 +2485,31 @@ class MeterFileTests(unittest.TestCase):
                     self.write("modal", meter)
                 self.run_api(fetched)
                 self.assertEqual(self.read("modal")["used"], used)
+
+    def test_cloudferro_waits_for_its_own_interval(self):
+        rate = dict(time=self.stamp, reset=None, period=1000)
+        fetched = {
+            "claude": self.sample(), "duet": dict(rate, used=1),
+            "cloudferro": dict(rate, left=60, remaining=150, limit=250),
+            "boundless": {"boundlessRate": dict(rate, rate=1), "boundlessBucket": dict(rate, left=1)},
+        }
+        token = self.root / "cloudferro-refresh.token"
+        token.write_text("refresh\n")
+
+        def at(seconds):
+            return (dt.datetime.fromisoformat(self.stamp) + dt.timedelta(seconds=seconds)).isoformat()
+
+        cases = ((None, 0, 60), (dict(rate, left=80), 3539, 80), (dict(rate, left=80), 3540, 60),
+                 (dict(rate, left=80), -1, 60), (dict(rate, left=80, error=True), 0, 60))
+        with patch("collect.CLOUDFERRO_TOKEN_PATH", token), \
+             patch("collect.CLOUDFERRO_WALLET_ID", "10000"):
+            for meter, age, left in cases:
+                with self.subTest(meter=meter, age=age), patch("collect.now", return_value=at(age)):
+                    (self.meters / "cloudferro.json").unlink(missing_ok=True)
+                    if meter:
+                        self.write("cloudferro", meter)
+                    self.run_api(fetched)
+                    self.assertEqual(self.read("cloudferro")["left"], left)
 
     def test_cloudflare_accounts_fail_independently(self):
         rate = dict(time=self.stamp, reset=None, period=1000)

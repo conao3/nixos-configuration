@@ -15,6 +15,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -1448,6 +1449,111 @@ def fetch_modal():
     return {"modal": dict(time=stamp, reset=reset, period=period, used=round(used, 4), limit=30)}
 
 
+CLOUDFERRO_TOKEN_PATH = path_setting(
+    "cloudferro", "token_file", "~/.local/share/llm-usage/cloudferro-refresh.token"
+)
+CLOUDFERRO_WALLET_ID = str(setting("cloudferro", "wallet_id", "") or "").strip()
+CLOUDFERRO_CREDIT_GRANT_EUR = float(setting("cloudferro", "credit_grant_eur", 250.0))
+CLOUDFERRO_CREDIT_START = setting("cloudferro", "credit_start", "1970-01-01T00:00:00Z")
+CLOUDFERRO_CREDIT_RESET = setting("cloudferro", "credit_reset", "1970-01-31T00:00:00Z")
+CLOUDFERRO_CREDIT_PERIOD = ms(CLOUDFERRO_CREDIT_RESET) - ms(CLOUDFERRO_CREDIT_START)
+CLOUDFERRO_INTERVAL_SECONDS = 60 * 60
+CLOUDFERRO_TOKEN_URL = (
+    "https://identity.cloudferro.com/auth/realms/CloudFerro-Cloud/protocol/openid-connect/token"
+)
+CLOUDFERRO_WALLETS_URL = "https://wekeoelasticity.cloudferro.com/api/wallets"
+CLOUDFERRO_ORIGIN = "https://portal.cloudferro.com"
+
+
+def _write_private_file(path, text):
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def cloudferro_access_token(token_path=None):
+    path = Path(token_path) if token_path is not None else CLOUDFERRO_TOKEN_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(lock_fd, "a+b") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            refresh_token = path.read_text().strip()
+            if not refresh_token:
+                raise ValueError("Missing CloudFerro refresh token")
+            body = urllib.parse.urlencode({
+                "grant_type": "refresh_token",
+                "client_id": "my-portal",
+                "refresh_token": refresh_token,
+            }).encode()
+            request = urllib.request.Request(CLOUDFERRO_TOKEN_URL, data=body)
+            request.add_header("Content-Type", "application/x-www-form-urlencoded")
+            request.add_unredirected_header("Origin", CLOUDFERRO_ORIGIN)
+            with urllib.request.urlopen(request, timeout=18) as response:
+                payload = json.load(response)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid CloudFerro token response")
+            rotated = payload.get("refresh_token")
+            if isinstance(rotated, str) and rotated.strip() and rotated.strip() != refresh_token:
+                _write_private_file(path, rotated.strip() + "\n")
+            access_token = payload.get("access_token")
+            if not isinstance(access_token, str) or not access_token:
+                raise ValueError("Missing CloudFerro access token")
+            return access_token
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def cloudferro_due(meter):
+    if not isinstance(meter, dict) or meter.get("error"):
+        return True
+    try:
+        age = (ms(now()) - ms(meter["time"])) / 1000
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return True
+    return not 0 <= age < CLOUDFERRO_INTERVAL_SECONDS - 60
+
+
+def fetch_cloudferro(token_path=None, wallet_id=None):
+    path = Path(token_path) if token_path is not None else CLOUDFERRO_TOKEN_PATH
+    wallet = str(wallet_id if wallet_id is not None else CLOUDFERRO_WALLET_ID).strip()
+    if not wallet:
+        raise ValueError("Missing CloudFerro wallet id")
+    grant = CLOUDFERRO_CREDIT_GRANT_EUR
+    if not (isinstance(grant, (int, float)) and math.isfinite(grant) and grant > 0):
+        raise ValueError("Invalid CloudFerro credit grant")
+    stamp = now()
+    access = cloudferro_access_token(path)
+    data = api_json(
+        f"{CLOUDFERRO_WALLETS_URL}/{urllib.parse.quote(wallet, safe='')}",
+        access,
+        headers={"Accept": "application/json"},
+    )
+    if not isinstance(data, dict):
+        raise ValueError("Invalid CloudFerro wallet response")
+    try:
+        remaining_eur = float(data["value"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid CloudFerro balance") from exc
+    if not math.isfinite(remaining_eur) or remaining_eur < 0:
+        raise ValueError("Invalid CloudFerro balance")
+    left = round(max(0.0, min(100.0, 100.0 * remaining_eur / grant)), 2)
+    return {"cloudferro": dict(
+        time=stamp, reset=CLOUDFERRO_CREDIT_RESET, period=CLOUDFERRO_CREDIT_PERIOD,
+        left=left, remaining=round(remaining_eur, 2), limit=CLOUDFERRO_CREDIT_GRANT_EUR,
+    )}
+
+
 ELEVENLABS_KEY_PATH = Path.home() / ".config/elevenlabs/api-key"
 FISH_AUDIO_KEY_PATH = Path.home() / ".config/fish-audio/api-key"
 
@@ -1552,7 +1658,7 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "vercelGateway", "awsPersonal", "awsCompany",
-    "modal", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
+    "modal", "cloudferro", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
     "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
     *CF_KEYS,
@@ -1795,6 +1901,8 @@ def api_jobs(widget, output):
             fetch_cloudflare_account(label, profile, account_id, include_r2)
         )
     jobs[("modal",)] = fetch_modal
+    if CLOUDFERRO_WALLET_ID and Path(CLOUDFERRO_TOKEN_PATH).is_file():
+        jobs[("cloudferro",)] = fetch_cloudferro
     jobs[("elevenLabs",)] = fetch_elevenlabs
     jobs[("fishAudio",)] = fetch_fish_audio
     jobs[("xcodeCloud",)] = lambda: fetch_xcode_cloud(output)
@@ -1874,6 +1982,8 @@ def update_api(widget, dashboard):
     jobs[("duet",)] = fetch_duet
     if not modal_due(load_meter(dashboard / "meters", "modal", dashboard / "data.json")):
         del jobs[("modal",)]
+    if not cloudferro_due(load_meter(dashboard / "meters", "cloudferro", dashboard / "data.json")):
+        jobs.pop(("cloudferro",), None)
     with ThreadPoolExecutor(max_workers=10) as pool:
         for future in [pool.submit(refresh_meters, dashboard, *job) for job in jobs.items()]:
             future.result()

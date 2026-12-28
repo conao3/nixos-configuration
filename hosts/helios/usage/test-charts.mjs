@@ -183,7 +183,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Object.keys(groups), [
     "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Meta",
     "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub",
-    "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
+    "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio", "CloudFerro",
   ]);
   assert.deepEqual(groups, {
     Host: [
@@ -209,24 +209,25 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Modal: ["modal"],
     ElevenLabs: ["elevenLabs"],
     "Fish Audio": ["fishAudio"],
+    CloudFerro: ["cloudferro"],
   });
   const out = page.cell(meters.dots);
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 42);
+  assert.equal(Object.values(groups).flat().length, 43);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 17);
+  assert.equal(columns.flat().length, 18);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
   assert.deepEqual(Array.from(columns[0]), ["Host", "Cognition"]);
-  assert.deepEqual(Array.from(columns[1]), ["Anthropic", "OpenAI", "Boundless", "Meta"]);
+  assert.deepEqual(Array.from(columns[1]), ["Anthropic", "OpenAI", "Meta", "Modal", "CloudFerro"]);
   assert.deepEqual(Array.from(columns[2]), ["Google"]);
-  assert.deepEqual(Array.from(columns[3]), ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"]);
-  assert.deepEqual(Array.from(columns[4]), ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[3]), ["Boundless", "AWS", "Expo", "Exa", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[4]), ["Cloudflare Main", "Cloudflare Sub", "Vercel", "Apple", "ElevenLabs"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [9, 8, 10, 8, 7],
+    [9, 8, 10, 8, 8],
   );
 });
 
@@ -1027,6 +1028,40 @@ test("GCP Welcome Credit burns down to its expiry at even pace", () => {
   assert.equal(page.validReading("gcpCredit", data), true);
 });
 
+test("CloudFerro Free Trial burns down its €250 credit to expiry at even pace", () => {
+  const start = Date.parse("2026-12-28T10:04:07Z");
+  const reset = Date.parse("2027-06-28T23:59:59Z");
+  const period = reset - start;
+  const at = start + 60 * 24 * hour;
+  const data = {
+    time: iso(at), reset: iso(reset), period, left: 75,
+    remaining: 187.5, limit: 250,
+    history: [[start, 100, reset], [at, 75, reset]],
+  };
+  const meter = (fields = {}) => page.buildMeters({ cloudferro: { ...data, ...fields } }).cloudferro;
+  const m = meter();
+  assert.equal(m.company.name, "CloudFerro");
+  assert.equal(m.periodName, "残高");
+  assert.equal(m.title, "CloudFerro (残高)");
+  assert.equal(m.value, "75%");
+  assert.equal(m.extra, "残り 187.5 / 250 €");
+  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.tone, "var(--blue)");
+  assert.equal(meter({ left: 50 }).tone, "var(--red)");
+  const plot = page.plot(m, true);
+  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.match(plot, /<polyline/);
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
+  assert.equal(page.validReading("cloudferro", data), true);
+  assert.match(html, /href="https:\/\/portal\.cloudferro\.com\/en\/panel\/orders\/pay-per-use"/);
+  elements.detail = { style: { setProperty() {} }, querySelector: () => ({}), showModal() {} };
+  page.showDetails(m);
+  assert.match(elements.detail.innerHTML, /CloudFerro/);
+  assert.match(elements.detail.innerHTML, /€250/);
+  assert.doesNotMatch(elements.detail.innerHTML, forbidden);
+  assert.doesNotMatch(page.cell(m) + m.extra + m.next, forbidden);
+});
+
 test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
   const period = 30 * 24 * hour;
   for (const [key, balance] of [["vercelGateway", 8], ["exa", 20]]) {
@@ -1575,7 +1610,7 @@ test("the default columns stay balanced and normalizeColumns repairs saved layou
   assert.ok(repaired.flat().includes("Cognition"));
   assert.equal(repaired.flat().filter((name) => name === "Host").length, 1);
   assert.ok(!repaired.flat().includes("Unknown"));
-  assert.equal(repaired.flat().length, 17);
+  assert.equal(repaired.flat().length, 18);
   // Invalid input falls back to the default.
   for (const bad of [null, undefined, "x", [], [["Unknown"]]])
     assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(bad))), fallbackCopy);
@@ -1607,9 +1642,9 @@ test("a synced layout from the server rebuilds columns and nav without losing th
   const swapped = [
     ["Google"],
     ["Host", "Cognition"],
-    ["Anthropic", "OpenAI", "Boundless", "Meta"],
-    ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"],
-    ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"],
+    ["Anthropic", "OpenAI", "Meta", "Modal", "CloudFerro"],
+    ["Boundless", "AWS", "Expo", "Exa", "Fish Audio"],
+    ["Cloudflare Main", "Cloudflare Sub", "Vercel", "Apple", "ElevenLabs"],
   ];
   const next = "1797890000123456999";
   p.context.respond = (url) => url.startsWith("changes")
@@ -1683,8 +1718,8 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 17);
-  assert.equal(rows.length, 42);
+  assert.equal(companies.length, 18);
+  assert.equal(rows.length, 43);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,

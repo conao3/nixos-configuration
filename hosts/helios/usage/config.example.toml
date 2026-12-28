@@ -16,6 +16,13 @@ credit_grant_jpy = 47159.0
 credit_start = "2026-12-03T00:00:00Z"
 credit_reset = "2027-01-28T23:59:59Z"
 
+[cloudferro]
+token_file = "~/.local/share/llm-usage/cloudferro-refresh.token"
+wallet_id = 10000
+credit_grant_eur = 250.0
+credit_start = "2026-12-28T10:04:07Z"
+credit_reset = "2027-06-28T23:59:59Z"
+
 [app_store_connect]
 env_file = "~/.config/app-store-connect/eas.env"
 key_dir = "~/.config/app-store-connect/keys"

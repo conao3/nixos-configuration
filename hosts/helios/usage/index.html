@@ -538,7 +538,7 @@
     </p>
     <p>
       Expo は EAS Build の月間ビルド枠 (Free プラン: iOS 15 回、全体 30 回、毎月 UTC 1 日リセット) を表示します。均等ペースを下回ると赤くなります。
-      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジットは GCP ウェルカムクレジット（Free Trial、47,159 円）の残額で、2027-01-28 の失効に向けた均等ペースを表示します。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジットは GCP ウェルカムクレジット（Free Trial、47,159 円）の残額で、2027-01-28 の失効に向けた均等ペースを表示します。CloudFerro は Free Trial クレジット（€250、6 か月、2027-06-28 失効）の残額で、失効に向けた均等ペースを表示します。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
@@ -550,7 +550,7 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP は約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP、CloudFerro は約 1 時間ごとです。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -568,6 +568,7 @@
     <a href="https://dashboard.exa.ai/billing" target="_blank" rel="noopener">Exa ↗</a>
     <a href="https://us-east-1.console.aws.amazon.com/billing/home#/budgets" target="_blank" rel="noopener">AWS Budgets ↗</a>
     <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener">Cloudflare ↗</a>
+    <a href="https://portal.cloudferro.com/en/panel/orders/pay-per-use" target="_blank" rel="noopener">CloudFerro ↗</a>
     <span id="links"></span>
   </details>
   <script>
@@ -648,6 +649,7 @@
       { name: "Modal", rows: [["modal", "Modal", "月間"]] },
       { name: "ElevenLabs", rows: [["elevenLabs", "ElevenLabs", "月間"]] },
       { name: "Fish Audio", rows: [["fishAudio", "Fish Audio", "月間"]] },
+      { name: "CloudFerro", rows: [["cloudferro", "CloudFerro", "残高"]] },
     ];
     const PICK_PALETTE = {
       pickModelProvider: {
@@ -783,6 +785,13 @@
       modal: {
         kind: "promo",
         about: "Modal Starter 月間無料クレジット（$30/月、支払上限 $0、毎月 UTC 1 日リセット）",
+      },
+      cloudferro: {
+        kind: "quota",
+        about: "CloudFerro Free Trial クレジット（€250、6 か月、2027-06-28 失効）の残額。均等ペースを下回ると赤表示",
+        credits: ["remaining", "limit"],
+        creditsUnit: "€",
+        resetLabel: "失効",
       },
       elevenLabs: {
         kind: "quota",
@@ -1631,10 +1640,10 @@
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
     const DEFAULT_COMPANY_COLUMNS = [
       ["Host", "Cognition"],
-      ["Anthropic", "OpenAI", "Boundless", "Meta"],
+      ["Anthropic", "OpenAI", "Meta", "Modal", "CloudFerro"],
       ["Google"],
-      ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"],
-      ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"],
+      ["Boundless", "AWS", "Expo", "Exa", "Fish Audio"],
+      ["Cloudflare Main", "Cloudflare Sub", "Vercel", "Apple", "ElevenLabs"],
     ];
     // Height of a column in card units: one cell plus a fixed share per section.
     const columnHeight = (names) =>
