@@ -227,6 +227,16 @@
     };
   };
 
+  # nixpkgs's cgit module emits an unanchored regex location (`/.+/(info/refs|git-upload-pack)`).
+  # Keep nixpkgs's default skips because defining this option replaces its default list.
+  services.nginx.checkConfig.skips = [
+    "default_server_flag"
+    "try_files_is_evil_too"
+    "proxy_buffering_off"
+    "ssl_ecdh_curve"
+    "unanchored_regex"
+  ];
+
   services.nginx.virtualHosts."cgit.local" = {
     listen = [
       {
