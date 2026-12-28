@@ -550,7 +550,7 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Fireworks Nexus、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP は約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP は約 1 時間ごとです。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -559,7 +559,6 @@
     <a href="https://one.google.com/ai/activity" target="_blank" rel="noopener">Google AI クレジット ↗</a>
     <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Claude と Duet ↗</a>
     <a href="https://inference.boundless.network/settings/usage" target="_blank" rel="noopener">Boundless ↗</a>
-    <a href="https://nexus.fireworks.ai" target="_blank" rel="noopener">Fireworks Nexus ↗</a>
     <a href="https://colab.research.google.com/" target="_blank" rel="noopener">Colab ↗</a>
     <a href="https://www.kaggle.com/settings" target="_blank" rel="noopener">Kaggle ↗</a>
     <a href="https://modal.com/settings/conao3/usage" target="_blank" rel="noopener">Modal ↗</a>
@@ -624,13 +623,6 @@
           ["boundlessBucket", "バケツ", "5時間"],
         ],
       },
-      {
-        name: "Fireworks",
-        rows: [
-          ["nexusFiveHour", "Nexus", "5時間"],
-          ["nexus", "Nexus", "月間"],
-        ],
-      },
       { name: "Meta", rows: [["muse", "Muse", "週間"]] },
       { name: "Cognition", rows: [["devin", "Devin", "週間"]] },
       { name: "AWS", rows: [
@@ -659,7 +651,6 @@
     ];
     const PICK_PALETTE = {
       pickModelProvider: {
-        nexus: ["#7ee787", "Nexus"],
         claude: ["#f0a35e", "Claude"],
         codex: ["#72bbff", "Codex"],
         boundless: ["#c59dff", "Boundless"],
@@ -733,15 +724,6 @@
       boundlessBucket: {
         kind: "promo",
         about: (d) => `${d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${d?.limit || 3}、常時 ${centsPerMin((d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
-      },
-      nexusFiveHour: {
-        kind: "quota",
-        about: "Fireworks Nexus 5時間ローリング枠。均等ペースを下回ると赤表示",
-        unknownReset: "未使用（次回利用で開始）",
-      },
-      nexus: {
-        kind: "quota",
-        about: "Fireworks Nexus プラン枠（月間）",
       },
       vercelGateway: {
         kind: "balance",
@@ -831,7 +813,7 @@
       },
       pickModelProvider: {
         kind: "pick",
-        about: "pick-model の直近 24 時間 (1 時間刻み) の配分先プロバイダ別件数 (Helios + Eos)。下から Nexus (緑)、Claude (橙)、Codex (青)、Boundless (紫)、Gemini (水色)、Other (灰)",
+        about: "pick-model の直近 24 時間 (1 時間刻み) の配分先プロバイダ別件数 (Helios + Eos)。下から Claude (橙)、Codex (青)、Boundless (紫)、Gemini (水色)、Other (灰)",
       },
       pickModelClass: {
         kind: "pick",
@@ -1649,10 +1631,10 @@
     const companyByName = Object.fromEntries(companies.map((c) => [c.name, c]));
     const DEFAULT_COMPANY_COLUMNS = [
       ["Host", "Cognition"],
-      ["Anthropic", "OpenAI", "Fireworks", "Boundless"],
+      ["Anthropic", "OpenAI", "Boundless", "Meta"],
       ["Google"],
-      ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"],
-      ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"],
+      ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"],
+      ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"],
     ];
     // Height of a column in card units: one cell plus a fixed share per section.
     const columnHeight = (names) =>

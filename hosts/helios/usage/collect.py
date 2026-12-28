@@ -446,7 +446,7 @@ def fetch_t3_threads(db_path=T3_DB_PATH, meter_path=None, now_iso=None, read_eos
 
 
 PICK_MODEL_STATE_DIR = Path.home() / ".local/state/pick-model"
-PICK_PROVIDER_KEYS = ("nexus", "claude", "codex", "boundless", "gemini", "other")
+PICK_PROVIDER_KEYS = ("claude", "codex", "boundless", "gemini", "other")
 PICK_CLASS_KEYS = ("fable", "opus", "sonnet", "haiku", "write", "other")
 PICK_CLASS_ALIASES = {"proofread": "write"}
 
@@ -538,13 +538,13 @@ def fetch_pick_model(state_dir=PICK_MODEL_STATE_DIR, now_iso=None):
     at = ms(stamp)
     end_hour = (at // 3600000) * 3600000
     start_hour = end_hour - 23 * 3600000
-    provider_bins = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
-    class_bins = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
+    provider_bins = [[start_hour + i * 3600000, *([0] * len(PICK_PROVIDER_KEYS))] for i in range(24)]
+    class_bins = [[start_hour + i * 3600000, *([0] * len(PICK_CLASS_KEYS))] for i in range(24)]
     total = recent_total = fallback = 0
-    provider_totals = [0] * 6
-    provider_recent = [0] * 6
-    class_totals = [0] * 6
-    class_recent = [0] * 6
+    provider_totals = [0] * len(PICK_PROVIDER_KEYS)
+    provider_recent = [0] * len(PICK_PROVIDER_KEYS)
+    class_totals = [0] * len(PICK_CLASS_KEYS)
+    class_recent = [0] * len(PICK_CLASS_KEYS)
     route_counts = Counter()
     recent_route_counts = Counter()
 
@@ -1522,58 +1522,6 @@ def fetch_kaggle():
     }
 
 
-def fetch_nexus():
-    key = api_key("nexus", "agent002")
-
-    def fetch(path):
-        return api_json(f"https://api.fireworks.ai/v1/{path}", key)
-
-    def left(used):
-        if not math.isfinite(used):
-            raise ValueError("Invalid Nexus usage")
-        return round(max(0, min(100, 100 - used)), 2)
-
-    account = fetch("accounts")["accounts"][0]["name"]
-    if not re.fullmatch(r"accounts/[^/]+", account):
-        raise ValueError("Invalid Nexus account")
-    user = fetch(f"{account}/users")["users"][0]["name"]
-    if not user.startswith(f"{account}/users/"):
-        raise ValueError("Invalid Nexus user")
-    usage = fetch(f"{user}/nexusPlanUsage")
-    monthly = usage["monthly"]
-    start, reset = monthly.get("startTime"), monthly.get("endTime")
-    period = ms(reset) - ms(start) if start and reset else 0
-    stamp = now()
-    item = dict(
-        time=stamp, left=left(float(monthly["usedPercent"])), reset=reset,
-        period=period if period > 0 else 30 * 86400000,
-    )
-    five_hour = dict(time=stamp, left=100.0, reset=None, period=5 * 3600000)
-    rolling = usage.get("rollingWindow")
-    if isinstance(rolling, dict):
-        used = rolling.get("usedPercent")
-        if type(used) in (int, float) and math.isfinite(used):
-            short_left = left(used)
-            item["short"] = short_left
-            five_hour["left"] = short_left
-            r_start, r_reset = rolling.get("startTime"), rolling.get("endTime")
-            if r_reset:
-                item["shortReset"] = r_reset
-                five_hour["reset"] = r_reset
-            if r_start and r_reset:
-                r_period = ms(r_reset) - ms(r_start)
-                if r_period > 0:
-                    five_hour["period"] = r_period
-    plans = fetch(f"{account}/nexusPlans").get("nexusPlans", [])
-    plan = next((p for p in plans if p.get("state") in ("ACTIVE", "CANCELING")), None)
-    if not plan:
-        plan = next((p for p in plans if p.get("state") != "ENDED"), {})
-    if plan.get("endTime"):
-        item["end"] = plan["endTime"]
-        five_hour["end"] = plan["endTime"]
-    return {"nexus": item, "nexusFiveHour": five_hour}
-
-
 def fetch_duet():
     path = Path.home() / ".local/share/claude-usage/duet.json"
     plan = json.loads(path.read_text())
@@ -1603,7 +1551,7 @@ BROWSER_GROUPS = (
 ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
-    "boundlessBucket", "nexus", "nexusFiveHour", "vercelGateway", "awsPersonal", "awsCompany",
+    "boundlessBucket", "vercelGateway", "awsPersonal", "awsCompany",
     "modal", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
     "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
@@ -1837,7 +1785,6 @@ def api_jobs(widget, output):
         raise ValueError("Missing usage widget sources")
     jobs = {(name,): lambda name=name: {name: read(name, sources[name])} for name in names}
     jobs[("boundlessRate", "boundlessBucket")] = lambda: fetch_boundless(output)
-    jobs[("nexus", "nexusFiveHour")] = fetch_nexus
     jobs[("vercelGateway",)] = fetch_vercel_gateway
     for key, path in AWS_CREDS_PATHS.items():
         jobs[(key,)] = lambda path=path, key=key: fetch_aws_budget(path, key)

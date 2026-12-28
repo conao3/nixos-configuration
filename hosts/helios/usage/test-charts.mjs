@@ -181,7 +181,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   const groups = {};
   for (const [key, m] of Object.entries(meters)) (groups[m.company.name] ??= []).push(key);
   assert.deepEqual(Object.keys(groups), [
-    "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Fireworks", "Meta",
+    "Host", "Anthropic", "OpenAI", "Google", "Boundless", "Meta",
     "Cognition", "AWS", "Cloudflare Main", "Cloudflare Sub",
     "Apple", "Expo", "Vercel", "Exa", "Modal", "ElevenLabs", "Fish Audio",
   ]);
@@ -197,7 +197,6 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
       "googleAiCredits", "gcp", "gcpCredit", "colab", "kaggleGpu",
     ],
     Boundless: ["boundlessRate", "boundlessBucket"],
-    Fireworks: ["nexusFiveHour", "nexus"],
     Meta: ["muse"],
     Cognition: ["devin"],
     AWS: ["awsPersonal", "awsCompany"],
@@ -215,19 +214,19 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 44);
+  assert.equal(Object.values(groups).flat().length, 42);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
-  assert.equal(columns.flat().length, 18);
+  assert.equal(columns.flat().length, 17);
   assert.deepEqual(Array.from(columns.flat()).sort(), Object.keys(groups).sort());
   assert.deepEqual(Array.from(columns[0]), ["Host", "Cognition"]);
-  assert.deepEqual(Array.from(columns[1]), ["Anthropic", "OpenAI", "Fireworks", "Boundless"]);
+  assert.deepEqual(Array.from(columns[1]), ["Anthropic", "OpenAI", "Boundless", "Meta"]);
   assert.deepEqual(Array.from(columns[2]), ["Google"]);
-  assert.deepEqual(Array.from(columns[3]), ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"]);
-  assert.deepEqual(Array.from(columns[4]), ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"]);
+  assert.deepEqual(Array.from(columns[3]), ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"]);
+  assert.deepEqual(Array.from(columns[4]), ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [9, 9, 10, 9, 7],
+    [9, 8, 10, 8, 7],
   );
 });
 
@@ -620,42 +619,6 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
   assert(plot.includes('points="3.00 43.20 317.00 54.40"'));
 });
 
-test("Nexus shows monthly balance and only paces a short window with a reset", () => {
-  const nexus = { ...sample, period: 8 * 24 * hour, left: 99.96 };
-  const monthly = page.buildMeters({ nexus }).nexus;
-  assert.equal(monthly.title, "Nexus (月間)");
-  assert.equal(monthly.value, "100%");
-  assert.equal(monthly.next, page.fmt(nexus.reset) + " リセット");
-  assert.equal(monthly.extra, "");
-  for (const shortReset of [undefined, null, "invalid"]) {
-    const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
-    assert.equal(m.extra, '5時間枠 残り <span style="color:var(--blue)">10%</span>');
-  }
-  const shortReset = iso(end + 2 * hour);
-  const m = page.buildMeters({ nexus: { ...nexus, short: 10, shortReset } }).nexus;
-  assert.match(m.extra, /var\(--red\)/);
-  assert.ok(m.extra.endsWith(`(${page.fmt(shortReset)} リセット)`));
-  const five = page.buildMeters({
-    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 39.9, reset: shortReset },
-  }).nexusFiveHour;
-  assert.equal(five.title, "Nexus (5時間)");
-  assert.equal(five.value, "40%");
-  assert.equal(five.tone, "var(--red)");
-  assert.equal(five.next, page.fmt(shortReset) + " リセット");
-  assert(guide(page.plot(five)));
-  assert.doesNotMatch(page.plot(five), /<circle/);
-  const fiveOk = page.buildMeters({
-    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 40, reset: shortReset },
-  }).nexusFiveHour;
-  assert.equal(fiveOk.tone, "var(--blue)");
-  const fiveIdle = page.buildMeters({
-    nexusFiveHour: { time: iso(end), period: 5 * hour, left: 100, reset: null },
-  }).nexusFiveHour;
-  assert.equal(fiveIdle.value, "100%");
-  assert.equal(fiveIdle.next, "未使用（次回利用で開始）");
-  assert.equal(fiveIdle.tone, "var(--blue)");
-});
-
 test("Colab shows carried units, current assignments and the low balance threshold", () => {
   const meter = (balance, props = {}) =>
     page.buildMeters({ colab: { time: iso(end), balance, ...props } }).colab;
@@ -785,24 +748,25 @@ test("T3 Code stacks Running on top of Waiting and Done as Run / Wait / Done", (
 
 test("Pick Model shows stacked hourly provider and class bars", () => {
   const startHour = end - 23 * hour;
-  const emptyBins = () => Array.from({ length: 24 }, (_, i) => [startHour + i * hour, 0, 0, 0, 0, 0, 0]);
-  const providerHistory = emptyBins();
-  providerHistory[22][3] = 1; // codex in the 23rd hour
-  providerHistory[23][1] = 2; // nexus in the last hour
-  providerHistory[23][2] = 1; // claude in the last hour
-  const classHistory = emptyBins();
+  const emptyProviderBins = () => Array.from({ length: 24 }, (_, i) => [startHour + i * hour, 0, 0, 0, 0, 0]);
+  const emptyClassBins = () => Array.from({ length: 24 }, (_, i) => [startHour + i * hour, 0, 0, 0, 0, 0, 0]);
+  const providerHistory = emptyProviderBins();
+  providerHistory[22][2] = 1; // codex in the 23rd hour
+  providerHistory[23][1] = 1; // claude in the last hour
+  providerHistory[23][3] = 2; // boundless in the last hour
+  const classHistory = emptyClassBins();
   classHistory[23][1] = 1; // fable
   classHistory[23][5] = 1; // write
   classHistory[23][6] = 1; // other
   const shared = {
     time: iso(end), period: 86400000, total: 3, recentTotal: 3, fallback: 1,
-    topRoutes: [["sonnet-nexus", 2], ["opus-codex", 1]],
-    recentRoutes: [["sonnet-nexus", 2], ["opus-codex", 1]],
+    topRoutes: [["sonnet-boundless", 2], ["opus-codex", 1]],
+    recentRoutes: [["sonnet-boundless", 2], ["opus-codex", 1]],
   };
   const provider = {
     ...shared,
-    keys: ["nexus", "claude", "codex", "boundless", "gemini", "other"],
-    totals: [2, 1, 1, 0, 0, 0], recentTotals: [2, 1, 1, 0, 0, 0],
+    keys: ["claude", "codex", "boundless", "gemini", "other"],
+    totals: [1, 1, 2, 0, 0], recentTotals: [1, 1, 2, 0, 0],
     pickHistory: providerHistory,
   };
   const klass = {
@@ -818,11 +782,11 @@ test("Pick Model shows stacked hourly provider and class bars", () => {
   assert.equal(m.tone, "#dce5ea");
   assert.equal(m.next, "直近1時間 3 件、FB 33%");
   assert.equal(m.extra,
-    '<span style="color:#7ee787">Nexus 2 (67%)</span>　<span style="color:#f0a35e">Claude 1 (33%)</span>' +
-    '　<span style="color:#72bbff">Codex 1 (33%)</span>　直近1h: sonnet-nexus 2、opus-codex 1');
+    '<span style="color:#f0a35e">Claude 1 (33%)</span>　<span style="color:#72bbff">Codex 1 (33%)</span>' +
+    '　<span style="color:#c59dff">Boundless 2 (67%)</span>　直近1h: sonnet-boundless 2、opus-codex 1');
   assert.equal(meters.pickModelClass.extra,
     '<span style="color:#f07a7a">Fable 1 (33%)</span>　<span style="color:#c59dff">Write 1 (33%)</span>' +
-    '　<span style="color:#8f9fa7">Other 1 (33%)</span>　直近1h: sonnet-nexus 2、opus-codex 1');
+    '　<span style="color:#8f9fa7">Other 1 (33%)</span>　直近1h: sonnet-boundless 2、opus-codex 1');
   assert.equal(page.validReading("pickModelProvider", { ...provider, total: -1 }), false);
   assert.equal(page.validReading("pickModelProvider", { ...provider, keys: null }), false);
   assert.equal(page.validReading("pickModelProvider", { ...provider, totals: null }), false);
@@ -830,7 +794,7 @@ test("Pick Model shows stacked hourly provider and class bars", () => {
   // Zero-event breakdown omits the fallback percentage and keeps a plain count.
   const idle = page.buildMeters({
     pickModelProvider: { ...provider, total: 0, recentTotal: 0, fallback: 0,
-                         totals: [0, 0, 0, 0, 0, 0], recentRoutes: [] },
+                         totals: [0, 0, 0, 0, 0], recentRoutes: [] },
   }).pickModelProvider;
   assert.equal(idle.value, "0 件");
   assert.equal(idle.next, "直近1時間 0 件");
@@ -847,10 +811,10 @@ test("Pick Model shows stacked hourly provider and class bars", () => {
   // One codex bar in the 23rd hour anchored to the baseline.
   assert.deepEqual(rects[0], { x: 291.82, y: 46, w: 9.36, h: 14, fill: "#72bbff" });
   assert.equal(rects[0].y + rects[0].h, 60);
-  // Nexus below Claude in the last hour, stacked contiguously upward from 60.
-  assert.deepEqual(rects[1], { x: 304.82, y: 32, w: 9.36, h: 28, fill: "#7ee787" });
+  // Claude below Boundless in the last hour, stacked contiguously upward from 60.
+  assert.deepEqual(rects[1], { x: 304.82, y: 46, w: 9.36, h: 14, fill: "#f0a35e" });
   assert.equal(rects[1].y + rects[1].h, 60);
-  assert.deepEqual(rects[2], { x: 304.82, y: 18, w: 9.36, h: 14, fill: "#f0a35e" });
+  assert.deepEqual(rects[2], { x: 304.82, y: 18, w: 9.36, h: 28, fill: "#c59dff" });
   assert.equal(rects[2].y + rects[2].h, rects[1].y);
   const expanded = page.plot(m, true);
   assert(expanded.includes(`<span>${page.fmt(startHour)}</span><span>${page.fmt(startHour + 24 * hour)}</span>`));
@@ -1611,7 +1575,7 @@ test("the default columns stay balanced and normalizeColumns repairs saved layou
   assert.ok(repaired.flat().includes("Cognition"));
   assert.equal(repaired.flat().filter((name) => name === "Host").length, 1);
   assert.ok(!repaired.flat().includes("Unknown"));
-  assert.equal(repaired.flat().length, 18);
+  assert.equal(repaired.flat().length, 17);
   // Invalid input falls back to the default.
   for (const bad of [null, undefined, "x", [], [["Unknown"]]])
     assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(bad))), fallbackCopy);
@@ -1643,9 +1607,9 @@ test("a synced layout from the server rebuilds columns and nav without losing th
   const swapped = [
     ["Google"],
     ["Host", "Cognition"],
-    ["Anthropic", "OpenAI", "Fireworks", "Boundless"],
-    ["AWS", "Cloudflare Main", "Cloudflare Sub", "Expo"],
-    ["Vercel", "Modal", "Exa", "Meta", "Apple", "ElevenLabs", "Fish Audio"],
+    ["Anthropic", "OpenAI", "Boundless", "Meta"],
+    ["AWS", "Cloudflare Main", "Cloudflare Sub", "Vercel"],
+    ["Modal", "Exa", "Expo", "Apple", "ElevenLabs", "Fish Audio"],
   ];
   const next = "1797890000123456999";
   p.context.respond = (url) => url.startsWith("changes")
@@ -1719,8 +1683,8 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const { companies, specs } = runInNewContext("({ companies, specs: METER_META })", page);
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
-  assert.equal(companies.length, 18);
-  assert.equal(rows.length, 44);
+  assert.equal(companies.length, 17);
+  assert.equal(rows.length, 42);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
@@ -1730,8 +1694,8 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
     ...(key.startsWith("eas") ? { usedIos: 2, limitIos: 15, usedTotal: 2, limitTotal: 30, waived: 1 } : {}),
     ...(specs[key].kind === "pick" ? {
       total: 6, recentTotal: 1, fallback: 1,
-      keys: ["nexus"], totals: [6], recentTotals: [1], topRoutes: [["sonnet-nexus", 6]],
-      recentRoutes: [["sonnet-nexus", 1]], pickHistory: [[end, 6]],
+      keys: ["boundless"], totals: [6], recentTotals: [1], topRoutes: [["sonnet-boundless", 6]],
+      recentRoutes: [["sonnet-boundless", 1]], pickHistory: [[end, 6]],
     } : {}),
   }]));
   const built = page.buildMeters(items);

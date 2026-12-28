@@ -128,7 +128,7 @@ const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<',
   .replaceAll('>','&gt;').replaceAll('"','&quot;')
 let original, draft = [], resolved = {}, filter = '', changed = 0, dragging, timer, revision = 0
 let expanded = new Set()
-const presets = ['codex','claude','antigravity','boundless','nexus','devin']
+const presets = ['codex','claude','antigravity','boundless','devin']
 const matches = (r, key) => [r.id, r.provider, r.provider.split('_')[0], r.id.replace(/^[^-]+-/, '')].includes(key)
 const members = cls => draft.filter(r => r.class === cls)
 const classes = () => [...new Set([...original.classes.map(c => c.id), ...draft.map(r => r.class)])]

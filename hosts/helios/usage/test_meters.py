@@ -451,49 +451,6 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.fetch_boundless(self.output)
 
-    def nexus(self, rolling, plans, start="2026-12-20T00:00:00Z"):
-        self.api.side_effect = [
-            {"accounts": [{"name": "accounts/a"}]},
-            {"users": [{"name": "accounts/a/users/u"}]},
-            {"monthly": {"startTime": start, "endTime": "2026-12-28T00:00:00Z",
-                         "usedPercent": 0.03729467}, "rollingWindow": rolling},
-            {"nexusPlans": plans},
-        ]
-        return collect.fetch_nexus()
-
-    def test_nexus_windows_and_cancellation(self):
-        active = self.nexus(None, [{"state": "ACTIVE", "endTime": None}])
-        self.assertEqual(active["nexus"], dict(time=self.stamp, left=99.96, period=8 * 86400000,
-                                               reset="2026-12-28T00:00:00Z"))
-        self.assertEqual(active["nexusFiveHour"], dict(time=self.stamp, left=100.0,
-                                                       period=5 * 3600000, reset=None))
-        cancel_res = self.nexus({
-            "usedPercent": 12.34,
-            "startTime": "2026-12-21T22:00:00Z",
-            "endTime": "2026-12-22T03:00:00Z",
-        }, [
-            {"state": "ENDED"}, {"state": "PENDING"},
-            {"state": "CANCELING", "endTime": self.stamp},
-        ])
-        cancel = cancel_res["nexus"]
-        self.assertEqual(cancel["short"], 87.66)
-        self.assertEqual(cancel["shortReset"], "2026-12-22T03:00:00Z")
-        self.assertEqual(cancel["end"], self.stamp)
-        self.assertEqual(cancel_res["nexusFiveHour"], dict(
-            time=self.stamp, left=87.66, period=5 * 3600000,
-            reset="2026-12-22T03:00:00Z", end=self.stamp,
-        ))
-        partial = self.nexus({"usedPercent": 102}, [], start=None)
-        self.assertEqual(partial["nexus"]["short"], 0)
-        self.assertNotIn("shortReset", partial["nexus"])
-        self.assertEqual(partial["nexus"]["period"], 30 * 86400000)
-        self.assertEqual(partial["nexusFiveHour"], dict(
-            time=self.stamp, left=0, period=5 * 3600000, reset=None,
-        ))
-        nan_res = self.nexus({"usedPercent": float("nan")}, [])
-        self.assertNotIn("short", nan_res["nexus"])
-        self.assertEqual(nan_res["nexusFiveHour"]["left"], 100.0)
-
     @patch("collect.gcp_access_token", return_value="token")
     def test_gcp_pending_only_for_missing_table(self, token):
         self.api.side_effect = HTTPError("url", 404, "missing", {}, None)
@@ -733,7 +690,7 @@ class ApiTests(unittest.TestCase):
             f"gist.githubusercontent.com/conao3/abc/raw/{name}-usage.json"
             for name in ("claude", "codex", "devin", "muse", "antigravity")
         ))
-        keys = ("boundlessRate", "boundlessBucket", "nexus", "nexusFiveHour", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
+        keys = ("boundlessRate", "boundlessBucket", "modal", "kaggleGpu", "elevenLabs", "fishAudio")
         keys += ("xcodeCloud", "easBuildIos", "easBuildTotal", "vercelGateway", "awsPersonal", "awsCompany")
         previous = dict(time=self.stamp, history=[[collect.ms(self.stamp), 50, None]])
         retired = ("boundlessDay", "boundlessHour")
@@ -1836,7 +1793,7 @@ class PickModelTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.state = self.root / "pick-model"
         (self.state / "peers").mkdir(parents=True)
-        self.provider_keys = ["nexus", "claude", "codex", "boundless", "gemini", "other"]
+        self.provider_keys = ["claude", "codex", "boundless", "gemini", "other"]
         self.class_keys = ["fable", "opus", "sonnet", "haiku", "write", "other"]
 
     @staticmethod
@@ -1853,7 +1810,7 @@ class PickModelTests(unittest.TestCase):
         lines = [
             "",
             '{"timestamp": "2026-12-22T12:00:00+00:00", "result": {"ok": true, "rou',  # mid-append
-            self.event("2026-12-22T12:10:00+00:00", "sonnet-nexus", "sonnet", False),
+            self.event("2026-12-22T12:10:00+00:00", "sonnet-boundless", "sonnet", False),
             self.event("2026-12-22T12:20:00+00:00", "opus-claude", "opus", True),
             self.event("2026-12-22T11:20:00+00:00", "write-gemini", "write", False),
             self.event("2026-12-21T15:05:00+00:00", "fable-codex", "fable", True),
@@ -1861,8 +1818,8 @@ class PickModelTests(unittest.TestCase):
             self.event("2026-12-21T13:00:00+00:00", "proofread-gemini", "proofread", False),
             self.event("2026-12-22T12:00:00+00:00", "custom", "weird", False),
             # Outside the 24h window, failed, or malformed entries are ignored.
-            self.event("2026-12-21T12:59:59+00:00", "sonnet-nexus", "sonnet", False),
-            self.event("2026-12-22T12:30:01+00:00", "sonnet-nexus", "sonnet", False),
+            self.event("2026-12-21T12:59:59+00:00", "sonnet-boundless", "sonnet", False),
+            self.event("2026-12-22T12:30:01+00:00", "sonnet-boundless", "sonnet", False),
             self.event("2026-12-22T12:15:00+00:00", "opus-codex", "opus", False, ok=False),
             json.dumps({"timestamp": "2026-12-22T12:15:00+00:00", "result": {"ok": True, "route": "", "class": "opus"}}),
             json.dumps({"timestamp": "2026-12-22T12:15:00+00:00", "result": {"ok": True, "route": "opus-codex", "class": ""}}),
@@ -1873,7 +1830,7 @@ class PickModelTests(unittest.TestCase):
         (self.state / "route-history.jsonl").write_text("\n".join(lines) + "\n")
         peers = [
             self.event("2026-12-22T12:05:00+00:00", "haiku-gemini", "haiku", False),
-            self.event("2026-12-21T20:00:00+00:00", "sonnet-nexus", "sonnet"),
+            self.event("2026-12-21T20:00:00+00:00", "sonnet-boundless", "sonnet"),
         ]
         (self.state / "peers" / "conao-nixos-eos.jsonl").write_text("\n".join(peers) + "\n")
 
@@ -1908,13 +1865,13 @@ class PickModelTests(unittest.TestCase):
         start_hour = end_hour - 23 * 3600000
 
         for key, keys, totals, recent, bins in (
-            ("pickModelProvider", self.provider_keys, [2, 1, 1, 1, 3, 1], [1, 1, 0, 0, 1, 1], {
-                0: [0, 0, 0, 0, 1, 0],
-                1: [0, 0, 0, 1, 0, 0],
-                2: [0, 0, 1, 0, 0, 0],
-                7: [1, 0, 0, 0, 0, 0],
-                22: [0, 0, 0, 0, 1, 0],
-                23: [1, 1, 0, 0, 1, 1],
+            ("pickModelProvider", self.provider_keys, [1, 1, 3, 3, 1], [1, 0, 1, 1, 1], {
+                0: [0, 0, 0, 1, 0],
+                1: [0, 0, 1, 0, 0],
+                2: [0, 1, 0, 0, 0],
+                7: [0, 0, 1, 0, 0],
+                22: [0, 0, 0, 1, 0],
+                23: [1, 0, 1, 1, 1],
             }),
             ("pickModelClass", self.class_keys, [1, 1, 2, 2, 2, 1], [0, 1, 1, 1, 0, 1], {
                 0: [0, 0, 0, 0, 1, 0],
@@ -1935,7 +1892,7 @@ class PickModelTests(unittest.TestCase):
             self.assertEqual(item["totals"], totals)
             self.assertEqual(item["recentTotals"], recent)
             self.assertEqual(item["topRoutes"], [
-                ["sonnet-nexus", 2], ["custom", 1], ["fable-codex", 1], ["haiku-boundless", 1],
+                ["sonnet-boundless", 2], ["custom", 1], ["fable-codex", 1], ["haiku-boundless", 1],
             ])
             self.assertEqual(item["recentRoutes"], [
                 ["custom", 1], ["haiku-gemini", 1], ["opus-claude", 1],
@@ -1945,27 +1902,27 @@ class PickModelTests(unittest.TestCase):
             self.assertEqual(history[0][0], start_hour)
             self.assertEqual(history[-1][0], end_hour)
             for i, row in enumerate(history):
-                self.assertEqual(len(row), 7)
+                self.assertEqual(len(row), len(keys) + 1)
                 self.assertEqual(row[0], start_hour + i * 3600000)
-                self.assertEqual(row[1:], bins.get(i, [0, 0, 0, 0, 0, 0]), (key, i))
+                self.assertEqual(row[1:], bins.get(i, [0] * len(keys)), (key, i))
 
     def test_compaction_preserves_every_hour(self):
         at = collect.ms(self.stamp)
         start_hour = (at // 3600000) * 3600000 - 23 * 3600000
-        rows = [[start_hour + i * 3600000, 0, 0, 0, 0, 0, 0] for i in range(24)]
+        rows = [[start_hour + i * 3600000, 0, 0, 0, 0, 0] for i in range(24)]
         rows[0][1] = 1
-        rows[23][6] = 2
+        rows[23][5] = 2
         item = dict(
             time=self.stamp, period=86400000, total=3, recentTotal=2, fallback=0,
-            keys=self.provider_keys, totals=[1, 0, 0, 0, 0, 2], recentTotals=[0, 0, 0, 0, 0, 2],
-            topRoutes=[["sonnet-nexus", 2]], recentRoutes=[["sonnet-nexus", 2]],
+            keys=self.provider_keys, totals=[1, 0, 0, 0, 2], recentTotals=[0, 0, 0, 0, 2],
+            topRoutes=[["sonnet-boundless", 2]], recentRoutes=[["sonnet-boundless", 2]],
             pickHistory=rows,
         )
         compacted = collect.compact_item(item)
         self.assertEqual(compacted["pickHistory"], rows)
         self.assertEqual(len(compacted["pickHistory"]), 24)
         # Flat non-zero rows would normally collapse; they must survive too.
-        flat = [[start_hour + i * 3600000, 1, 1, 0, 0, 0, 0] for i in range(24)]
+        flat = [[start_hour + i * 3600000, 1, 1, 0, 0, 0] for i in range(24)]
         self.assertEqual(collect.compact_item({**item, "pickHistory": flat})["pickHistory"], flat)
 
     def test_keys_and_summary_strips_pick_history(self):
@@ -2327,7 +2284,6 @@ class MeterFileTests(unittest.TestCase):
             patch("collect.read", side_effect=lambda name, gist: one(name)[name]),
             patch("collect.fetch_aws_budget", side_effect=lambda path, key: one(key)),
             patch("collect.fetch_boundless", side_effect=lambda output: fetched["boundless"]),
-            patch("collect.fetch_nexus", side_effect=lambda: fetched["nexus"] if isinstance(fetched.get("nexus"), dict) and "nexus" in fetched["nexus"] else {"nexus": one("nexus")["nexus"], "nexusFiveHour": one("nexusFiveHour")["nexusFiveHour"]}),
             patch("collect.fetch_cloudflare_account", side_effect=cloudflare),
         ]
         for item in patches:
