@@ -1,0 +1,39 @@
+diff --git a/apps/web/src/components/chat/ModelListRow.tsx b/apps/web/src/components/chat/ModelListRow.tsx
+--- a/apps/web/src/components/chat/ModelListRow.tsx
++++ b/apps/web/src/components/chat/ModelListRow.tsx
+@@ -85,7 +85,10 @@ export const ModelListRow = memo(function ModelListRow(props: {
+         </div>
+         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+         {props.subProvider ? (
+-          <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
++          <span
++            className="max-w-1/2 shrink-0 truncate text-xs text-muted-foreground/70"
++            title={props.subProvider}
++          >
+             {props.subProvider}
+           </span>
+         ) : null}
+diff --git a/apps/web/src/components/chat/ModelPickerContent.tsx b/apps/web/src/components/chat/ModelPickerContent.tsx
+--- a/apps/web/src/components/chat/ModelPickerContent.tsx
++++ b/apps/web/src/components/chat/ModelPickerContent.tsx
+@@ -975,7 +975,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
+       <div
+         ref={pickerContentRef}
+         className={cn(
+-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
++          "relative flex w-screen min-w-0 max-w-2xl flex-row overflow-hidden",
+           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+         )}
+         // Docked, the popup sets the height; a minimum here would overflow short windows.
+diff --git a/apps/web/src/components/chat/ProviderModelPicker.tsx b/apps/web/src/components/chat/ProviderModelPicker.tsx
+--- a/apps/web/src/components/chat/ProviderModelPicker.tsx
++++ b/apps/web/src/components/chat/ProviderModelPicker.tsx
+@@ -505,7 +505,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
+       >
+         {props.effortColumn ? (
+           <DockedPickerContext value={{ modelLabel: triggerTitle }}>
+-            <div className="flex max-h-(--available-height) flex-col">
++            <div className="flex max-h-(--available-height) max-w-(--available-width) flex-col">
+               {/* One fixed height, so a model with more options never resizes the popup. Short
+                   windows shrink it and keep the footer. */}
+               <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
