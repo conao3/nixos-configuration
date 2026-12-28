@@ -76,6 +76,10 @@ let
     op = "force";
     inherit path value;
   };
+  delete = path: {
+    op = "delete";
+    inherit path;
+  };
   t3SettingsOps = pkgs.writeText "t3-settings-ops.json" (
     builtins.toJSON (
       lib.mapAttrsToList (
@@ -85,6 +89,16 @@ let
           name
         ]
       ) cfg.providerInstances
+      ++ lib.concatMap (name: [
+        (delete [
+          "providerInstances"
+          name
+        ])
+        (delete [
+          "providerModelPreferences"
+          name
+        ])
+      ]) cfg.retiredProviderInstances
       ++ map (
         name:
         force [
@@ -158,6 +172,11 @@ in
       type = lib.types.attrsOf json.type;
       default = { };
       description = "More provider instances. Every switch writes them over the ones in settings.json.";
+    };
+    retiredProviderInstances = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Retired provider instance IDs removed from providerInstances and providerModelPreferences on every switch.";
     };
     settingsSeed = lib.mkOption {
       type = lib.types.attrsOf json.type;
