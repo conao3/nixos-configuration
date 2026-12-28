@@ -222,8 +222,110 @@ class AgentEffectiveTest(unittest.TestCase):
         self.assertEqual((rep["cwd"], rep["cwd_source"]), (str(wt), "T3 thread worktreePath"))
 
     def test_unknown_effort_option_is_unknown(self):
-        self.assertTrue(ae.selection_values({"model": "m", "options": [{"id": "speed", "value": "x"}]})[1].startswith("未確認"))
-        self.assertEqual(ae.selection_values({"model": "m", "options": []})[1], "未設定")
+        self.assertTrue(ae.selection_values({"model": "m", "options": [{"id": "customOpt", "value": "x"}]})[1].startswith("未確認"))
+        self.assertEqual(ae.selection_values({"model": "m", "options": []}), ("m", "未設定", "未設定"))
+        self.assertEqual(
+            ae.selection_values({"model": "m", "options": [{"id": "fastMode", "value": True}]}),
+            ("m", "未設定", "fast"),
+        )
+        self.assertEqual(
+            ae.selection_values(
+                {"model": "m", "options": [{"id": "variant", "value": "high"}, {"id": "serviceTier", "value": "priority"}]}
+            ),
+            ("m", "high", "priority"),
+        )
+
+    def test_archived_codex_rollout_and_speed_layers(self):
+        fx = Fixture(self.root, rollout=False)
+        cfg = (fx.codex_home / "config.toml").read_text()
+        (fx.codex_home / "config.toml").write_text('service_tier = "default"\n' + cfg)
+        archived = fx.codex_home / "archived_sessions"
+        archived.mkdir(parents=True)
+        lines = [
+            {
+                "timestamp": "t1",
+                "type": "event_msg",
+                "payload": {
+                    "type": "thread_settings_applied",
+                    "thread_settings": {
+                        "model": "gpt-x",
+                        "reasoning_effort": "high",
+                        "service_tier": "priority",
+                        "cwd": str(fx.cwd),
+                    },
+                },
+            },
+            {
+                "timestamp": "t2",
+                "type": "turn_context",
+                "payload": {"model": "gpt-x", "effort": "high", "cwd": str(fx.cwd)},
+            },
+        ]
+        (archived / f"rollout-2026-12-28T09-35-30-{NATIVE}.jsonl").write_text(
+            "\n".join(json.dumps(line) for line in lines) + "\n"
+        )
+        conn = sqlite3.connect(fx.t3 / "userdata" / "statev2.sqlite")
+        conn.execute(
+            "update orchestration_v2_projection_runs set payload_json = ? where ordinal = 2",
+            (
+                json.dumps(
+                    {
+                        "modelSelection": {
+                            "model": "gpt-x",
+                            "options": [
+                                {"id": "reasoningEffort", "value": "high"},
+                                {"id": "serviceTier", "value": "priority"},
+                            ],
+                        }
+                    }
+                ),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        rep = json.loads(self.run_tool(fx, "--json", "thread", THREAD))
+        self.assertEqual(rep["config"]["speed"], "default")
+        self.assertEqual(rep["requested"]["speed"], "priority")
+        self.assertEqual(rep["applied"]["speed"], "priority")
+        self.assertEqual(rep["applied"]["model"], "gpt-x")
+        self.assertIn("archived_sessions", rep["applied"]["source"])
+
+    def test_claude_fast_mode_requested_vs_applied_speed(self):
+        fx = Fixture(self.root, driver="claudeAgent")
+        (fx.claude_home / "settings.json").write_text(json.dumps({"model": "opus", "fastMode": False}))
+        (fx.claude_home / "projects" / "-agent-hub" / f"{NATIVE}.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "cwd": str(fx.cwd),
+                    "message": {"model": "claude-x", "usage": {"speed": "standard"}},
+                }
+            )
+            + "\n"
+        )
+        conn = sqlite3.connect(fx.t3 / "userdata" / "statev2.sqlite")
+        conn.execute(
+            "update orchestration_v2_projection_runs set payload_json = ? where ordinal = 2",
+            (
+                json.dumps(
+                    {
+                        "modelSelection": {
+                            "model": "claude-x",
+                            "options": [
+                                {"id": "effort", "value": "high"},
+                                {"id": "fastMode", "value": True},
+                            ],
+                        }
+                    }
+                ),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        rep = json.loads(self.run_tool(fx, "--json", "thread", THREAD))
+        self.assertEqual(rep["config"]["speed"], "standard")
+        self.assertEqual(rep["requested"]["speed"], "fast")
+        self.assertEqual(rep["applied"]["speed"], "standard")
 
     def test_no_secret_in_output(self):
         for driver in ("codex", "claudeAgent"):

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Show the configured, requested, and applied model/effort of an agent session.
+"""Show the configured, requested, and applied model, effort, and speed of an agent session.
 
 Read-only. Never prints tokens, headers, environment values, or payload dumps.
 
 Layers:
   config    the provider's config files (Codex config.toml layers, Claude settings.json)
   requested what T3 Code asked for in the thread's latest run (statev2.sqlite)
-  applied   what the provider recorded for the turn (Codex rollout turn_context,
-            Claude transcript model). Missing evidence is shown as 未確認.
+  applied   what the provider recorded for the turn (Codex rollout turn_context and
+            thread_settings_applied, Claude transcript model and usage.speed).
+            Missing evidence is shown as 未確認.
 """
 from __future__ import annotations
 
@@ -185,6 +186,7 @@ def codex_config(codex_home: Path, cwd: Path | None, profile: str | None, tokens
     layers = codex_layers(codex_home, cwd, profile)
     model, model_src = pick(layers, "model")
     effort, effort_src = pick(layers, "model_reasoning_effort")
+    speed, speed_src = pick(layers, "service_tier")
     provider, _ = pick(layers, "model_provider")
     mcp: dict[str, dict] = {}
     for layer in layers:
@@ -206,6 +208,8 @@ def codex_config(codex_home: Path, cwd: Path | None, profile: str | None, tokens
         "model_source": model_src,
         "effort": effort,
         "effort_source": effort_src,
+        "speed": speed,
+        "speed_source": speed_src,
         "provider": provider,
         "trust": trust,
         "layers": [
@@ -223,29 +227,49 @@ def codex_config(codex_home: Path, cwd: Path | None, profile: str | None, tokens
 
 def codex_applied(codex_home: Path, native_id: str | None) -> dict:
     if not native_id:
-        return {"model": UNKNOWN, "effort": UNKNOWN, "source": "ネイティブセッション ID なし"}
-    files = sorted(glob.glob(str(codex_home / "sessions" / "**" / f"rollout-*{native_id}.jsonl"), recursive=True))
+        return {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": "ネイティブセッション ID なし"}
+    files = sorted(
+        [
+            *glob.glob(str(codex_home / "sessions" / "**" / f"rollout-*{native_id}.jsonl"), recursive=True),
+            *glob.glob(str(codex_home / "archived_sessions" / "**" / f"rollout-*{native_id}.jsonl"), recursive=True),
+        ],
+        key=lambda p: (os.path.basename(p), p),
+    )
     if not files:
-        return {"model": UNKNOWN, "effort": UNKNOWN, "source": f"rollout なし ({native_id})"}
-    last = None
+        return {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": f"rollout なし ({native_id})"}
+    last_tc = None
+    last_ts = None
     with open(files[-1], encoding="utf-8", errors="replace") as f:
         for line in f:
-            if '"turn_context"' not in line:
+            if '"turn_context"' not in line and '"thread_settings_applied"' not in line:
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            if d.get("type") == "turn_context" and isinstance(d.get("payload"), dict):
-                last = (d.get("timestamp"), d["payload"])
-    if last is None:
-        return {"model": UNKNOWN, "effort": UNKNOWN, "source": f"turn_context なし: {tilde(files[-1])}"}
-    ts, p = last
+            payload = d.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if d.get("type") == "turn_context":
+                last_tc = (d.get("timestamp"), payload)
+            elif (
+                d.get("type") == "event_msg"
+                and payload.get("type") == "thread_settings_applied"
+                and isinstance(payload.get("thread_settings"), dict)
+            ):
+                last_ts = (d.get("timestamp"), payload["thread_settings"])
+    if last_tc is None and last_ts is None:
+        return {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": f"turn_context なし: {tilde(files[-1])}"}
+    tc_time, tc = last_tc or (None, {})
+    ts_time, ts = last_ts or (None, {})
+    kind = "turn_context" if last_tc is not None else "thread_settings_applied"
+    stamp = tc_time if last_tc is not None else ts_time
     return {
-        "model": p.get("model") or UNKNOWN,
-        "effort": p.get("effort") or UNKNOWN,
-        "cwd": p.get("cwd"),
-        "source": f"rollout turn_context {ts or ''}: {tilde(files[-1])}".strip(),
+        "model": tc.get("model") or ts.get("model") or UNKNOWN,
+        "effort": tc.get("effort") or ts.get("reasoning_effort") or UNKNOWN,
+        "speed": tc.get("service_tier") or ts.get("service_tier") or UNKNOWN,
+        "cwd": tc.get("cwd") or ts.get("cwd"),
+        "source": f"rollout {kind} {stamp or ''}: {tilde(files[-1])}".strip(),
     }
 
 
@@ -259,6 +283,13 @@ def claude_config(claude_home: Path, cwd: Path | None, tokens) -> dict:
     state = load_json(state_path) or {}
     model = settings.get("model")
     effort = settings.get("effortLevel")
+    fast_mode = settings.get("fastMode")
+    if isinstance(fast_mode, bool):
+        speed = "fast" if fast_mode else "standard"
+        speed_source = describe_path(settings_path)
+    else:
+        speed = UNSET
+        speed_source = "-"
     mcp: dict[str, dict] = {}
     for path, data in ((settings_path, settings), (state_path, state)):
         for name, spec in (data.get("mcpServers") or {}).items():
@@ -279,20 +310,23 @@ def claude_config(claude_home: Path, cwd: Path | None, tokens) -> dict:
         "model_source": describe_path(settings_path) if model else "-",
         "effort": str(effort) if effort else UNSET,
         "effort_source": describe_path(settings_path) if effort else "-",
+        "speed": speed,
+        "speed_source": speed_source,
         "mcp": list(mcp.values()),
     }
 
 
 def claude_applied(claude_home: Path, native_id: str | None, thread_id: str) -> dict:
-    out = {"model": UNKNOWN, "effort": UNKNOWN, "source": "ネイティブセッション ID なし"}
+    out = {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": "ネイティブセッション ID なし"}
     if native_id:
         files = glob.glob(str(claude_home / "projects" / "*" / f"{native_id}.jsonl"))
         out["source"] = f"transcript なし ({native_id})"
         if files:
             model = None
+            speed = None
             with open(files[0], encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    if '"model"' not in line and '"cwd"' not in line:
+                    if '"model"' not in line and '"cwd"' not in line and '"speed"' not in line:
                         continue
                     try:
                         d = json.loads(line)
@@ -301,10 +335,17 @@ def claude_applied(claude_home: Path, native_id: str | None, thread_id: str) -> 
                     if isinstance(d.get("cwd"), str):
                         out["cwd"] = d["cwd"]
                     msg = d.get("message")
-                    if isinstance(msg, dict) and isinstance(msg.get("model"), str):
-                        model = msg["model"]
+                    if isinstance(msg, dict):
+                        if isinstance(msg.get("model"), str):
+                            model = msg["model"]
+                        usage = msg.get("usage")
+                        if isinstance(usage, dict) and isinstance(usage.get("speed"), str):
+                            speed = usage["speed"]
             if model:
                 out["model"] = model
+                out["source"] = f"transcript: {tilde(files[0])}"
+            if speed:
+                out["speed"] = speed
                 out["source"] = f"transcript: {tilde(files[0])}"
     same_session = (
         os.environ.get("T3CODE_THREAD_ID") == thread_id
@@ -326,59 +367,83 @@ def open_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def selection_values(sel: dict | None) -> tuple[str, str]:
+EFFORT_OPTION_IDS = ("reasoningEffort", "effort", "thought_level", "variant", "thinking")
+SPEED_OPTION_IDS = ("serviceTier", "fastMode", "speed")
+
+
+def selection_values(sel: dict | None) -> tuple[str, str, str]:
     if not isinstance(sel, dict):
-        return UNKNOWN, UNKNOWN
+        return UNKNOWN, UNKNOWN, UNKNOWN
     options = [o for o in sel.get("options") or [] if isinstance(o, dict)]
-    effort = f"{UNKNOWN} (options: {','.join(str(o.get('id')) for o in options)})" if options else UNSET
+    effort = None
+    speed = UNSET
+    other_ids = []
     for opt in options:
-        if opt.get("id") in ("reasoningEffort", "effort", "thought_level"):
-            effort = str(opt.get("value"))
-    return str(sel.get("model") or UNKNOWN), effort
+        opt_id = opt.get("id")
+        val = opt.get("value")
+        if opt_id in EFFORT_OPTION_IDS:
+            effort = str(val).lower() if isinstance(val, bool) else str(val)
+        elif opt_id == "fastMode":
+            speed = ("fast" if val else "standard") if isinstance(val, bool) else str(val)
+        elif opt_id in SPEED_OPTION_IDS:
+            speed = str(val)
+        else:
+            other_ids.append(str(opt_id))
+    if effort is None:
+        effort = f"{UNKNOWN} (options: {','.join(other_ids)})" if other_ids else UNSET
+    return str(sel.get("model") or UNKNOWN), effort, speed
 
 
 def t3_thread(t3_dir: Path, thread_id: str) -> dict:
     conn = open_db(t3_dir / "userdata" / "statev2.sqlite")
-    run = conn.execute(
-        "select ordinal, provider_instance_id, payload_json from orchestration_v2_projection_runs "
-        "where thread_id = ? order by ordinal desc limit 1",
-        (thread_id,),
-    ).fetchone()
-    if run is None:
-        raise SystemExit(f"thread not found in T3 state: {thread_id}")
-    payload = json.loads(run["payload_json"])
-    pthread = conn.execute(
-        "select payload_json from orchestration_v2_projection_provider_threads "
-        "where thread_id = ? order by last_run_ordinal desc limit 1",
-        (thread_id,),
-    ).fetchone()
-    native_id, session_id = None, None
-    if pthread is not None:
-        pt = json.loads(pthread["payload_json"])
-        native_id = (pt.get("nativeThreadRef") or {}).get("nativeId")
-        session_id = pt.get("providerSessionId")
-    cwd, cwd_source = None, UNKNOWN
-    trow = conn.execute(
-        "select payload_json from orchestration_v2_projection_threads where thread_id = ?", (thread_id,)
-    ).fetchone()
-    worktree = json.loads(trow["payload_json"]).get("worktreePath") if trow is not None else None
-    if isinstance(worktree, str):
-        cwd, cwd_source = Path(worktree), "T3 thread worktreePath"
-    elif session_id and not session_id.endswith(":shared"):
-        row = conn.execute(
-            "select payload_json from orchestration_v2_projection_provider_sessions where provider_session_id = ?",
-            (session_id,),
+    try:
+        run = conn.execute(
+            "select ordinal, provider_instance_id, payload_json from orchestration_v2_projection_runs "
+            "where thread_id = ? order by ordinal desc limit 1",
+            (thread_id,),
         ).fetchone()
-        if row is not None:
-            c = json.loads(row["payload_json"]).get("cwd")
-            if isinstance(c, str):
-                cwd, cwd_source = Path(c), "T3 provider session"
-    model, effort = selection_values(payload.get("modelSelection"))
+        if run is None:
+            raise SystemExit(f"thread not found in T3 state: {thread_id}")
+        payload = json.loads(run["payload_json"])
+        pthread = conn.execute(
+            "select payload_json from orchestration_v2_projection_provider_threads "
+            "where thread_id = ? order by last_run_ordinal desc limit 1",
+            (thread_id,),
+        ).fetchone()
+        native_id, session_id = None, None
+        if pthread is not None:
+            pt = json.loads(pthread["payload_json"])
+            native_id = (pt.get("nativeThreadRef") or {}).get("nativeId")
+            session_id = pt.get("providerSessionId")
+        cwd, cwd_source = None, UNKNOWN
+        trow = conn.execute(
+            "select payload_json from orchestration_v2_projection_threads where thread_id = ?", (thread_id,)
+        ).fetchone()
+        worktree = json.loads(trow["payload_json"]).get("worktreePath") if trow is not None else None
+        if isinstance(worktree, str):
+            cwd, cwd_source = Path(worktree), "T3 thread worktreePath"
+        elif session_id and not session_id.endswith(":shared"):
+            row = conn.execute(
+                "select payload_json from orchestration_v2_projection_provider_sessions where provider_session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None:
+                c = json.loads(row["payload_json"]).get("cwd")
+                if isinstance(c, str):
+                    cwd, cwd_source = Path(c), "T3 provider session"
+    finally:
+        conn.close()
+    model, effort, speed = selection_values(payload.get("modelSelection"))
     return {
         "thread_id": thread_id,
         "instance": run["provider_instance_id"],
         "run": run["ordinal"],
-        "requested": {"model": model, "effort": effort, "source": f"statev2.sqlite run #{run['ordinal']}"},
+        "requested": {
+            "model": model,
+            "effort": effort,
+            "speed": speed,
+            "source": f"statev2.sqlite run #{run['ordinal']}",
+        },
         "native_id": native_id,
         "cwd": cwd,
         "cwd_source": cwd_source,
@@ -426,8 +491,16 @@ def report_thread(thread_id: str, t3_dir: Path) -> dict:
         rep["config"] = claude_config(home, use_applied_cwd(rep["applied"]), tokens)
     else:
         rep["profile"] = UNKNOWN
-        rep["config"] = {"model": UNKNOWN, "effort": UNKNOWN, "model_source": "未対応のドライバー", "effort_source": "-", "mcp": []}
-        rep["applied"] = {"model": UNKNOWN, "effort": UNKNOWN, "source": "未対応のドライバー"}
+        rep["config"] = {
+            "model": UNKNOWN,
+            "effort": UNKNOWN,
+            "speed": UNKNOWN,
+            "model_source": "未対応のドライバー",
+            "effort_source": "-",
+            "speed_source": "-",
+            "mcp": [],
+        }
+        rep["applied"] = {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": "未対応のドライバー"}
     rep["mcp_note"] = "T3 Code が注入する t3-code MCP は設定ファイルに現れない"
     return rep
 
@@ -439,7 +512,9 @@ def report_codex(codex_home: Path, cwd: Path, profile: str | None, session: str 
         "cwd_source": "--cwd",
         "profile": profile or UNSET,
         "config": codex_config(codex_home, cwd, profile, known_tokens()),
-        "applied": codex_applied(codex_home, session) if session else {"model": UNKNOWN, "effort": UNKNOWN, "source": "--session 未指定"},
+        "applied": codex_applied(codex_home, session)
+        if session
+        else {"model": UNKNOWN, "effort": UNKNOWN, "speed": UNKNOWN, "source": "--session 未指定"},
     }
 
 
@@ -455,21 +530,29 @@ def render(rep: dict) -> str:
     if "trust" in cfg:
         lines.append(f"trust     {cfg['trust']}")
     lines.append("")
-    rows = [("layer", "model", "effort", "source")]
-    if cfg["model_source"] == cfg["effort_source"]:
+    rows = [("layer", "model", "effort", "speed", "source")]
+    src_pairs = [
+        ("model", cfg["model_source"]),
+        ("effort", cfg["effort_source"]),
+        ("speed", cfg.get("speed_source", "-")),
+    ]
+    non_empty_srcs = list(dict.fromkeys(s for _, s in src_pairs if s != "-"))
+    if len({s for _, s in src_pairs}) == 1:
         cfg_src = cfg["model_source"]
+    elif len(non_empty_srcs) == 1:
+        cfg_src = non_empty_srcs[0]
     else:
-        cfg_src = f"model: {cfg['model_source']} / effort: {cfg['effort_source']}"
-    rows.append(("config", cfg["model"], cfg["effort"], cfg_src))
+        cfg_src = " / ".join(f"{k}: {s}" for k, s in src_pairs if s != "-")
+    rows.append(("config", cfg["model"], cfg["effort"], cfg.get("speed", UNKNOWN), cfg_src))
     if "requested" in rep:
         r = rep["requested"]
-        rows.append(("requested", r["model"], r["effort"], r["source"]))
+        rows.append(("requested", r["model"], r["effort"], r.get("speed", UNKNOWN), r["source"]))
     a = rep["applied"]
     src = a["source"] + (f" / effort: {a['effort_source']}" if a.get("effort_source") else "")
-    rows.append(("applied", a["model"], a["effort"], src))
-    w = [max(len(str(r[i])) for r in rows) for i in range(3)]
+    rows.append(("applied", a["model"], a["effort"], a.get("speed", UNKNOWN), src))
+    w = [max(len(str(r[i])) for r in rows) for i in range(4)]
     for r in rows:
-        lines.append(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]}")
+        lines.append(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]:<{w[3]}}  {r[4]}")
     if cfg.get("layers"):
         lines.append("")
         lines.append("config layers (低 → 高、user < profile < trusted project):")

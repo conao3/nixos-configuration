@@ -20,6 +20,7 @@ bb_provider = "codex"
 launch = "delegate"
 series = "astra"
 fixed_effort = "medium"
+fast = true
 status = "available"
 until = ""
 note = ""
