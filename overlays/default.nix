@@ -1,6 +1,7 @@
 {
   common = [
     (import ./curl-cffi.nix)
+    (import ./devenv.nix)
     (import ./git-wt.nix)
     (import ./go.nix)
     (import ./modal.nix)
