@@ -446,22 +446,6 @@
         "type": "github"
       }
     },
-    "deepseek-jailbreak-proxy": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1798308156,
-        "narHash": "sha256-CqWugY54HZndI6Un5lol9xU/r6jjQTGR7s8LZoU1XkM=",
-        "owner": "wellmade-play",
-        "repo": "deepseek-jailbreak-proxy",
-        "rev": "338ba0b1669eff9cdf5345ea729bcee92e9c0803",
-        "type": "github"
-      },
-      "original": {
-        "owner": "wellmade-play",
-        "repo": "deepseek-jailbreak-proxy",
-        "type": "github"
-      }
-    },
     "devo": {
       "flake": false,
       "locked": {
@@ -2108,7 +2092,6 @@
         "cljgen": "cljgen",
         "codex-desktop-linux": "codex-desktop-linux",
         "cosense-cli": "cosense-cli",
-        "deepseek-jailbreak-proxy": "deepseek-jailbreak-proxy",
         "devo": "devo",
         "document-packet": "document-packet",
         "emacs-overlay": "emacs-overlay",

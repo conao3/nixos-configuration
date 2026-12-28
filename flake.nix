@@ -134,10 +134,6 @@
       url = "github:helpfeel/cosense-cli/v1.23.1";
       flake = false;
     };
-    deepseek-jailbreak-proxy = {
-      url = "github:wellmade-play/deepseek-jailbreak-proxy";
-      flake = false;
-    };
     keg = {
       url = "github:conao3/keg.el";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -202,7 +198,6 @@
                   demo-mode
                   gh-lookout
                   internal-panel-120hz
-                  jbproxy
                   mcp-bridges
                   sellaite-dashboard
                   t3code-server
