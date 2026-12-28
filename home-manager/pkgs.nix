@@ -212,7 +212,7 @@ in
 
       linuxPackages = with pkgs; [
         # keep-sorted start
-        anki
+        anki-bin
         binutils
         brave
         burpsuite
