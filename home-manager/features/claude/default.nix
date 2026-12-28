@@ -88,10 +88,6 @@ in
           files = [ "opencode.json" ];
         };
         files = {
-          "AGENTS.md" = {
-            strategy = "link";
-            source = config.programs.agents.instructions;
-          };
           "opencode.json" = {
             settings.plugin = agentsLib.force [ ];
           };
@@ -114,7 +110,7 @@ in
         envVar = "PI_CODING_AGENT_DIR";
       };
       cursor-agent = {
-        executable = withBashShell "cursor-agent" (pkgs.lib.getExe llmAgents.cursor-agent);
+        executable = withBashShell "cursor-agent" (pkgs.lib.getExe' llmAgents.grok "cursor-agent");
         envVar = "CURSOR_HOME";
       };
     };

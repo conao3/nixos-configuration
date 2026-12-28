@@ -7,11 +7,11 @@
 
 stdenv.mkDerivation rec {
   pname = "lightpanda";
-  version = "1.0.10";
+  version = "1.0.11";
 
   src = fetchurl {
     url = "https://github.com/lightpanda-io/browser/releases/download/${version}/lightpanda-x86_64-linux";
-    hash = "sha256-crLQK53t29Fo6a717ldjb9AWWFQT0m9tWEbUiUQ0PoI=";
+    hash = "sha256-hzRmKHGSnFZlFnCkzjgtWgjoqnAdtc/zM//4KWoewSA=";
   };
 
   nativeBuildInputs = [ autoPatchelfHook ];

@@ -7,13 +7,13 @@
 
 buildNpmPackage {
   pname = "cosense-cli";
-  version = "1.23.1";
+  version = "1.24.0";
 
   inherit src;
 
   nodejs = nodejs_24;
 
-  npmDepsHash = "sha256-6loFMtWhlAJ8b9U06044Y2WKiutlcEXgujABjeDTpfE=";
+  npmDepsHash = "sha256-e34Q2uqfewjOebnQi/6dNDmEmMjhqmfG3kOhswgJojI=";
 
   dontNpmBuild = true;
 

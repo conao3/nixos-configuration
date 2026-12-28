@@ -46,11 +46,11 @@ let
     export PATH=${
       lib.makeBinPath [
         pkgs.cargo
-        pkgs.cargo-sweep
+        pkgs.cargo-clean-all
       ]
     }
     if [ -d "$HOME/ghq" ]; then
-      cargo-sweep sweep --time 14 --recursive "$HOME/ghq"
+      cargo-clean-all --yes --keep-days 14 "$HOME/ghq"
     fi
   '';
 
@@ -408,7 +408,7 @@ let
 in
 {
   environment.systemPackages = [
-    pkgs.cargo-sweep
+    pkgs.cargo-clean-all
     pkgs.libnotify
   ];
 

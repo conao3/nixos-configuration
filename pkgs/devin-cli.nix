@@ -4,19 +4,19 @@
   stdenvNoCC,
 }:
 let
-  version = "3000.18.2";
+  version = "3000.18.13";
   hashes = {
     x86_64-linux = {
       target = "x86_64-unknown-linux";
-      hash = "sha256-Ys5WAHQzCu4SdqaCPBeTZg8EDpHs07KJ+/cPi8yP6KQ=";
+      hash = "sha256-Hty0Gf07EydiTCRY19CNtlOnYZprV4MQdqf+bInzWJ0=";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux";
-      hash = "sha256-6ILI/sVDOMu5PL4cVuPWwQfHxiDQfz+YO6fT3CmQwus=";
+      hash = "sha256-sh/R0fsPAL3AWtuBzZ4O9TXpauNcqKP3reAItzkbQA8=";
     };
     aarch64-darwin = {
       target = "aarch64-apple-darwin";
-      hash = "sha256-OilSOJ0npVamjhl9tY7NTRxkKmYCdu48Mst/zcCWGyg=";
+      hash = "sha256-yRfj9+Bw+kFm71bK7xeX6CmOQAA8dHB5pjnJfbsmRAo=";
     };
   };
   source = hashes.${stdenvNoCC.hostPlatform.system};

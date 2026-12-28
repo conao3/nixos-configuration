@@ -6,7 +6,7 @@
 
 stdenvNoCC.mkDerivation {
   pname = "agmsg";
-  version = "1.9.5";
+  version = "1.10.0";
 
   inherit src;
 

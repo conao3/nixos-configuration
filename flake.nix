@@ -127,11 +127,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     agmsg = {
-      url = "github:fujibee/agmsg/v1.9.5";
+      url = "github:fujibee/agmsg/v1.10.0";
       flake = false;
     };
     cosense-cli = {
-      url = "github:helpfeel/cosense-cli/v1.23.1";
+      url = "github:helpfeel/cosense-cli/v1.24.0";
       flake = false;
     };
     keg = {
