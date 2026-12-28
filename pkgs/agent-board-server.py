@@ -935,6 +935,26 @@ def tail(name, handle):
         time.sleep(10)
 
 
+def muse_delivered(thread_id, baseline_seq, text):
+    args = [
+        "cwire",
+        "muse",
+        "list-messages",
+        "--thread-id",
+        thread_id,
+        "--limit",
+        "20",
+    ]
+    if isinstance(baseline_seq, int) and baseline_seq >= 0:
+        args += ["--after-seq", str(baseline_seq)]
+    listing = json.loads(run(*args))
+    return any(
+        m.get("Role") == "user" and m.get("Text") == text
+        for m in (listing.get("Messages") or [])
+        if isinstance(m, dict)
+    )
+
+
 def to_muse(task, state):
     thread_file = STATE / "notify.muse-thread"
     text = (
@@ -943,9 +963,44 @@ def to_muse(task, state):
         "パパは board のタスクへの返信で答えるので、board には書き込まないで。"
     )
     target = thread_file.read_text().strip() if thread_file.exists() else "new"
-    sent = run("cwire", "muse", "send-message", "--thread-id", target, "--text", text)
-    if target == "new":
-        thread_file.write_text(json.loads(sent)["ThreadId"])
+    cmd = [
+        "cwire",
+        "muse",
+        "send-message",
+        "--thread-id",
+        target,
+        "--text",
+        "file:///dev/stdin",
+    ]
+    try:
+        done = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{' '.join(cmd[:4])}: timed out")
+    payload = None
+    if done.stdout.strip():
+        try:
+            parsed = json.loads(done.stdout)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except ValueError:
+            payload = None
+    delivered = (done.returncode == 0 and payload is not None) or (
+        payload is not None and payload.get("Sent") is True
+    )
+    if (
+        not delivered
+        and payload is not None
+        and payload.get("Delivery") == "Unknown"
+        and isinstance(payload.get("ThreadId"), str)
+        and payload["ThreadId"]
+    ):
+        delivered = muse_delivered(
+            payload["ThreadId"], payload.get("BaselineSeq"), text
+        )
+    if not delivered:
+        raise RuntimeError(f"{' '.join(cmd[:4])}: {(done.stderr or done.stdout).strip()}")
+    if target == "new" and isinstance(payload.get("ThreadId"), str) and payload["ThreadId"]:
+        thread_file.write_text(payload["ThreadId"])
 
 
 def notify(event):

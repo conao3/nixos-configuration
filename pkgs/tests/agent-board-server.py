@@ -655,6 +655,69 @@ class CodexCloudTest(unittest.TestCase):
         sleep.assert_not_called()
         self.assertEqual(self.server.codex_rate_limit_streak, 2)
 
+    def test_to_muse_respects_sent_and_unknown_delivery_on_exit_254(self):
+        self.server.STATE.mkdir(parents=True, exist_ok=True)
+        thread_file = self.server.STATE / "notify.muse-thread"
+
+        # Post-send exit 254 with Sent: true records the new side chat and does not fail.
+        sent_254 = self.server.subprocess.CompletedProcess(
+            args=["cwire"],
+            returncode=254,
+            stdout=json.dumps({"Sent": True, "ThreadId": "muse-thread-1"}),
+            stderr=json.dumps({"Error": {"Code": "ConnectionFailed", "Message": "poll failed"}}),
+        )
+        with mock.patch.object(self.server.subprocess, "run", return_value=sent_254) as sub:
+            self.server.to_muse(TASK, "completed")
+        self.assertEqual(thread_file.read_text(), "muse-thread-1")
+        self.assertEqual(sub.call_args.args[0][:4], ["cwire", "muse", "send-message", "--thread-id"])
+
+        # Delivery: Unknown checks history first; confirmed history avoids duplicate resend.
+        thread_file.unlink()
+        unknown_254 = self.server.subprocess.CompletedProcess(
+            args=["cwire"],
+            returncode=254,
+            stdout=json.dumps(
+                {
+                    "Sent": None,
+                    "Delivery": "Unknown",
+                    "ThreadId": "muse-thread-2",
+                    "BaselineSeq": 7,
+                }
+            ),
+            stderr=json.dumps({"Error": {"Code": "ConnectionFailed", "Message": "stream reset"}}),
+        )
+        sent_inputs = []
+
+        def fake_sub(cmd, **kwargs):
+            sent_inputs.append(kwargs.get("input"))
+            return unknown_254
+
+        with (
+            mock.patch.object(self.server.subprocess, "run", side_effect=fake_sub),
+            mock.patch.object(
+                self.server,
+                "run",
+                side_effect=lambda *args: json.dumps(
+                    {"Messages": [{"Role": "user", "Text": sent_inputs[-1]}]}
+                ),
+            ) as history_call,
+        ):
+            self.server.to_muse(TASK, "blocked")
+        self.assertEqual(thread_file.read_text(), "muse-thread-2")
+        self.assertIn("--after-seq", history_call.call_args.args)
+
+        # Delivery: Unknown with no matching message raises so pending retry re-delivers it.
+        with (
+            mock.patch.object(self.server.subprocess, "run", return_value=unknown_254),
+            mock.patch.object(
+                self.server,
+                "run",
+                return_value=json.dumps({"Messages": []}),
+            ),
+            self.assertRaisesRegex(RuntimeError, "stream reset"),
+        ):
+            self.server.to_muse(TASK, "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
