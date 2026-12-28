@@ -228,7 +228,7 @@ in
         libreoffice
         lightpanda
         livecaptions
-        logseq
+        logseq_2
         microsandbox
         moonlight-qt
         neothesia
