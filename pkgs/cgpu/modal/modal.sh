@@ -274,6 +274,8 @@ cmd_opencode_config() {
   mkdir -p "$CONFIG_DIR"
   jq -n --argjson providers "$providers" '{
     "$schema": "https://opencode.ai/config.json",
+    plugin: [],
+    enabled_providers: ($providers | keys),
     agent: {
       minimal: {
         mode: "primary",
@@ -288,8 +290,8 @@ cmd_opencode_config() {
 
 cmd_reload_opencode() {
   local stopped=0
-  for pid in $(pgrep -f 'opencode serve' || true); do
-    if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "OPENCODE_CONFIG=$OPENCODE_CONFIG_FILE"; then
+  for pid in $(pgrep -f 'opencode2?(-wrapped)? serve' || true); do
+    if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxE "OPENCODE_CONFIG=$OPENCODE_CONFIG_FILE|OPENCODE_CONFIG_DIR=$CONFIG_DIR"; then
       kill "$pid"
       stopped=$((stopped + 1))
     fi
