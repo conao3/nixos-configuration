@@ -212,7 +212,7 @@ in
 
       linuxPackages = with pkgs; [
         # keep-sorted start
-        anki-bin
+        anki
         binutils
         brave
         burpsuite
@@ -228,7 +228,7 @@ in
         libreoffice
         lightpanda
         livecaptions
-        logseq_2
+        logseq
         microsandbox
         moonlight-qt
         neothesia
@@ -302,12 +302,9 @@ in
             claude-desktop-with-fhs
           ]
       )
-      ++ [
-        # cmd/agent-deck tests time out after 10m in the nix sandbox on 1.16.48.
-        (inputs.llm-agents.packages.${system}.agent-deck.overrideAttrs { doCheck = false; })
-      ]
       ++ (with inputs.llm-agents.packages.${system}; [
         # keep-sorted start
+        agent-deck
         aperant
         ck
         claude-agent-acp
