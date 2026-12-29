@@ -110,7 +110,7 @@ in
         envVar = "PI_CODING_AGENT_DIR";
       };
       cursor-agent = {
-        executable = withBashShell "cursor-agent" (pkgs.lib.getExe' llmAgents.grok "cursor-agent");
+        executable = withBashShell "cursor-agent" (pkgs.lib.getExe llmAgents.cursor-agent);
         envVar = "CURSOR_HOME";
       };
     };
