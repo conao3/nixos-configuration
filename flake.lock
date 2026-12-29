@@ -293,11 +293,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798444141,
-        "narHash": "sha256-u+E0Lo8aXKGGiO3xIYlxJSywCJQ/Qz5V0SaFVI5zhOE=",
+        "lastModified": 1798520113,
+        "narHash": "sha256-X/RqYT5Xy5O9l5cq2wlr/e6r8ESVsY8AKT1Q6wInWpQ=",
         "owner": "conao3",
         "repo": "rust-cljember",
-        "rev": "6df073a0a76cd5d6949e4a63e1e8ddd50bcbe3d3",
+        "rev": "ed1f49e2563529a1b3ebdd2530b987396c935cc1",
         "type": "github"
       },
       "original": {
@@ -960,11 +960,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798439682,
-        "narHash": "sha256-+GM9DvYNPBSxvSw7ZRJlLI5U64sAdTgGV6fbMuJPbKk=",
+        "lastModified": 1798520174,
+        "narHash": "sha256-b0cF5MuPpHc1zP+pq2zVpAb09WGqdLPuqT/2VT+q1/4=",
         "owner": "conao3",
         "repo": "gh-lookout",
-        "rev": "095bc10f39687d8d818ae9205825a3391c8b69a0",
+        "rev": "575eb72611b90030a858f09eb710c2138f6cd7a6",
         "type": "github"
       },
       "original": {
@@ -1098,11 +1098,11 @@
         "wasm-tools": "wasm-tools"
       },
       "locked": {
-        "lastModified": 1798434239,
-        "narHash": "sha256-v+SDWBlyWJPcFtE/mZ1g35XMCdO3XNW6Cxd8gcfZrRg=",
+        "lastModified": 1798506843,
+        "narHash": "sha256-esXKZokxqB9lFifAIP6QZZXWbgmgGt+j/Iz2TTglJjs=",
         "owner": "conao3",
         "repo": "lean-leanfran",
-        "rev": "75ba89c200c18f51c5496ebfdd26b476c6e22a8e",
+        "rev": "96392e425ab310e7e9b83cb2ccf300ef396fb383",
         "type": "github"
       },
       "original": {
@@ -1123,11 +1123,11 @@
         "wasm-tools": "wasm-tools_2"
       },
       "locked": {
-        "lastModified": 1798434239,
-        "narHash": "sha256-v+SDWBlyWJPcFtE/mZ1g35XMCdO3XNW6Cxd8gcfZrRg=",
+        "lastModified": 1798506843,
+        "narHash": "sha256-esXKZokxqB9lFifAIP6QZZXWbgmgGt+j/Iz2TTglJjs=",
         "owner": "conao3",
         "repo": "lean-leanfran",
-        "rev": "75ba89c200c18f51c5496ebfdd26b476c6e22a8e",
+        "rev": "96392e425ab310e7e9b83cb2ccf300ef396fb383",
         "type": "github"
       },
       "original": {
@@ -1148,11 +1148,11 @@
         "wasm-tools": "wasm-tools_3"
       },
       "locked": {
-        "lastModified": 1798444998,
-        "narHash": "sha256-4ZmR7apzaYjZbRooQaDfaQ+U2GEKDQTydnavASIhpi8=",
+        "lastModified": 1798506843,
+        "narHash": "sha256-esXKZokxqB9lFifAIP6QZZXWbgmgGt+j/Iz2TTglJjs=",
         "owner": "conao3",
         "repo": "lean-leanfran",
-        "rev": "d4cea5fcdd8694f9798b8fac3df9e86adc1b7dc5",
+        "rev": "96392e425ab310e7e9b83cb2ccf300ef396fb383",
         "type": "github"
       },
       "original": {
@@ -2239,11 +2239,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798452459,
-        "narHash": "sha256-doCS22KNYoKEdoLkz/RdNOPErcmhYVZcwIDKGSUapPo=",
+        "lastModified": 1798520263,
+        "narHash": "sha256-uXwhCLEGJp+i7iV502W9u5bmBSDjVSKlZP/WdxUzKpg=",
         "owner": "conao3",
         "repo": "rust-sellaite",
-        "rev": "ec756b44f4eb454fc47f86f4882b118180eac2fd",
+        "rev": "b7d219a8011d367614ec794c3edeebac3a4b7a0e",
         "type": "github"
       },
       "original": {
