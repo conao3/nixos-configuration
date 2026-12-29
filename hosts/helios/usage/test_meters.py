@@ -1245,6 +1245,23 @@ class CloudFerroTests(unittest.TestCase):
              patch.object(collect, "CLOUDFERRO_WALLET_ID", "10000"):
             self.assertNotIn(("cloudferro",), collect.api_jobs(widget, output))
 
+    def test_api_jobs_merges_configured_usage_gists(self):
+        widget = self.root / "widget"
+        widget.write_text(
+            'url: "https://gist.githubusercontent.com/conao3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/raw/claude-usage.json"\n'
+            'url: "https://gist.githubusercontent.com/conao3/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/raw/muse-usage.json"\n'
+            'url: "https://gist.githubusercontent.com/conao3/cccccccccccccccccccccccccccccccc/raw/antigravity-usage.json"\n'
+        )
+        output = self.root / "data.json"
+        configured = {
+            "codex": "dddddddddddddddddddddddddddddddd",
+            "devin": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        }
+        with patch.dict(collect.SETTINGS, {"gists": configured}):
+            jobs = collect.api_jobs(widget, output)
+        for name in ("claude", "codex", "devin", "muse", "antigravity"):
+            self.assertIn((name,), jobs)
+
 
 class BillingTests(unittest.TestCase):
     @patch("collect.api_json")

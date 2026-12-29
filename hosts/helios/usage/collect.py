@@ -1877,6 +1877,9 @@ def write_split(output, state):
             path.unlink(missing_ok=True)
 
 
+WIDGET_GIST_NAMES = ("claude", "codex", "devin", "muse", "antigravity")
+
+
 def api_jobs(widget, output):
     text = widget.read_text()
     sources = {
@@ -1886,7 +1889,11 @@ def api_jobs(widget, output):
             text,
         )
     }
-    names = ("claude", "codex", "devin", "muse", "antigravity") if text.strip() else ()
+    for name in WIDGET_GIST_NAMES:
+        gist = setting("gists", name)
+        if isinstance(gist, str) and gist.strip():
+            sources[name] = gist.strip()
+    names = WIDGET_GIST_NAMES if text.strip() or any(name in sources for name in WIDGET_GIST_NAMES) else ()
     if not set(names) <= sources.keys():
         raise ValueError("Missing usage widget sources")
     jobs = {(name,): lambda name=name: {name: read(name, sources[name])} for name in names}
