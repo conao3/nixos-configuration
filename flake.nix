@@ -195,6 +195,7 @@
                   mcp-bridges
                   sellaite-dashboard
                   t3code-server
+                  touchpad-tap-guard
                 ]);
             };
             modules = [ ./hosts/example ];

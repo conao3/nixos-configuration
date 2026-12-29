@@ -175,6 +175,8 @@
       enable = true;
       touchpad = {
         disableWhileTyping = true;
+        tapping = true;
+        tappingDragLock = false;
       };
     };
     pipewire.extraConfig.pipewire."10-clock-min-quantum" = {
