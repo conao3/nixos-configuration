@@ -1179,57 +1179,71 @@ def request_cost(row, rates):
     return cost
 
 
-def fetch_boundless(output):
-    key = api_key("boundless")
-    base = "https://api.inference.boundless.network/v1"
-    plan = api_json(f"{base}/credits", key)["plan"]
-    if not plan or plan.get("status") != "active":
+def boundless_quota(quota):
+    accounts = quota.get("accounts") if isinstance(quota, dict) else None
+    if not isinstance(accounts, list) or not accounts or not isinstance(accounts[0], dict):
+        raise ValueError("Missing Boundless quota account")
+    account = accounts[0]
+    windows = account.get("windows")
+    unlimited = next(
+        (w for w in (windows if isinstance(windows, list) else ())
+         if isinstance(w, dict) and w.get("id") == "unlimited"),
+        None,
+    )
+    if unlimited is None:
         raise ValueError("Inactive Boundless plan")
-    name = plan.get("name", "").lower()
-    if "mega" in name or plan.get("tier") == 500:
+    label = str(account.get("label") or "").lower()
+    if "mega unlimited" in label:
         hourly = 9
-    elif "unlimited" in name or plan.get("tier") == 200:
+    elif "max unlimited" in label:
         hourly = 3
     else:
         raise ValueError("Unsupported Boundless plan")
+    used_percent = unlimited.get("usedPercent")
+    if type(used_percent) not in (int, float) or not math.isfinite(used_percent) or not 0 <= used_percent <= 100:
+        raise ValueError("Invalid Boundless quota percentage")
+    resets_at = unlimited.get("resetsAt")
+    full_at = None
+    if resets_at is not None:
+        if not isinstance(resets_at, str) or not resets_at:
+            raise ValueError("Invalid Boundless reset timestamp")
+        parsed = datetime.datetime.fromisoformat(resets_at)
+        if parsed.tzinfo is None:
+            raise ValueError("Missing Boundless reset timezone")
+        full_at = parsed.isoformat(timespec="seconds")
+    return hourly, hourly * 2, float(used_percent), full_at
+
+
+def fetch_boundless(output):
+    key = api_key("boundless")
+    base = "https://api.inference.boundless.network/v1"
+    hourly, limit, used_percent, full_at = boundless_quota(api_json(f"{base}/quota", key))
 
     rates = boundless_rates(output.parent / "boundless-catalog.json")
     stamp = now()
     current = datetime.datetime.fromisoformat(stamp)
-    cutoff = current.timestamp() - 6 * 3600
-    requests = []
+    window_sec = 900
+    cutoff = current.timestamp() - window_sec
+    recent = 0.0
     for page in range(1, 21):
         query = urllib.parse.urlencode({"start": int(cutoff), "limit": 100, "page": page})
         result = api_json(f"{base}/requests?{query}", key)
         for row in result["data"]:
             if row.get("status") == "succeeded" and float(row.get("cost") or 0) == 0:
                 at = datetime.datetime.fromisoformat(row["created_at"]).timestamp()
-                requests.append((at, request_cost(row, rates)))
+                if cutoff <= at <= current.timestamp():
+                    recent += request_cost(row, rates)
         if not result.get("has_more"):
             break
     else:
         raise ValueError("Incomplete Boundless history")
 
-    jar = float(hourly)
-    rate = hourly / 3600
-    previous = None
-    for at, cost in sorted(requests):
-        if previous is not None:
-            jar = min(hourly, jar + max(0, at - previous) * rate)
-        jar = max(0, jar - cost)
-        previous = at
-    if previous is not None:
-        jar = min(hourly, jar + max(0, current.timestamp() - previous) * rate)
-    used = max(0, hourly - jar)
-    window_sec = 900
-    recent = sum(cost for at, cost in requests
-                 if current.timestamp() - window_sec <= at <= current.timestamp())
+    used = round(limit * used_percent / 100, 4)
     spend_rate = round(max(0.0, recent * (3600 / window_sec)), 4)
     common = dict(time=stamp, reset=None, period=5 * 3600000, refill=hourly)
-    bucket = dict(**common, used=round(used, 4), limit=hourly)
-    if used > 1e-6:
-        full = current + datetime.timedelta(seconds=used / rate)
-        bucket["fullAt"] = full.isoformat(timespec="seconds")
+    bucket = dict(**common, used=used, limit=limit)
+    if used > 1e-6 and full_at:
+        bucket["fullAt"] = full_at
     return {
         "boundlessRate": dict(**common, rate=spend_rate, rateWindow=15),
         "boundlessBucket": bucket,

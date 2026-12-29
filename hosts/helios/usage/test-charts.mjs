@@ -595,25 +595,27 @@ test("Boundless net rate crosses zero and rescales to deep bursts", () => {
 });
 
 test("Boundless bucket shows the balance and crosses 20% without a cycle guide", () => {
-  const meter = (used, limit = 3, fullAt) => page.buildMeters({
+  const meter = (used, limit = 6, fullAt) => page.buildMeters({
     boundlessBucket: {
-      ...boundless, used, limit, refill: limit, fullAt,
-      usageHistory: [[start5h - 1, 0, null], [start5h, 2.1, null]],
+      ...boundless, used, limit, refill: limit / 2, fullAt,
+      usageHistory: [[start5h - 1, 0, null], [start5h, 4.2, null]],
     },
   }).boundlessBucket;
-  const fullAt = iso(end + hour / 2);
-  const jar = meter(1.5, 3, fullAt);
+  const fullAt = iso(end + hour);
+  const jar = meter(3, 6, fullAt);
   assert.equal(jar.value, "50%");
-  assert.equal(jar.extra, "残り $1.50 / $3");
+  assert.equal(jar.extra, "残り $3.00 / $6");
   assert.equal(jar.next, page.fmt(fullAt) + " 満タン、回復 5¢/分");
   assert.equal(meter(0).next, "満タン、回復 5¢/分");
-  for (const limit of [3, 9]) {
+  assert.equal(meter(3).next, "回復 5¢/分");
+  assert.equal(meter(9, 18).next, "回復 15¢/分");
+  for (const limit of [6, 18]) {
     assert.equal(meter(limit * 80 / 100, limit).tone, "var(--blue)");
     const low = meter(limit * 0.8001, limit);
     assert.equal(low.value, "20%");
     assert.equal(low.tone, "var(--red)");
   }
-  const plot = page.plot(meter(2.7), true);
+  const plot = page.plot(meter(5.4), true);
   assert.equal(guide(plot), "");
   assert(plot.includes(labels5h));
   assert(plot.includes(crossing));

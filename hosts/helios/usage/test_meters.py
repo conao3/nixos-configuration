@@ -379,9 +379,16 @@ class ApiTests(unittest.TestCase):
         return {"created_at": at.isoformat(), "status": "succeeded", "cost": "0",
                 "model": "glm-5.3-flash", "input_tokens": 1000000, **changes}
 
-    def test_refill_and_paginated_spend_rate(self):
+    def quota(self, label="Max Unlimited", used_percent=0, resets_at=None):
+        window = {"id": "unlimited", "kind": "other", "label": "Unlimited refill",
+                  "usedPercent": used_percent}
+        if resets_at is not None:
+            window["resetsAt"] = resets_at
+        return {"version": 1, "accounts": [{"id": "org_1", "label": label, "windows": [window]}]}
+
+    def test_quota_bucket_and_paginated_spend_rate(self):
         self.api.side_effect = [
-            {"plan": {"name": "Max Unlimited", "status": "active"}},
+            self.quota("Max Unlimited", 45.8, "2026-12-21T12:55:00.250Z"),
             self.catalog,
             {"has_more": True, "data": [
                 self.row(300, cached_tokens=1000000, output_tokens=250000,
@@ -390,34 +397,35 @@ class ApiTests(unittest.TestCase):
                 self.row(0, model="unknown"), self.row(0, model="shared"),
             ]},
             {"has_more": False, "data": [
-                self.row(900, input_tokens=4000000),  # empty the jar
-                self.row(1800),
+                self.row(900, input_tokens=4000000),
+                self.row(901),
             ]},
         ]
         data = collect.fetch_boundless(self.output)
-        # $0.50 refills between requests, then $0.25 after the second burst.
         common = dict(time=self.stamp, reset=None, period=5 * 3600000, refill=3)
         self.assertEqual(data["boundlessBucket"], dict(
-            **common, used=2.75, limit=3, fullAt="2026-12-21T12:55:00+00:00"))
+            **common, used=2.748, limit=6, fullAt="2026-12-21T12:55:00+00:00"))
         # Include the $4 burst exactly 15 minutes ago, excluding the earlier $1.
         self.assertEqual(data["boundlessRate"], dict(**common, rate=19, rateWindow=15))
-        start = collect.ms(self.stamp) // 1000 - 6 * 3600
+        self.assertEqual(self.api.call_args_list[0].args, (
+            "https://api.inference.boundless.network/v1/quota", "test"))
+        start = collect.ms(self.stamp) // 1000 - 900
         for n in (1, 2):
             url, key = self.api.call_args_list[n + 1].args
             self.assertTrue(url.endswith(f"requests?start={start}&limit=100&page={n}"))
             self.assertEqual(key, "test")
         self.assertEqual(len(self.api.call_args_list[1].args), 1)
 
-    def test_mega_caps_refill_and_uses_cached_catalog(self):
+    def test_mega_bucket_and_cached_catalog(self):
         cache = self.root / "boundless-catalog.json"
         cache.write_text(json.dumps(self.catalog))
         self.api.side_effect = [
-            {"plan": {"tier": 500, "status": "active"}},
+            self.quota("Mega Unlimited ($10.00 Team credits)", 0),
             {"data": [self.row(7200, model="a/shared", cached_tokens=2000000)]},
         ]
         data = collect.fetch_boundless(self.output)
         bucket = data["boundlessBucket"]
-        self.assertEqual((bucket["used"], bucket["limit"], bucket["refill"]), (0, 9, 9))
+        self.assertEqual((bucket["used"], bucket["limit"], bucket["refill"]), (0, 18, 9))
         self.assertNotIn("fullAt", bucket)
         rate = data["boundlessRate"]
         self.assertEqual((rate["rate"], rate["refill"]), (0, 9))
@@ -426,15 +434,17 @@ class ApiTests(unittest.TestCase):
             self.assertIn("glm-5.3-flash", collect.boundless_rates(cache))
         self.assertEqual(self.api.call_count, 3)
 
-    def test_older_request_only_affects_bucket(self):
+    def test_quota_omits_full_at_when_plan_is_ending(self):
         self.api.side_effect = [
-            {"plan": {"tier": 200, "status": "active"}},
+            self.quota("Max Unlimited", 25),
             self.catalog,
-            {"data": [self.row(1200, input_tokens=2000000), self.row(0)]},
+            {"data": [self.row(0)]},
         ]
         data = collect.fetch_boundless(self.output)
         self.assertEqual(data["boundlessRate"]["rate"], 4)
-        self.assertEqual(data["boundlessBucket"]["used"], 2)
+        self.assertEqual(data["boundlessBucket"]["used"], 1.5)
+        self.assertEqual(data["boundlessBucket"]["limit"], 6)
+        self.assertNotIn("fullAt", data["boundlessBucket"])
 
     def test_record_spend_rate(self):
         at = collect.ms(self.stamp)
@@ -446,10 +456,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(items["rate"]["rateHistory"], [first, [at, 2.3456, None]])
 
     def test_reject_inactive_or_unsupported_plan(self):
-        for plan in [{"status": "ended", "tier": 200}, {"status": "active", "tier": 1}]:
-            self.api.return_value = {"plan": plan}
-            with self.assertRaises(ValueError):
-                collect.fetch_boundless(self.output)
+        invalid = [
+            {},
+            {"accounts": []},
+            {"accounts": [{"label": "Max Unlimited", "windows": []}]},
+            {"accounts": [{"label": "Max", "windows": [{"id": "plan", "usedPercent": 10}]}]},
+            self.quota("Pro Unlimited", 10),
+            self.quota("Max Unlimited", -0.1),
+            self.quota("Max Unlimited", 100.1),
+            self.quota("Max Unlimited", True),
+            self.quota("Max Unlimited", "10"),
+            self.quota("Max Unlimited", 10, "2026-12-21T12:55:00"),
+            self.quota("Max Unlimited", 10, ""),
+        ]
+        for quota in invalid:
+            with self.subTest(quota=quota):
+                self.api.return_value = quota
+                with self.assertRaises(ValueError):
+                    collect.fetch_boundless(self.output)
 
     @patch("collect.gcp_access_token", return_value="token")
     def test_gcp_pending_only_for_missing_table(self, token):

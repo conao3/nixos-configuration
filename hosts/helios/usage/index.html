@@ -546,7 +546,7 @@
       T3 Code (Helios + Eos) は直近 24 時間の未完了スレッド合計数を、下から青が Done (既読)、橙が Waiting (未確認完了の緑マーク / 入力待ち)、緑が Running の積み上げで表示します。
       Pick Model (Helios + Eos) は pick-model の直近 24 時間の配分を 1 時間刻みの積み上げ棒グラフで、Provider 別と Class 別の 2 枚に分けて表示します。
       時刻は端末の現地時間です。
-      Boundless Unlimited はリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）を前提に正味増減速度とバケツ残量を算出し、直近5時間の推移を表示します。
+      Boundless Unlimited はクォータ API からバケツ残量（満タン2時間分、Max $6 / Mega $18）を取得し、直近15分のリクエスト履歴と公開料金表から常時回復（Max 5¢/分、Mega 15¢/分）に対する正味増減速度を算出して、直近5時間の推移を表示します。
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
@@ -725,7 +725,7 @@
       },
       boundlessBucket: {
         kind: "promo",
-        about: (d) => `${d?.limit === 9 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${d?.limit || 3}、常時 ${centsPerMin((d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
+        about: (d) => `${d?.refill === 9 || d?.limit === 18 ? "Mega" : "Max"} Unlimited のバケツ残量（満タン $${d?.limit || 6}、常時 ${centsPerMin((d?.refill || 3) / 60, 0)} で回復）。20% 未満で赤表示`,
       },
       vercelGateway: {
         kind: "balance",
@@ -1324,7 +1324,7 @@
     function promo(d) {
       if (!Number.isFinite(d?.limit) || d.limit <= 0 || !Number.isFinite(d.used)) return null;
       const left = (used) => {
-        // Subtract the spent percentage to keep $7.20 of $9 at exactly 20% left.
+        // Subtract the spent percentage to keep $14.40 of $18 at exactly 20% left.
         const remaining = d.refill ? 100 - (100 * used) / d.limit : (100 * (d.limit - used)) / d.limit;
         return Math.min(100, Math.max(0, remaining));
       };
@@ -1481,8 +1481,8 @@
       else if (Number.isFinite(reset)) next = fmt(reset) + " " + (spec.resetLabel || "リセット");
       else if (spec.unknownReset) next = spec.unknownReset;
       else if (d.refill) {
-        const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " " : "";
-        next = `${full}満タン、回復 ${centsPerMin(d.refill / 60, 0)}`;
+        const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " 満タン、" : left >= 100 ? "満タン、" : "";
+        next = `${full}回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
       if (spec.usage) extra.push(`空き ${Math.round(left)}%`);
