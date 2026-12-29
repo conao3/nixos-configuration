@@ -104,33 +104,6 @@
         "type": "github"
       }
     },
-    "awsr": {
-      "inputs": {
-        "crane": "crane",
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798444556,
-        "narHash": "sha256-BJnB3gxCaVXDtJNOZaFXtqq/SOEy2PYrclkA13rybZc=",
-        "owner": "conao3",
-        "repo": "rust-awscli",
-        "rev": "a87ed8172d03866d1bb0ffa58ad1dfab3defd503",
-        "type": "github"
-      },
-      "original": {
-        "owner": "conao3",
-        "repo": "rust-awscli",
-        "type": "github"
-      }
-    },
     "bb-events": {
       "inputs": {
         "flake-parts": [
@@ -188,7 +161,7 @@
     },
     "charon": {
       "inputs": {
-        "crane": "crane_2",
+        "crane": "crane",
         "flake-compat": "flake-compat",
         "flake-utils": "flake-utils_2",
         "jail-nix": "jail-nix",
@@ -212,7 +185,7 @@
     },
     "charon_2": {
       "inputs": {
-        "crane": "crane_3",
+        "crane": "crane_2",
         "flake-compat": "flake-compat_2",
         "flake-utils": "flake-utils_5",
         "jail-nix": "jail-nix_2",
@@ -236,7 +209,7 @@
     },
     "charon_3": {
       "inputs": {
-        "crane": "crane_5",
+        "crane": "crane_4",
         "flake-compat": "flake-compat_3",
         "flake-utils": "flake-utils_7",
         "jail-nix": "jail-nix_3",
@@ -389,11 +362,11 @@
     },
     "crane": {
       "locked": {
-        "lastModified": 1797626930,
-        "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
+        "lastModified": 1743700120,
+        "narHash": "sha256-8BjG/P0xnuCyVOXlYRwdI1B8nVtyYLf3oDwPSimqREY=",
         "owner": "ipetkov",
         "repo": "crane",
-        "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
+        "rev": "e316f19ee058e6db50075115783be57ac549c389",
         "type": "github"
       },
       "original": {
@@ -419,21 +392,6 @@
     },
     "crane_3": {
       "locked": {
-        "lastModified": 1743700120,
-        "narHash": "sha256-8BjG/P0xnuCyVOXlYRwdI1B8nVtyYLf3oDwPSimqREY=",
-        "owner": "ipetkov",
-        "repo": "crane",
-        "rev": "e316f19ee058e6db50075115783be57ac549c389",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ipetkov",
-        "repo": "crane",
-        "type": "github"
-      }
-    },
-    "crane_4": {
-      "locked": {
         "lastModified": 1797626930,
         "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
         "owner": "ipetkov",
@@ -447,7 +405,7 @@
         "type": "github"
       }
     },
-    "crane_5": {
+    "crane_4": {
       "locked": {
         "lastModified": 1743700120,
         "narHash": "sha256-8BjG/P0xnuCyVOXlYRwdI1B8nVtyYLf3oDwPSimqREY=",
@@ -1999,7 +1957,7 @@
     },
     "overhear": {
       "inputs": {
-        "crane": "crane_4",
+        "crane": "crane_3",
         "flake-parts": [
           "flake-parts"
         ],
@@ -2050,7 +2008,6 @@
     "root": {
       "inputs": {
         "agmsg": "agmsg",
-        "awsr": "awsr",
         "bb-events": "bb-events",
         "chrome-devtools": "chrome-devtools",
         "claude-desktop": "claude-desktop",
