@@ -19,7 +19,7 @@ TASK = "9445"
 CLAIM = {"actor": "local:user:conao+runner-claudecodeweb"}
 
 
-def load(root, board_url="http://127.0.0.1/api/board"):
+def load(root, board_url="http://127.0.0.1/api/board", extra_env=None):
     (root / "hosts.json").write_text('["helios"]')
     (root / "slots.json").write_text('{"helios": 5, "claudecodeweb": 20, "codexcloud": 10}')
     prompts = root / "prompts"
@@ -42,6 +42,8 @@ def load(root, board_url="http://127.0.0.1/api/board"):
         "XDG_CONFIG_HOME": str(root / "config"),
         "XDG_STATE_HOME": str(root),
     }
+    if extra_env:
+        env.update(extra_env)
     with mock.patch.dict(os.environ, env):
         spec = importlib.util.spec_from_file_location("agent_board_server", SCRIPT)
         module = importlib.util.module_from_spec(spec)
@@ -915,7 +917,7 @@ class CodexCloudTest(unittest.TestCase):
             self.server.to_muse(TASK, "completed")
         self.assertEqual(thread_file.read_text(), "muse-thread-1")
         self.assertEqual(sub.call_args.args[0][:4], ["cwire", "muse", "send-message", "--thread-id"])
-        self.assertIn(f"ContextForge (custom.contextforge) の shell-helios で vb read {TASK} を実行して", sub.call_args.kwargs["input"])
+        self.assertIn(f"ContextForge (custom.contextforge) の shell-helios で vb read {TASK} を使う。", sub.call_args.kwargs["input"])
 
         # Delivery: Unknown checks history first; confirmed history avoids duplicate resend.
         thread_file.unlink()
@@ -963,6 +965,184 @@ class CodexCloudTest(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "stream reset"),
         ):
             self.server.to_muse(TASK, "failed")
+
+
+class NotificationTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.server = load(Path(directory.name))
+        self.server.STATE.mkdir(parents=True, exist_ok=True)
+
+    def doc(self, task, state, *, notify=None, result=None, reason=None, blocked=None, replies=()):
+        labels = {}
+        if notify is not None:
+            labels["notify"] = notify
+        task_info = {"state": state}
+        if result is not None:
+            task_info["result"] = result
+        if reason is not None:
+            task_info["reason"] = reason
+        if blocked is not None:
+            task_info["blocked"] = {"kind": "needs_input", "reason": blocked}
+        return {
+            "message": {"id": str(task), "labels": labels, "task": task_info},
+            "replies": [{"id": i, "by": {"profile": "worker-t3"}, "text": text} for i, text in replies],
+        }
+
+    def event(self, kind, task):
+        return {"type": kind, "payload": {"id": str(task)}}
+
+    def test_debounce_batches_tasks_by_target_and_embeds_summaries(self):
+        docs = {
+            "101": self.doc("101", "completed", notify="t3@helios:thread-1", result="Implemented debounce.\n\nDONE"),
+            "102": self.doc("102", "failed", notify="t3@helios:thread-1", reason="Tests failed."),
+            "103": self.doc("103", "completed", notify="bb@helios:thread-2", result="Other target."),
+        }
+        with (
+            mock.patch.object(self.server, "board_thread", side_effect=lambda task: docs[str(task)]),
+            mock.patch.object(self.server, "deliver") as deliver,
+        ):
+            self.server.notify(self.event("task.completed", "101"))
+            self.server.notify(self.event("task.failed", "102"))
+            self.server.notify(self.event("task.completed", "103"))
+            deliver.assert_not_called()
+            self.server.flush_notifications()
+        self.assertEqual(deliver.call_count, 2)
+        target_call = next(call for call in deliver.call_args_list if call.args[1] == "t3")
+        self.assertEqual(target_call.args[:4], ("helios", "t3", "send", "thread-1"))
+        self.assertEqual(len(target_call.args), 5)
+        text = target_call.args[4]
+        self.assertIn("#101 completed", text)
+        self.assertIn("Implemented debounce.", text)
+        self.assertIn("http://127.0.0.1/?thread=101", text)
+        self.assertIn("#102 failed", text)
+        self.assertIn("Tests failed.", text)
+        self.assertIn("http://127.0.0.1/?thread=102", text)
+        self.assertIn("vb read <id>", text)
+        self.assertIn("only if you need full details", text)
+        self.assertNotIn("DONE", text)
+        self.assertNotIn("#103", text)
+        self.assertNotIn("Other target.", text)
+        bb_call = next(call for call in deliver.call_args_list if call.args[1] == "bb")
+        self.assertEqual(bb_call.args[:4], ("helios", "bb", "send", "thread-2"))
+        self.assertIn("#103", bb_call.args[4])
+        self.assertIn("completed", bb_call.args[4])
+        self.assertIn("http://127.0.0.1/?thread=103", bb_call.args[4])
+        self.assertIn("Other target.", bb_call.args[4])
+
+    def test_debounce_coalesces_transitions_of_one_task_to_latest_state(self):
+        doc = self.doc("201", "completed", notify="t3@helios:thread-1", result="First pass.")
+        with (
+            mock.patch.object(self.server, "board_thread", side_effect=lambda task: doc),
+            mock.patch.object(self.server, "deliver") as deliver,
+        ):
+            self.server.notify(self.event("task.completed", "201"))
+            doc["message"]["task"] = {
+                "state": "blocked",
+                "blocked": {"kind": "needs_input", "reason": "Choose A or B."},
+            }
+            self.server.notify(self.event("task.blocked", "201"))
+            deliver.assert_not_called()
+            self.server.flush_notifications()
+        deliver.assert_called_once()
+        text = deliver.call_args.args[4]
+        self.assertEqual(text.count("#201"), 1)
+        self.assertIn("blocked", text)
+        self.assertIn("Choose A or B.", text)
+        self.assertNotIn("First pass.", text)
+        self.assertEqual(self.server.flush_notifications(), 0)
+
+    def test_summary_uses_latest_reply_when_outcome_is_missing_and_truncates(self):
+        doc = self.doc(
+            "301",
+            "completed",
+            replies=((1, "old reply"), (2, "\n\nLatest reply.\n\nDONE")),
+        )
+        with mock.patch.object(self.server, "board_thread", return_value=doc):
+            self.assertEqual(self.server.task_summary("301", "completed"), "Latest reply.")
+        long_text = "First line.\n\n\n" + "a" * 500 + "\nDONE"
+        doc["message"]["task"]["result"] = long_text
+        with mock.patch.object(self.server, "board_thread", return_value=doc):
+            summary = self.server.task_summary("301", "completed")
+        self.assertTrue(summary.startswith("First line."))
+        self.assertNotIn("DONE", summary)
+        self.assertLessEqual(len(summary), self.server.NOTIFY_SUMMARY_CHARS)
+        self.assertTrue(summary.endswith("..."))
+
+    def test_unreadable_summary_falls_back_to_state_and_link(self):
+        root = {"labels": {"notify": "t3@helios:thread-1"}, "task": {"state": "completed"}}
+        with (
+            mock.patch.object(self.server, "task_root", return_value=root),
+            mock.patch.object(self.server, "board_thread", side_effect=RuntimeError("board down")),
+            mock.patch.object(self.server, "deliver") as deliver,
+        ):
+            self.server.notify(self.event("task.completed", "401"))
+            self.server.flush_notifications()
+        deliver.assert_called_once()
+        text = deliver.call_args.args[4]
+        self.assertIn("completed", text)
+        self.assertIn("http://127.0.0.1/?thread=401", text)
+        self.assertIn("(no summary)", text)
+
+    def test_stop_event_flushes_pending_notifications(self):
+        docs = {"501": self.doc("501", "completed", notify="t3@helios:thread-1", result="Done.")}
+        with (
+            mock.patch.object(self.server, "board_thread", side_effect=lambda task: docs[str(task)]),
+            mock.patch.object(self.server, "deliver") as deliver,
+        ):
+            self.server.notify(self.event("task.completed", "501"))
+            deliver.assert_not_called()
+            self.server.notify({"type": "stop"})
+            deliver.assert_called_once()
+            self.assertIn("Done.", deliver.call_args.args[4])
+
+    def test_muse_batch_notification_embeds_each_summary_in_one_message(self):
+        docs = {
+            "601": self.doc("601", "completed", result="First task done."),
+            "602": self.doc("602", "blocked", blocked="Need a decision."),
+        }
+        sent = self.server.subprocess.CompletedProcess(
+            args=["cwire"],
+            returncode=0,
+            stdout=json.dumps({"Sent": True, "ThreadId": "muse-thread-9"}),
+            stderr="",
+        )
+        with (
+            mock.patch.object(self.server, "board_thread", side_effect=lambda task: docs[str(task)]),
+            mock.patch.object(self.server.subprocess, "run", return_value=sent) as sub,
+        ):
+            self.server.notify(self.event("task.completed", "601"))
+            self.server.notify(self.event("task.blocked", "602"))
+            sub.assert_not_called()
+            self.server.flush_notifications()
+        sub.assert_called_once()
+        text = sub.call_args.kwargs["input"]
+        self.assertIn("#601", text)
+        self.assertIn("completed", text)
+        self.assertIn("First task done.", text)
+        self.assertIn("http://127.0.0.1/?thread=601", text)
+        self.assertIn("#602", text)
+        self.assertIn("blocked", text)
+        self.assertIn("Need a decision.", text)
+        self.assertIn("http://127.0.0.1/?thread=602", text)
+        self.assertIn("vb read <id>", text)
+        self.assertIn("全文の詳細が必要なときだけ", text)
+
+    def test_debounce_window_is_configurable_from_env_and_zero_flushes_immediately(self):
+        self.assertEqual(self.server.NOTIFY_DEBOUNCE_SEC, 60.0)
+        with tempfile.TemporaryDirectory() as directory:
+            server = load(Path(directory), extra_env={"AGENT_BOARD_NOTIFY_DEBOUNCE_SEC": "0"})
+        self.assertEqual(server.NOTIFY_DEBOUNCE_SEC, 0.0)
+        server.STATE.mkdir(parents=True, exist_ok=True)
+        doc = self.doc("701", "completed", notify="t3@helios:thread-1", result="Immediate.")
+        with (
+            mock.patch.object(server, "board_thread", return_value=doc),
+            mock.patch.object(server, "deliver") as deliver,
+        ):
+            server.notify(self.event("task.completed", "701"))
+            deliver.assert_called_once()
+            self.assertIn("Immediate.", deliver.call_args.args[4])
 
 
 if __name__ == "__main__":

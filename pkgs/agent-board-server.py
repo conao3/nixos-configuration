@@ -76,6 +76,20 @@ CLAUDE_EVENT_PAGES = 50
 CLAUDE_FOLLOWUP_INTERVAL = 15
 CLAUDE_STOPPED = ("failed", "errored", "terminated", "archived")
 PENDING_TTL = 24 * 3600
+
+
+def env_seconds(name, default):
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return default
+
+
+NOTIFY_DEBOUNCE_SEC = env_seconds("AGENT_BOARD_NOTIFY_DEBOUNCE_SEC", 60.0)
+NOTIFY_SUMMARY_CHARS = 400
 CLOUD_SPAWN_ATTEMPTS = 3
 CLOUD_SPAWN_BACKOFF = 10
 CLOUD_TRANSIENT = re.compile(
@@ -92,6 +106,8 @@ CODEX_SPAWN_HOURLY_LIMIT = 120
 CODEX_RATE_LIMIT_COOLDOWN = 300
 CODEX_RATE_LIMIT_MAX_COOLDOWN = 1800
 pending_lock = threading.Lock()
+notify_condition = threading.Condition()
+notify_batches = {}
 critical = threading.Lock()
 cloud_spawn_lock = threading.Lock()
 claude_auth_lock = threading.Lock()
@@ -1163,13 +1179,180 @@ def muse_delivered(thread_id, baseline_seq, text):
     )
 
 
-def to_muse(task, state):
-    thread_file = STATE / "notify.muse-thread"
-    text = (
-        f"[helios] [factory] board のタスク #{task} が {state} になった。{VIEW}/?thread={task}\n"
-        f"ContextForge (custom.contextforge) の shell-helios で vb read {task} を実行してスレッドを読み、completed なら結果を、blocked なら質問と選択肢を、failed なら理由を、パパに短く伝えて。"
+def clean_summary(text, limit=NOTIFY_SUMMARY_CHARS):
+    if not isinstance(text, str):
+        return ""
+    cleaned = PATCH_GZIP_RE.sub("", text)
+    cleaned = PATCH_RAW_RE.sub("", cleaned)
+    lines = []
+    for raw in cleaned.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        line = raw.strip()
+        if not line or line == "DONE":
+            continue
+        lines.append(line)
+    summary = "\n".join(lines).strip()
+    if len(summary) > limit:
+        summary = summary[: max(0, limit - 3)].rstrip() + "..."
+    return summary
+
+
+def task_summary(task, state=None):
+    try:
+        shown = board_thread(task)
+        message = shown.get("message") or {}
+        info = message.get("task") or {}
+        blocked = info.get("blocked") or {}
+        fields = []
+        if state in (None, "completed"):
+            fields.append(info.get("result"))
+        if state in (None, "blocked"):
+            fields.append(blocked.get("reason") if isinstance(blocked, dict) else None)
+        if state in (None, "failed", "canceled"):
+            fields.append(info.get("reason"))
+        for value in fields:
+            summary = clean_summary(value)
+            if summary:
+                return summary
+        replies = [r for r in (shown.get("replies") or []) if isinstance(r, dict)]
+
+        def reply_id(reply):
+            try:
+                return int(reply.get("id", 0))
+            except (TypeError, ValueError):
+                return 0
+
+        for reply in sorted(replies, key=reply_id, reverse=True):
+            summary = clean_summary(reply.get("text"))
+            if summary:
+                return summary
+        return ""
+    except Exception as e:
+        log(f"task {task}: cannot read notification summary: {e}")
+        return ""
+
+
+def task_sort_key(task):
+    return (0, int(task)) if str(task).isdigit() else (1, str(task))
+
+
+def notification_items(batch):
+    items = []
+    for task in sorted(batch["tasks"], key=task_sort_key):
+        state = batch["tasks"][task]
+        items.append({"task": task, "state": state, "summary": task_summary(task, state)})
+    return items
+
+
+def format_target_message(items):
+    if len(items) == 1:
+        item = items[0]
+        lines = [
+            f"[factory] Board task #{item['task']}, which you created, is now {item['state']}. {VIEW}/?thread={item['task']}",
+            f"Summary: {item['summary'] or '(no summary)'}",
+        ]
+    else:
+        lines = [f"[factory] Board notification: {len(items)} tasks you created changed state."]
+        for item in items:
+            summary = (item["summary"] or "(no summary)").replace("\n", " ")
+            lines.append(f"- #{item['task']} {item['state']}: {summary} {VIEW}/?thread={item['task']}")
+    lines.append(f"Run {VB} read <id> only if you need full details.")
+    lines.append(
+        "If completed, check the result and decide whether to queue follow-up tasks. "
+        "If blocked, answer it with vb reply <id> \"<answer>\" or ask the owner. "
+        "If failed, decide whether to reopen it with vb tasks reopen <id>."
+    )
+    return "\n".join(lines)
+
+
+def format_muse_message(items):
+    if len(items) == 1:
+        item = items[0]
+        summary = item["summary"] or "なし"
+        return (
+            f"[helios] [factory] board のタスク #{item['task']} が {item['state']} になった。{VIEW}/?thread={item['task']}\n"
+            f"概要: {summary}\n"
+            "completed なら結果を、blocked なら質問と選択肢を、failed なら理由を、パパに短く伝えて。"
+            f"全文の詳細が必要なときだけ ContextForge (custom.contextforge) の shell-helios で vb read {item['task']} を使う。"
+            "パパは board のタスクへの返信で答えるので、board には書き込まないで。"
+        )
+    lines = [f"[helios] [factory] board のタスク {len(items)} 件が変化した。"]
+    for item in items:
+        summary = (item["summary"] or "なし").replace("\n", " ")
+        lines.append(f"- #{item['task']} {item['state']}: {summary} {VIEW}/?thread={item['task']}")
+    lines.append(
+        "completed なら結果を、blocked なら質問と選択肢を、failed なら理由を、パパに短く伝えて。"
+        "全文の詳細が必要なときだけ ContextForge (custom.contextforge) の shell-helios で vb read <id> を使う。"
         "パパは board のタスクへの返信で答えるので、board には書き込まないで。"
     )
+    return "\n".join(lines)
+
+
+def send_notification_batch(batch):
+    items = notification_items(batch)
+    if batch["target"] == "muse":
+        to_muse(items=items)
+        return
+    args = [batch["thread"], format_target_message(items)]
+    if len(items) == 1:
+        args.append(items[0]["task"])
+    deliver(batch["host"], batch["harness"], "send", *args)
+
+
+def queue_notification(target, task, state, routing):
+    task = str(task)
+    with notify_condition:
+        batch = notify_batches.get(target)
+        if batch is None:
+            batch = {
+                "target": target,
+                "tasks": collections.OrderedDict(),
+                "deadline": time.monotonic() + max(0.0, NOTIFY_DEBOUNCE_SEC),
+                "host": routing.get("host"),
+                "harness": routing.get("harness"),
+                "thread": routing.get("thread"),
+            }
+            notify_batches[target] = batch
+        batch["tasks"][task] = state
+        if NOTIFY_DEBOUNCE_SEC > 0:
+            notify_condition.notify_all()
+            return
+        notify_batches.pop(target, None)
+    send_notification_batch(batch)
+
+
+def flush_notifications(targets=None):
+    with notify_condition:
+        keys = list(notify_batches) if targets is None else [target for target in targets if target in notify_batches]
+        batches = [notify_batches.pop(key) for key in keys]
+    for batch in batches:
+        try:
+            send_notification_batch(batch)
+        except Exception as e:
+            log(f"notification to {batch['target']}: {e}")
+    return len(batches)
+
+
+def notify_loop():
+    while not stopping.is_set():
+        with notify_condition:
+            if not notify_batches:
+                notify_condition.wait(timeout=1.0)
+                continue
+            now = time.monotonic()
+            deadline = min(batch["deadline"] for batch in notify_batches.values())
+            if deadline > now:
+                notify_condition.wait(timeout=min(deadline - now, 1.0))
+                continue
+            due = [target for target, batch in notify_batches.items() if batch["deadline"] <= now]
+        flush_notifications(due)
+
+
+def to_muse(task=None, state=None, *, items=None):
+    if items is None:
+        task_id = str(task)
+        items = [{"task": task_id, "state": state or "completed", "summary": task_summary(task_id, state)}]
+    thread_file = STATE / "notify.muse-thread"
+    text = format_muse_message(items)
     target = thread_file.read_text().strip() if thread_file.exists() else "new"
     cmd = [
         "cwire",
@@ -1212,7 +1395,10 @@ def to_muse(task, state):
 
 
 def notify(event):
-    kind = event["type"]
+    kind = event.get("type")
+    if kind == "stop":
+        flush_notifications()
+        return
     if kind not in ("task.completed", "task.blocked", "task.failed"):
         return
     task = event["payload"]["id"]
@@ -1222,18 +1408,14 @@ def notify(event):
         return
     target = root["labels"].get("notify")
     if target is None:
-        to_muse(task, state)
+        target_key = "muse"
+        routing = {}
     else:
         where, thread = target.split(":", 1)
         harness, host = where.split("@", 1)
-        text = (
-            f"[factory] Board task #{task}, which you created, is now {state}. {VIEW}/?thread={task}\n"
-            f"Run: {VB} read {task}\n"
-            f"If it is completed, check the result and decide whether to queue follow-up tasks. "
-            f"If it is blocked, answer it with vb reply {task} \"<answer>\" or ask the owner. "
-            f"If it is failed, decide whether to reopen it with vb tasks reopen {task}."
-        )
-        deliver(host, harness, "send", thread, text, task)
+        target_key = target
+        routing = {"host": host, "harness": harness, "thread": thread}
+    queue_notification(target_key, task, state, routing)
     log(f"notified {target or 'muse'}: task {task} {state}")
 
 
@@ -1432,7 +1614,7 @@ def main():
     PENDING.mkdir(parents=True, exist_ok=True)
     TASKS.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    loops = [threading.Thread(target=retry_loop), threading.Thread(target=dispatch), threading.Thread(target=tail, args=("notify", notify)), threading.Thread(target=tail, args=("replies", replies))]
+    loops = [threading.Thread(target=retry_loop), threading.Thread(target=dispatch), threading.Thread(target=tail, args=("notify", notify)), threading.Thread(target=tail, args=("replies", replies)), threading.Thread(target=notify_loop)]
     for loop in loops:
         loop.daemon = True
         loop.start()
@@ -1440,7 +1622,8 @@ def main():
         if stopping.wait(1):
             with critical:
                 log("agent-board-server: stopping")
-                os._exit(0)
+            flush_notifications()
+            os._exit(0)
     sys.exit("agent-board-server: a loop stopped")
 
 
