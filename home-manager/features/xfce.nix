@@ -137,6 +137,10 @@ let
       "/Default/KeyRepeat/Delay" = 200;
       "/Default/KeyRepeat/Rate" = 50;
     };
+
+    xfwm4 = {
+      "/general/raise_with_any_button" = false;
+    };
   };
 
   xfconfNormalizedSettings = lib.mapAttrs (
