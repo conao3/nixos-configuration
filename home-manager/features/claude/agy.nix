@@ -86,6 +86,7 @@ in
     executable = "${pkgs.writeShellScript "agy-gemini-dir" ''
       export SSH_CONNECTION="''${SSH_CONNECTION:-127.0.0.1 0 127.0.0.1 0}"
       export AGY_CLI_DISABLE_AUTO_UPDATE=1
+      export AGY_CLI_AUTO_COMPACT_OVERRIDE="''${AGY_CLI_AUTO_COMPACT_OVERRIDE:-200K}"
       exec ${agy} --gemini_dir="$GEMINI_HOME" "$@"
     ''}";
     envVar = "GEMINI_HOME";

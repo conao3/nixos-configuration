@@ -1,0 +1,170 @@
+diff --git a/apps/server/src/orchestration-v2/IdleCompaction.test.ts b/apps/server/src/orchestration-v2/IdleCompaction.test.ts
+index 2e929ee..aa4183f 100644
+--- a/apps/server/src/orchestration-v2/IdleCompaction.test.ts
++++ b/apps/server/src/orchestration-v2/IdleCompaction.test.ts
+@@ -287,6 +287,32 @@ function makeIdleCompactionRuntime(input: {
+ }
+ 
+ describe("idleCompactionWindow", () => {
++  const antigravityRecords = (usedTokens: number) => {
++    const data = records({ usedTokens });
++    data.providerThreads = [
++      { ...data.providerThreads[0]!, driver: ProviderDriverKind.make("antigravity") },
++    ];
++    return data;
++  };
++
++  it("compacts Antigravity threads from 100K before the cache fallback expires", () => {
++    expect(idleCompactionWindow(antigravityRecords(100_000), NOW_MS)).toEqual({
++      runId,
++      startMs: NOW_MS + 48 * MINUTE_MS,
++      endMs: NOW_MS + 50 * MINUTE_MS,
++    });
++  });
++
++  it("skips Antigravity threads below 100K tokens", () => {
++    expect(idleCompactionWindow(antigravityRecords(99_999), NOW_MS)).toBeNull();
++  });
++
++  it("skips Antigravity threads after the cache fallback window expires", () => {
++    const data = antigravityRecords(150_000);
++    expect(idleCompactionWindow(data, NOW_MS + 49 * MINUTE_MS)).not.toBeNull();
++    expect(idleCompactionWindow(data, NOW_MS + 50 * MINUTE_MS)).toBeNull();
++  });
++
+   it("skips small contexts, unknown expiry, other providers, switched threads or models, compactions, and side chats", () => {
+     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
+     expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
+@@ -344,6 +370,7 @@ describe("IdleCompactionService", () => {
+     { mode: "beforeCacheExpires", override: "off", reads: 0 },
+     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
+     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
++    { mode: "beforeCacheExpires", driver: "antigravity", instance: "antigravity", reads: 1 },
+     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
+   ] as const)(
+     "loads history only for eligible idle compaction: $mode/$override/$projectDisabled/$instance/$unconfigured",
+diff --git a/apps/server/src/orchestration-v2/IdleCompaction.ts b/apps/server/src/orchestration-v2/IdleCompaction.ts
+index b88e3e6..70cbd3f 100644
+--- a/apps/server/src/orchestration-v2/IdleCompaction.ts
++++ b/apps/server/src/orchestration-v2/IdleCompaction.ts
+@@ -7,6 +7,12 @@ import * as DateTime from "effect/DateTime";
+ // that a cold re-read is cheap, so compacting mostly loses context for little
+ // saving.
+ const MIN_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
++// Antigravity auto-compacts at 200K, so sessions from 100K up still benefit
++// from compacting before their prompt cache expires.
++const ANTIGRAVITY_MIN_CONTEXT_TOKENS = 100_000;
++// Antigravity's prompt cache lives about an hour; start idle compaction before
++// it expires even when a turn reports no cache expiry.
++const ANTIGRAVITY_CACHE_TTL_MS = 50 * 60_000;
+ // Start this long before the cache expires: enough for the session to resume
+ // and send the compaction while the cache is still warm.
+ const LEAD_MS = 2 * 60_000;
+@@ -24,10 +30,9 @@ export type IdleCompactionRecords = Pick<
+ >;
+ 
+ /**
+- * When an idle Claude thread should compact, or null when it should not. The
+- * window ends when the prompt cache of Claude's last request expires (1h on
+- * subscriptions, 5m on API keys); compacting after that pays a full uncached
+- * read.
++ * When an idle Claude or Antigravity thread should compact, or null when it
++ * should not. The window ends when the provider's prompt cache of the last
++ * request expires; compacting after that pays a full uncached read.
+  */
+ export function idleCompactionWindow(
+   {
+@@ -87,9 +92,10 @@ export function idleCompactionWindow(
+   const providerThread = providerThreads.find(
+     (candidate) => candidate.id === thread.activeProviderThreadId,
+   );
+-  // The thread's current selection receives the /compact, so it must still be this Claude session.
++  // The thread's current selection receives the /compact, so it must still be this provider session.
+   if (
+-    providerThread?.driver !== "claudeAgent" ||
++    providerThread === undefined ||
++    (providerThread.driver !== "claudeAgent" && providerThread.driver !== "antigravity") ||
+     providerThread.id !== latestRun.providerThreadId ||
+     providerThread.providerInstanceId !== thread.providerInstanceId ||
+     latestRun.providerInstanceId !== thread.providerInstanceId ||
+@@ -97,15 +103,39 @@ export function idleCompactionWindow(
+     latestRun.modelSelection.model !== thread.modelSelection.model
+   )
+     return null;
++  const driver = providerThread.driver;
+   const usages = providerTurns
+     .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
+     .map((turn) => turn.tokenUsage!)
+     .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+-  if ((usages[0]?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
+-  // A request served fully from cache creates no cache entry and reports no
+-  // TTL, but it still refreshes the cache. Treat it as unknown and skip.
+-  const expiresAt = usages[0]?.promptCacheExpiresAt;
+-  const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
++  const latestUsage = usages[0];
++  const minContextTokens =
++    driver === "antigravity" ? ANTIGRAVITY_MIN_CONTEXT_TOKENS : MIN_CONTEXT_TOKENS;
++  const usedTokens =
++    latestUsage?.usedTokens ??
++    (driver === "antigravity" ? providerThread.contextUsage?.usedTokens : undefined) ??
++    0;
++  if (usedTokens < minContextTokens) return null;
++  let endMs: number;
++  if (driver === "antigravity") {
++    const expiresAt = latestUsage?.promptCacheExpiresAt;
++    const expiresAtMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
++    if (Number.isFinite(expiresAtMs)) {
++      endMs = expiresAtMs;
++    } else {
++      const updatedAtMs =
++        latestUsage === undefined ? Number.NaN : Date.parse(latestUsage.updatedAt);
++      endMs =
++        (Number.isFinite(updatedAtMs)
++          ? updatedAtMs
++          : DateTime.toEpochMillis(latestRun.completedAt)) + ANTIGRAVITY_CACHE_TTL_MS;
++    }
++  } else {
++    // A request served fully from cache creates no cache entry and reports no
++    // TTL, but it still refreshes the cache. Treat it as unknown and skip.
++    const expiresAt = latestUsage?.promptCacheExpiresAt;
++    endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
++  }
+   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
+   return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+ }
+diff --git a/apps/server/src/orchestration-v2/IdleCompactionService.ts b/apps/server/src/orchestration-v2/IdleCompactionService.ts
+index 83b785b..6761d38 100644
+--- a/apps/server/src/orchestration-v2/IdleCompactionService.ts
++++ b/apps/server/src/orchestration-v2/IdleCompactionService.ts
+@@ -24,9 +24,9 @@ import * as Orchestrator from "./Orchestrator.ts";
+ import * as ProjectionStore from "./ProjectionStore.ts";
+ 
+ /**
+- * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
+- * away when its scheduled task fires again after expiry (Codex's cache never expires). Timers
+- * live in memory, so a restart skips compactions still waiting.
++ * Sends `/compact` to an idle Claude or Antigravity thread shortly before its prompt cache
++ * expires, or right away when its scheduled task fires again after expiry (Codex's cache never
++ * expires). Timers live in memory, so a restart skips compactions still waiting.
+  */
+ export const make = Effect.gen(function* () {
+   const orchestrator = yield* Orchestrator.OrchestratorV2;
+@@ -67,12 +67,14 @@ export const make = Effect.gen(function* () {
+       while (true) {
+         const current = yield* settings.getSettings;
+         const thread = yield* projections.getThread(threadId);
+-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
+-          : thread.providerInstanceId === "claudeAgent";
++        const instanceDriver = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
++          ? current.providerInstances[thread.providerInstanceId]?.driver
++          : thread.providerInstanceId;
++        const compactionInstance =
++          instanceDriver === "claudeAgent" || instanceDriver === "antigravity";
+         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
+         if (
+-          !claudeInstance ||
++          !compactionInstance ||
+           mode === "off" ||
+           !resolveProjectProviderInstanceEnabled(
+             current,

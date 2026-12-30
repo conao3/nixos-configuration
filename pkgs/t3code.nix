@@ -106,6 +106,7 @@ let
         ./t3code-mcp-tool-policy.patch
         ./t3code-no-choice-tools.patch
         ./t3code-antigravity-hooks.patch
+        ./t3code-antigravity-idle-compaction.patch
         ./t3code-search-sort-order.patch
         ./t3code-prompt-filter.patch
         ./t3code-new-thread-default-host.patch
