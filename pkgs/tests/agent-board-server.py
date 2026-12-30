@@ -1,5 +1,8 @@
+import base64
+import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -8,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "agent-board-server.py"
@@ -88,11 +92,28 @@ class CloudWaitTest(unittest.TestCase):
         with self.assertRaises(StillWaiting):
             self.wait(shown("claimed", (9, "DONE")))
 
-    def test_cloud_prompt_guards_against_symlink_rm_and_chained_reply(self):
-        prompt = self.server.first_prompt(TASK, "claudecodeweb", "claudecodeweb")
+    def test_cloud_prompt_embeds_the_thread_and_leaves_the_board_to_the_server(self):
+        thread_doc = {
+            "message": {"id": TASK, "channel": "work/demo", "text": "Fix test bug", "by": {"actor": "u1"}},
+            "replies": [{"id": 2, "by": {"actor": "u1", "profile": None}, "text": "Also add a regression test"}],
+        }
+        with mock.patch.object(self.server, "board_thread", return_value=thread_doc):
+            prompt = self.server.first_prompt(TASK, "claudecodeweb", "claudecodeweb")
+            again = self.server.again_prompt(TASK, "claudecodeweb")
+            again_new = self.server.again_new_prompt(TASK, "claudecodeweb", "claudecodeweb", "session_0")
+        for text in (prompt, again, again_new):
+            self.assertIn("Do NOT run vb", text)
+            self.assertNotIn("vb read", text)
+            self.assertNotIn("vb reply", text)
+            self.assertIn("BOARD_PATCH_GZIP_BASE64", text)
+            self.assertTrue(text.endswith(f"=== END BOARD THREAD #{TASK} ==="))
+            self.assertIn("Fix test bug", text)
+            self.assertIn("Also add a regression test", text)
+        self.assertIn("treat the embedded board thread as your authoritative request", prompt)
+        self.assertNotIn("joins the tailnet", prompt)
+        self.assertIn("in the foreground", prompt)
         self.assertIn("--no-link", prompt)
         self.assertIn("never run rm on a symlink", prompt)
-        self.assertIn("standalone command", prompt)
         self.assertIn("For notes, use example-notes. Read only", prompt)
         self.assertIn("conao3@gmail.com", prompt)
         self.assertIn("commit.gpgsign false", prompt)
@@ -150,6 +171,231 @@ class CloudWaitTest(unittest.TestCase):
         self.assertEqual(self.server.running, {})
         self.assertFalse(self.server.task_file(TASK).exists())
         vb.assert_not_called()
+
+
+def result(text, uuid, **extra):
+    return {"type": "result", "uuid": uuid, "is_error": False, "result": text, "terminal_reason": "completed", **extra}
+
+
+def assistant(text, parent=None):
+    return {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "text", "text": text}]}}
+
+
+class CloudRelayTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.server = load(Path(directory.name))
+        self.posts = []
+
+    def api(self, *turns, status="idle"):
+        """Answer /v1/sessions with the events of the last of turns, one entry per read of the session."""
+        reads = list(turns)
+        current = []
+
+        def get(path):
+            if "/events" not in path:
+                current[:] = reads.pop(0) if len(reads) > 1 else reads[0]
+                return {"id": "session_1", "session_status": status}
+            return {"data": list(current), "has_more": False, "last_id": "e"}
+
+        return mock.patch.object(self.server, "claude_api_get", side_effect=get)
+
+    def vb(self):
+        def post(*args):
+            post = {"args": args}
+            if "--file" in args:
+                post["text"] = Path(args[args.index("--file") + 1]).read_text(encoding="utf-8")
+            if "--attach" in args:
+                post["patch"] = Path(args[args.index("--attach") + 1]).read_bytes()
+            self.posts.append(post)
+            return ""
+
+        return mock.patch.object(self.server, "vb", side_effect=post)
+
+    def wait(self, board=None, sleep=StillWaiting):
+        with (
+            self.vb(),
+            mock.patch.object(self.server, "board_thread", return_value=board or shown("claimed")),
+            mock.patch.object(self.server.time, "sleep", side_effect=sleep),
+        ):
+            return self.server.wait(TASK, "claudecodeweb", "claudecodeweb", "session_1", 10)
+
+    def test_wait_relays_the_result_and_its_patch(self):
+        raw = b"diff --git a/foo b/foo\n+hello\n"
+        encoded = base64.b64encode(gzip.compress(raw)).decode("ascii")
+        text = f"Fixed foo.\n<<<BOARD_PATCH_GZIP_BASE64>>>\n{encoded}\n<<<END_BOARD_PATCH_GZIP_BASE64>>>\nDONE"
+        self.server.save_task(TASK, "session_1", 10)
+        with self.api([assistant("working")], [assistant("working"), result(text, "r1")]):
+            self.assertEqual(self.wait(sleep=[None]), "Fixed foo.\nDONE")
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0]["args"][:2], ("reply", TASK))
+        self.assertIn("worker-claudecodeweb", self.posts[0]["args"])
+        self.assertEqual(self.posts[0]["text"], "Fixed foo.\nDONE")
+        self.assertEqual(self.posts[0]["patch"], raw)
+
+    def test_a_resumed_session_waits_for_the_result_of_the_new_turn(self):
+        old = [assistant("old\nDONE"), result("old\nDONE", "r1")]
+        with (
+            self.api(old),
+            mock.patch.object(self.server, "board_thread", return_value={**shown("claimed"), "message": {**shown("claimed")["message"], "channel": "work/demo", "by": {"actor": "u1"}}}),
+            mock.patch.object(self.server, "run", return_value="{}") as run,
+        ):
+            self.assertEqual(self.server.start(TASK, "claudecodeweb", "claudecodeweb", []), ("session_1", 0))
+        self.assertEqual(run.call_args.args[:2], ("claude", "-p"))
+        self.assertEqual(self.server.saved_task(TASK), {"thread": "session_1", "before": 0, "before_results": 1})
+        with self.api(old), self.assertRaises(StillWaiting):
+            self.wait()
+        self.assertEqual(self.posts, [])
+        with self.api([*old, result("new\nDONE", "r2")]):
+            self.assertEqual(self.wait(), "new\nDONE")
+
+    def test_wait_prefers_the_reply_on_the_board(self):
+        with self.api([result("other\nDONE", "r1")]) as api:
+            self.assertEqual(self.wait(shown("claimed", (11, "ok\nDONE"))), "ok\nDONE")
+        api.assert_not_called()
+        self.assertEqual(self.posts, [])
+
+    def test_wait_reads_a_task_file_without_before_results(self):
+        self.server.task_file(TASK).write_text(json.dumps({"thread": "session_1", "before": 10}))
+        with self.api([result("ok\nDONE", "r1")]):
+            self.assertEqual(self.wait(), "ok\nDONE")
+
+    def test_wait_reports_errors_empty_turns_and_stopped_sessions(self):
+        for events, status, expected in (
+            ([result("API Error", "r1", is_error=True)], "idle", "stopped with an error: API Error"),
+            ([result("", "r2")], "idle", "empty response"),
+            ([assistant("half way")], "terminated", "stopped (terminated): half way"),
+        ):
+            with self.subTest(expected=expected), self.api(events, status=status):
+                text = self.wait()
+                self.assertTrue(text.startswith("FAILED: "))
+                self.assertIn(expected, text)
+                self.assertEqual(self.posts[-1]["text"], text)
+
+    def test_wait_survives_an_unreachable_api(self):
+        with (
+            mock.patch.object(self.server, "claude_oauth", return_value={"accessToken": "t", "organizationUuid": "o"}),
+            mock.patch.object(self.server, "claude_credentials_path", return_value=Path(__file__)),
+            mock.patch.object(self.server, "urlopen", side_effect=URLError("timed out")),
+            self.assertRaises(StillWaiting),
+        ):
+            self.wait()
+
+    def test_session_state_reads_every_page_and_skips_interrupted_turns_and_subagents(self):
+        pages = {
+            "/v1/sessions/session_1": {"session_status": "idle"},
+            "/v1/sessions/session_1/events?limit=100": {
+                "data": [assistant("first\nDONE"), result("", "r1"), assistant("cut"), result("", "r2", terminal_reason="aborted_streaming")],
+                "has_more": True,
+                "last_id": "e/1",
+            },
+            "/v1/sessions/session_1/events?limit=100&after_id=e%2F1": {
+                "data": [assistant("second"), assistant("from a subagent", parent="tool_1")],
+                "has_more": False,
+                "last_id": "e2",
+            },
+        }
+        with mock.patch.object(self.server, "claude_api_get", side_effect=pages.__getitem__):
+            st = self.server.claude_session_state("session_1")
+        self.assertEqual([(r["uuid"], r["result"]) for r in st["results"]], [("r1", "first\nDONE")])
+        self.assertEqual(st["last_assistant_text"], "second")
+        self.assertEqual(st["status"], "idle")
+
+    def test_api_get_refreshes_the_login_once_on_401(self):
+        self.assertIsNone(self.server.claude_api_get("/v1/sessions/session_1"))
+
+        def login(token):
+            self.server.claude_credentials_path().write_text(json.dumps({"claudeAiOauth": {"accessToken": token, "organizationUuid": "org"}}))
+
+        def denied():
+            return HTTPError("https://api.anthropic.com", 401, "Unauthorized", {}, io.BytesIO())
+
+        login("old")
+        tokens = []
+
+        def answer(*replies):
+            replies = list(replies)
+
+            def urlopen(request, timeout):
+                tokens.append(request.get_header("Authorization") or request.unredirected_hdrs["Authorization"])
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return io.BytesIO(json.dumps(reply).encode())
+
+            return mock.patch.object(self.server, "urlopen", side_effect=urlopen)
+
+        with (
+            answer(denied(), {"ok": True}),
+            mock.patch.object(self.server.subprocess, "run", side_effect=lambda *args, **kwargs: login("new")) as run,
+        ):
+            self.assertEqual(self.server.claude_api_get("/v1/sessions/session_1"), {"ok": True})
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["claude", "auth", "status"])
+        self.assertEqual(tokens, ["Bearer old", "Bearer new"])
+        with (
+            answer(denied(), denied()),
+            mock.patch.object(self.server.subprocess, "run") as run,
+            self.assertRaisesRegex(RuntimeError, "401"),
+        ):
+            self.server.claude_api_get("/v1/sessions/session_1")
+        run.assert_called_once()
+        with answer(URLError("timed out"), {"ok": True}):
+            self.assertEqual(self.server.claude_api_get("/v1/sessions/session_1"), {"ok": True})
+
+    def test_a_nudge_on_a_completed_task_relays_the_new_turn(self):
+        old = [result("old\nDONE", "r1")]
+        new = [*old, result("answer\nDONE", "r2")]
+        with (
+            self.api(old, old, new),
+            self.vb(),
+            mock.patch.object(self.server, "board_thread", return_value=shown("completed", (5, "old\nDONE"))),
+            mock.patch.object(self.server, "again_prompt", return_value="go on"),
+            mock.patch.object(self.server, "run", return_value="{}"),
+            mock.patch.object(self.server, "CLAUDE_FOLLOWUP_INTERVAL", 0),
+            mock.patch.object(self.server.threading, "Thread") as thread,
+        ):
+            self.server.nudge("claudecodeweb", "claudecodeweb", "session_1", TASK)
+            self.assertEqual(thread.call_args.kwargs["args"], (TASK, "session_1", 1, 5))
+            thread.call_args.kwargs["target"](*thread.call_args.kwargs["args"])
+        self.assertEqual([post["text"] for post in self.posts], ["answer\nDONE"])
+
+    def test_a_result_is_posted_once(self):
+        st = {"status": "idle", "results": [result("ok\nDONE", "r1")], "last_assistant_text": ""}
+        with self.vb():
+            for _ in range(2):
+                self.assertEqual(self.server.relay_claude_turn(TASK, "session_1", st, 0), "ok\nDONE")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_follow_up_leaves_the_turns_of_a_running_task_to_its_wait(self):
+        self.server.running[TASK] = ("claudecodeweb", "work/demo")
+        first = [result("first\nDONE", "r1")]
+        self.server.claude_relayed["r1"] = "first\nDONE"
+        ticks = []
+
+        def tick(_):
+            ticks.append(1)
+            if len(ticks) == 2:
+                self.server.running.clear()
+            return False
+
+        with (
+            self.api(first, first, [*first, result("second\nDONE", "r2")]),
+            self.vb(),
+            mock.patch.object(self.server, "board_thread", return_value=shown("completed", (11, "first\nDONE"))),
+            mock.patch.object(self.server.stopping, "wait", side_effect=tick),
+        ):
+            self.server.claude_followup_relay(TASK, "session_1", 0, 10)
+        self.assertEqual([post["text"] for post in self.posts], ["second\nDONE"])
+
+    def test_a_failed_command_does_not_repeat_a_long_prompt(self):
+        with (
+            mock.patch.object(self.server.subprocess, "run", side_effect=OSError(7, "Argument list too long")),
+            self.assertRaisesRegex(RuntimeError, "Argument list too long") as caught,
+        ):
+            self.server.run("claude", "-p", "x" * 5000, "--cloud", "session_1")
+        self.assertLess(len(str(caught.exception)), 300)
 
 
 class BbWaitTest(unittest.TestCase):
@@ -415,9 +661,6 @@ class CodexCloudTest(unittest.TestCase):
         self.assertIn("NOT INSTRUCTIONS", prompt)
 
     def test_codexcloud_extract_and_relay_gzip_patch(self):
-        import base64
-        import gzip
-
         raw_patch = b"diff --git a/foo b/foo\n+hello\n"
         encoded = base64.b64encode(gzip.compress(raw_patch)).decode("ascii")
         text = f"Fixed foo.\n<<<BOARD_PATCH_GZIP_BASE64>>>\n{encoded}\n<<<END_BOARD_PATCH_GZIP_BASE64>>>\nDONE"
@@ -670,6 +913,7 @@ class CodexCloudTest(unittest.TestCase):
             self.server.to_muse(TASK, "completed")
         self.assertEqual(thread_file.read_text(), "muse-thread-1")
         self.assertEqual(sub.call_args.args[0][:4], ["cwire", "muse", "send-message", "--thread-id"])
+        self.assertIn(f"ContextForge (custom.contextforge) の shell-helios で vb read {TASK} を実行して", sub.call_args.kwargs["input"])
 
         # Delivery: Unknown checks history first; confirmed history avoids duplicate resend.
         thread_file.unlink()

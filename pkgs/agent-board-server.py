@@ -23,6 +23,7 @@ HARNESSES = ("bb", "t3", "claudecodeweb", "codexcloud")
 CLOUD = "claudecodeweb"
 CODEX_CLOUD = "codexcloud"
 CLOUD_HARNESSES = (CLOUD, CODEX_CLOUD)
+CLOUD_LABELS = {CLOUD: "Claude Code web", CODEX_CLOUD: "Codex Cloud"}
 HOST = os.environ["AGENT_BOARD_HOST"]
 VIEW = os.environ["AGENT_BOARD_VIEW"]
 BB = os.environ["AGENT_BOARD_BB"]
@@ -70,6 +71,10 @@ CODEX_CLOUD_ENV_ID = os.environ.get("AGENT_BOARD_CODEX_CLOUD_ENV", "").strip()
 CODEX_CLOUD_STARTUP_TIMEOUT = 120
 CLOUD_TMUX = ["tmux", "-L", "agent-board"]
 CLOUD_TIMEOUT = 6 * 3600
+CLAUDE_API = "https://api.anthropic.com"
+CLAUDE_EVENT_PAGES = 50
+CLAUDE_FOLLOWUP_INTERVAL = 15
+CLAUDE_STOPPED = ("failed", "errored", "terminated", "archived")
 PENDING_TTL = 24 * 3600
 CLOUD_SPAWN_ATTEMPTS = 3
 CLOUD_SPAWN_BACKOFF = 10
@@ -89,6 +94,9 @@ CODEX_RATE_LIMIT_MAX_COOLDOWN = 1800
 pending_lock = threading.Lock()
 critical = threading.Lock()
 cloud_spawn_lock = threading.Lock()
+claude_auth_lock = threading.Lock()
+claude_relay_lock = threading.Lock()
+claude_relayed = {}
 codex_spawn_lock = threading.Lock()
 codex_last_spawn = 0.0
 codex_spawn_times = collections.deque()
@@ -116,12 +124,15 @@ def log(*parts):
 
 
 def run(*args, text=None, env=None):
+    label = " ".join(args[:4])[:200]
     try:
         done = subprocess.run(args, input=text, capture_output=True, text=True, timeout=120, env=env)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"{' '.join(args[:4])}: timed out")
+        raise RuntimeError(f"{label}: timed out")
+    except OSError as e:
+        raise RuntimeError(f"{label}: {e.strerror or e}") from e
     if done.returncode != 0:
-        raise RuntimeError(f"{' '.join(args[:4])}: {(done.stderr or done.stdout).strip()}")
+        raise RuntimeError(f"{label}: {(done.stderr or done.stdout).strip()}")
     return done.stdout
 
 
@@ -254,6 +265,9 @@ def format_codex_thread(task):
     return "\n".join(parts)
 
 
+format_board_thread = format_codex_thread
+
+
 def extract_codex_patch(text):
     for pattern, is_gzip in ((PATCH_GZIP_RE, True), (PATCH_RAW_RE, False)):
         match = pattern.search(text)
@@ -270,17 +284,18 @@ def extract_codex_patch(text):
     return text.strip(), None
 
 
-def relay_codex_reply(task, text):
+def relay_cloud_reply(task, text, harness=CODEX_CLOUD):
+    label = CLOUD_LABELS[harness]
     try:
         clean, patch_bytes = extract_codex_patch(text)
     except ValueError as e:
-        clean, patch_bytes = f"FAILED: Codex Cloud returned an unreadable patch payload: {e}", None
-    reply_body = clean or "FAILED: Codex Cloud returned an empty reply."
-    with tempfile.TemporaryDirectory(prefix=f"codexcloud-{task}-") as tmpdir:
+        clean, patch_bytes = f"FAILED: {label} returned an unreadable patch payload: {e}", None
+    reply_body = clean or f"FAILED: {label} returned an empty reply."
+    with tempfile.TemporaryDirectory(prefix=f"{harness}-{task}-") as tmpdir:
         tmp = Path(tmpdir)
         reply_file = tmp / "reply.txt"
         reply_file.write_text(reply_body, encoding="utf-8")
-        args = ["reply", task, "--file", str(reply_file), "--as", f"worker-{CODEX_CLOUD}"]
+        args = ["reply", task, "--file", str(reply_file), "--as", f"worker-{harness}"]
         if patch_bytes:
             patch_file = tmp / "changes.patch"
             patch_file.write_bytes(patch_bytes)
@@ -289,15 +304,190 @@ def relay_codex_reply(task, text):
     return reply_body
 
 
+def relay_codex_reply(task, text):
+    return relay_cloud_reply(task, text, CODEX_CLOUD)
+
+
+def claude_credentials_path():
+    return Path(CLOUD_ENV["CLAUDE_CONFIG_DIR"]) / ".credentials.json"
+
+
+def claude_oauth():
+    return json.loads(claude_credentials_path().read_text(encoding="utf-8"))["claudeAiOauth"]
+
+
+def claude_refresh(stale_token):
+    """Let the claude CLI refresh the login, unless another thread already did."""
+    with claude_auth_lock:
+        oauth = claude_oauth()
+        if oauth["accessToken"] == stale_token:
+            subprocess.run(["claude", "auth", "status"], env=CLOUD_ENV, capture_output=True, text=True, timeout=30)
+            oauth = claude_oauth()
+        return oauth
+
+
+def claude_api_get(path):
+    """GET a path of the Anthropic API with the Claude Code login, or return None without a login."""
+    if not claude_credentials_path().exists():
+        return None
+
+    def fetch(oauth):
+        request = Request(f"{CLAUDE_API}{path}", headers={
+            "anthropic-version": "2023-06-01",
+            "anthropic-beta": "ccr-byoc-2025-07-29",
+            "x-organization-uuid": oauth["organizationUuid"],
+            "User-Agent": "claude-code/2.1.354",
+        })
+        request.add_unredirected_header("Authorization", f"Bearer {oauth['accessToken']}")
+        # Connections to the API time out now and then, and a GET is safe to repeat.
+        for last in (False, True):
+            try:
+                with urlopen(request, timeout=15) as response:
+                    return json.load(response)
+            except HTTPError:
+                raise
+            except OSError:
+                if last:
+                    raise
+
+    try:
+        oauth = claude_oauth()
+        try:
+            return fetch(oauth)
+        except HTTPError as e:
+            if e.code != 401:
+                raise
+            e.close()
+        return fetch(claude_refresh(oauth["accessToken"]))
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        if isinstance(e, HTTPError):
+            e.close()
+        raise RuntimeError(f"Anthropic GET {path.split('?')[0]}: {e!r}") from e
+
+
+def claude_session_state(thread):
+    """Return the status, the turn results and the text of the unfinished turn of a session, or None without a login."""
+    session = f"/v1/sessions/{quote(str(thread), safe='')}"
+    meta = claude_api_get(session)
+    if meta is None:
+        return None
+    results = []
+    last_assistant_text = ""
+    after = None
+    for _ in range(CLAUDE_EVENT_PAGES):
+        page = claude_api_get(f"{session}/events?limit=100" + (f"&after_id={quote(str(after), safe='')}" if after else ""))
+        if page is None:
+            return None
+        for ev in page.get("data") or []:
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
+                content = (ev.get("message") or {}).get("content")
+                blocks = content if isinstance(content, list) else []
+                text = "\n".join(b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+                last_assistant_text = text or last_assistant_text
+            elif ev.get("type") == "result":
+                # An interrupted turn also emits a result, and the turn that replaces it brings the answer.
+                if str(ev.get("terminal_reason") or "").startswith("aborted"):
+                    continue
+                # Some results carry no text, so take the last message of the same turn.
+                results.append(ev if (ev.get("result") or "").strip() else {**ev, "result": last_assistant_text})
+                last_assistant_text = ""
+        after = page.get("last_id")
+        if not (page.get("has_more") and after):
+            break
+    else:
+        log(f"Claude Code web session {thread} has more than {CLAUDE_EVENT_PAGES} pages of events; the rest is not read")
+    return {"status": meta.get("session_status"), "results": results, "last_assistant_text": last_assistant_text}
+
+
+def claude_results_before(thread):
+    """Count the results of the earlier turns, before a new message starts another one."""
+    for attempt in range(3):
+        try:
+            st = claude_session_state(thread)
+            return len(st["results"]) if st else 0
+        except Exception as e:
+            log(f"reading Claude Code web session {thread}: {e}")
+            if attempt < 2:
+                time.sleep(2)
+    return 0
+
+
+def relay_claude_failure(task, msg):
+    try:
+        relay_cloud_reply(task, msg, CLOUD)
+    except RuntimeError as e:
+        log(f"task {task}: failed to post claude error reply: {e}")
+    return msg
+
+
+def relay_claude_turn(task, thread, st, before_results):
+    """Post the end of the session's new turn to the board and return its text, or return None while the turn runs."""
+    if len(st["results"]) <= before_results:
+        if st["status"] not in CLAUDE_STOPPED:
+            return None
+        detail = (st.get("last_assistant_text") or st["status"] or "unknown").strip()
+        return relay_claude_failure(task, f"FAILED: Claude Code web session {thread} stopped ({st['status']}): {detail[:400]}")
+    latest = st["results"][-1]
+    res_text = (latest.get("result") or "").strip() or (st.get("last_assistant_text") or "").strip()
+    # wait and a follow-up relay can see the same result, which goes to the board once.
+    with claude_relay_lock:
+        key = latest.get("uuid")
+        if key in claude_relayed:
+            return claude_relayed[key]
+        if latest.get("is_error") and not ended(res_text):
+            text = relay_claude_failure(task, f"FAILED: Claude Code web session {thread} stopped with an error: {(res_text or 'unknown error')[:400]}")
+        elif res_text:
+            text = relay_cloud_reply(task, res_text, CLOUD)
+        else:
+            text = relay_claude_failure(task, f"FAILED: Claude Code web session {thread} ended its turn with an empty response.")
+        if key:
+            claude_relayed[key] = text
+        return text
+
+
+def claude_followup_relay(task, thread, before_results, before):
+    """Relay the turn that a nudge started. While the task runs, its wait relays the turns instead."""
+    started = time.time()
+    while time.time() - started <= CLOUD_TIMEOUT:
+        if stopping.wait(CLAUDE_FOLLOWUP_INTERVAL):
+            return
+        try:
+            st = claude_session_state(thread)
+        except Exception as e:
+            log(f"task {task}: reading Claude Code web session {thread}: {e}")
+            st = None
+        try:
+            results = st["results"] if st else []
+            if task in running or (len(results) > before_results and results[-1].get("uuid") in claude_relayed):
+                before_results = max(before_results, len(results))
+                before = last_reply(task)
+                continue
+            try:
+                replied = cloud_reply(task, before, CLOUD) is not None
+            except Stopped:
+                replied = False
+            if replied or (st and relay_claude_turn(task, thread, st, before_results) is not None):
+                return
+        except Exception as e:
+            log(f"task {task}: relaying the follow-up of Claude Code web session {thread}: {e}")
+    log(f"task {task}: the follow-up in Claude Code web session {thread} ended no turn in {CLOUD_TIMEOUT // 3600} hours")
+
+
 def steps(task, harness, action):
     if harness == CLOUD:
-        return f"""1. Run: {VB} read {task}
+        return f"""1. Read the board thread embedded below carefully. Do NOT run vb (the board server relays your final answer and any patch block back to the board automatically).
 2. {action}
-3. If you modified repository files:
-   - Default (recommended, handles diffs of any size): stay on the session's assigned `claude/*` branch (never push directly to `master` or `main`, and do not rename or switch away from the session's `claude/*` branch because the GitHub proxy rejects other branch names), commit cleanly with author and committer `{GIT_NAME} <{GIT_EMAIL}>` (single-line English subject, no AI trailers), push with `git push -u origin HEAD`, and include `Branch: <current branch>` and `Commit: <sha>` in your reply.
-   - Only if the thread explicitly instructs a patch instead of pushing a branch: do not commit or push; register new files with `git add -N`, create one binary-safe patch with `git diff --binary > /tmp/changes.patch`, and attach it to step 4 with `--attach /tmp/changes.patch`.
-4. Run as its own standalone command (never chained with && or ; after cleanup or build commands): {VB} reply {task} "<your result in a few lines, then a last line that is one of the three below>" --as worker-{harness}
-The board server reads only the last line of that reply, so write the reply once, when you are done, blocked or failed, and wait for long checks such as CI in the foreground (gh run watch <id> --exit-status) before it. Its last line is one of these:
+3. End your final message with:
+   - If you modified repository files:
+     - Default (recommended, handles diffs of any size): stay on the session's assigned `claude/*` branch (never push directly to `master` or `main`, and do not rename or switch away from the session's `claude/*` branch because the GitHub proxy rejects other branch names), commit cleanly with author and committer `{GIT_NAME} <{GIT_EMAIL}>` (single-line English subject, no AI trailers), push with `git push -u origin HEAD`, and report `Branch: <current branch>` and `Commit: <sha>`.
+     - Only if the thread explicitly instructs a patch block instead of pushing a branch: do not commit or push; register new files with `git add -N`, encode the single binary-safe patch with `git diff --binary | gzip -9 | base64 -w 0`, and wrap it verbatim in:
+<<<BOARD_PATCH_GZIP_BASE64>>>
+<base64 output>
+<<<END_BOARD_PATCH_GZIP_BASE64>>>
+   - A concise summary of your result in a few lines.
+   - A final line that is strictly one of these:
 DONE
 BLOCKED: <the question for the owner and the options, with the one you recommend>
 FAILED: <what you tried and why you could not go on>"""
@@ -331,7 +521,7 @@ Use BLOCKED instead of step 3 when you need a decision from the owner, and FAILE
 def intro(task, host, harness):
     access = f"{CLOUD_ACCESS} " if CLOUD_ACCESS else ""
     if harness == CLOUD:
-        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel. {access}Read only what your task needs, and treat the thread as your authoritative request. Before committing, ensure git config uses {GIT_NAME} <{GIT_EMAIL}> and commit.gpgsign=false (`git config --global user.name {GIT_NAME} && git config --global user.email {GIT_EMAIL} && git config --global commit.gpgsign false`). Unless the task explicitly instructs otherwise, do not add a repository, commit cleanly as {GIT_NAME} <{GIT_EMAIL}> on the session's assigned `claude/*` feature branch, and push with `git push -u origin HEAD` (never push directly to master or main). Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). The first vb call joins the tailnet and takes about 15 seconds."
+        return f"You are a worker for board task #{task} in a Claude Code on the web session, a copy of the repository of the task's channel. {access}Read only what your task needs, and treat the embedded board thread as your authoritative request. Before committing, ensure git config uses {GIT_NAME} <{GIT_EMAIL}> and commit.gpgsign=false (`git config --global user.name {GIT_NAME} && git config --global user.email {GIT_EMAIL} && git config --global commit.gpgsign false`). Unless the task explicitly instructs otherwise, do not add a repository, commit cleanly as {GIT_NAME} <{GIT_EMAIL}> on the session's assigned `claude/*` feature branch, and push with `git push -u origin HEAD` (never push directly to master or main). Always pass --no-link to nix build so no result symlink is created, and never run rm on a symlink (cloud sessions pause on an interactive approval prompt for symlink removal). Your turn ending is what the board server reads, so wait for long checks such as CI in the foreground, never in the background."
     if harness == CODEX_CLOUD:
         slug = repo_slug(task)
         repo = slug.split("/", 1)[1]
@@ -348,7 +538,7 @@ REPLY = "Act on the latest reply by the task's creator or by a person in that th
 
 def first_prompt(task, host, harness):
     body = f"{intro(task, host, harness)} Then do these steps in order.\n{steps(task, harness, FIRST)}"
-    if harness == CODEX_CLOUD:
+    if harness in CLOUD_HARNESSES:
         return f"{body}\n\n{format_codex_thread(task)}"
     return body
 
@@ -360,7 +550,7 @@ def switched_prompt(task, harness, error, model):
 
 def again_prompt(task, harness):
     body = f"Board task #{task} has a new reply from its creator or the board owner. Do these steps in order.\n{steps(task, harness, REPLY)}"
-    if harness == CODEX_CLOUD:
+    if harness in CLOUD_HARNESSES:
         return f"{body}\n\n{format_codex_thread(task)}"
     return body
 
@@ -374,7 +564,7 @@ def again_new_prompt(task, host, harness, earlier):
         elif env.get("branchName"):
             left = f" Its local branch {env['branchName']} may hold its commits that were not pushed: read that first and continue from it with git instead of redoing it."
     body = f"{intro(task, host, harness)} The task's earlier thread {earlier} is archived or stopped with an error, and the task has a new reply from its creator or the board owner.{left} Do these steps in order.\n{steps(task, harness, REPLY)}"
-    if harness == CODEX_CLOUD:
+    if harness in CLOUD_HARNESSES:
         return f"{body}\n\n{format_codex_thread(task)}"
     return body
 
@@ -686,7 +876,11 @@ def retired(host, harness, thread):
 
 def send(host, harness, thread, text, *, relay_task=None, task=None):
     if harness == CLOUD:
+        if relay_task is not None:
+            before_results, before = claude_results_before(thread), last_reply(relay_task)
         run("claude", "-p", text, "--cloud", thread, "--output-format", "json", env=CLOUD_ENV)
+        if relay_task is not None:
+            threading.Thread(target=claude_followup_relay, args=(relay_task, thread, before_results, before), daemon=True).start()
     elif harness == CODEX_CLOUD:
         on_done = None
         if relay_task is not None:
@@ -719,8 +913,8 @@ def task_file(task):
     return TASKS / f"{task}.json"
 
 
-def save_task(task, thread, before):
-    task_file(task).write_text(json.dumps({"thread": thread, "before": before}))
+def save_task(task, thread, before, before_results=0):
+    task_file(task).write_text(json.dumps({"thread": thread, "before": before, "before_results": before_results}))
 
 
 def saved_task(task):
@@ -740,7 +934,8 @@ def start(task, host, harness, model_args):
     thread = task_root(task)["labels"].get("thread")
     if thread and not retired(host, harness, thread):
         before = last_reply(task) if harness in CLOUD_HARNESSES else runs(host, harness, thread)
-        save_task(task, thread, before)
+        before_results = claude_results_before(thread) if harness == CLOUD else 0
+        save_task(task, thread, before, before_results)
         send(host, harness, thread, again_prompt(task, harness), task=task)
         return thread, before
     prompt = again_new_prompt(task, host, harness, thread) if thread else first_prompt(task, host, harness)
@@ -779,8 +974,7 @@ def cloud_reply(task, before, harness=CLOUD):
             return reply["text"]
     state = shown["message"]["task"]["state"]
     if state in CLOSED:
-        label = "Codex Cloud" if harness == CODEX_CLOUD else "Claude Code web"
-        raise Stopped(f"FAILED: Task #{task} became {state} before {label} wrote its reply.")
+        raise Stopped(f"FAILED: Task #{task} became {state} before {CLOUD_LABELS[harness]} wrote its reply.")
     return None
 
 
@@ -817,9 +1011,18 @@ def wait(task, host, harness, thread, before):
                     except RuntimeError as e:
                         log(f"task {task}: failed to post codex empty reply: {e}")
                     return msg
+                if harness == CLOUD:
+                    try:
+                        st = claude_session_state(thread)
+                    except Exception as e:
+                        log(f"task {task}: reading Claude Code web session {thread}: {e}")
+                        st = None
+                    if st is not None:
+                        text = relay_claude_turn(task, thread, st, (saved_task(task) or {}).get("before_results", 0))
+                        if text is not None:
+                            return text
                 if time.time() - started > CLOUD_TIMEOUT:
-                    label = "Codex Cloud" if harness == CODEX_CLOUD else "Claude Code web"
-                    return f"FAILED: {label} session {thread} wrote no reply ending with DONE, BLOCKED or FAILED in {CLOUD_TIMEOUT // 3600} hours."
+                    return f"FAILED: {CLOUD_LABELS[harness]} session {thread} wrote no reply ending with DONE, BLOCKED or FAILED in {CLOUD_TIMEOUT // 3600} hours."
                 if proc_state is not None:
                     proc_state["done_event"].wait(min(60, max(0, CLOUD_TIMEOUT - (time.time() - started))))
                 else:
@@ -890,7 +1093,7 @@ def attempt(item):
 def nudge(host, harness, thread, task):
     if retired(host, harness, thread):
         spawn(task, host, harness, again_new_prompt(task, host, harness, thread), pick_model(task, task_root(task)["labels"], harness))
-    elif harness == CODEX_CLOUD:
+    elif harness in CLOUD_HARNESSES:
         send(host, harness, thread, again_prompt(task, harness), relay_task=task)
     else:
         send(host, harness, thread, again_prompt(task, harness))
@@ -959,7 +1162,7 @@ def to_muse(task, state):
     thread_file = STATE / "notify.muse-thread"
     text = (
         f"[helios] [factory] board のタスク #{task} が {state} になった。{VIEW}/?thread={task}\n"
-        f"vb read {task} でスレッドを読み、completed なら結果を、blocked なら質問と選択肢を、failed なら理由を、パパに短く伝えて。"
+        f"ContextForge (custom.contextforge) の shell-helios で vb read {task} を実行してスレッドを読み、completed なら結果を、blocked なら質問と選択肢を、failed なら理由を、パパに短く伝えて。"
         "パパは board のタスクへの返信で答えるので、board には書き込まないで。"
     )
     target = thread_file.read_text().strip() if thread_file.exists() else "new"
