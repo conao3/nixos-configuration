@@ -70,7 +70,8 @@ in
       # 明示設定が無いと GrowthBook の rollout gate (tengu_cobalt_harbor) 次第で OFF に落ちる
       remoteControlAtStartup = true;
       preferredNotifChannel = "terminal_bell";
-      attribution = {
+      includeCoAuthoredBy = agentsLib.force false;
+      attribution = agentsLib.force {
         commit = "";
         pr = "";
         # web / Remote Control セッションの commit・PR 本文へ付く Claude-Session トレーラーを外す
