@@ -100,6 +100,12 @@
       inputs.flake-parts.follows = "flake-parts";
       inputs.treefmt-nix.follows = "treefmt-nix";
     };
+    t3wire = {
+      url = "github:conao3/rust-t3wire";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
     outbound-manifest = {
       url = "github:conao3/rust-outbound-manifest";
       inputs.nixpkgs.follows = "nixpkgs";
