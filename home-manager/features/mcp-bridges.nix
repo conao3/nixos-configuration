@@ -43,5 +43,21 @@ in
       };
       Install.WantedBy = [ "default.target" ];
     };
+
+    media-tools-mcp = {
+      Unit = {
+        Description = "media-tools MCP HTTP bridge (Streamable HTTP on :3736)";
+        After = [ "network-online.target" ];
+      };
+      Service = {
+        Environment = [
+          "PATH=%h/.local/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/run/wrappers/bin"
+        ];
+        ExecStart = "${mcpProxy} --host 127.0.0.1 --port 3736 --stateless --pass-environment -- ${pkgs.python3}/bin/python3 ${../../pkgs/t3-media/t3-media.py} mcp";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
   };
 }

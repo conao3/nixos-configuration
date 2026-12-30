@@ -1,11 +1,13 @@
 ---
 name: media-tools
-description: Subscription-first cross-provider creative and specialist tool orchestration in T3 Code (Nano Banana and Codex image_gen via existing subscriptions, Fish Audio and ElevenLabs free-tier audio, browser Google Flow/Lyria, local ffmpeg/ImageMagick, multimodal inspection, deep research, and Office docs).
+description: Subscription-first cross-provider creative and specialist tool orchestration via ContextForge MCP (`media-tools`) and T3 Code delegation (Nano Banana and Codex image_gen via existing subscriptions, Fish Audio and ElevenLabs free-tier audio, browser Google Flow/Lyria, local ffmpeg/ImageMagick, multimodal inspection, deep research, and Office docs).
 ---
 
-# Media and Specialist Tools in T3 Code
+# Media and Specialist Tools
 
 Every tool defaults to **existing subscriptions and $0 free quotas**. Paid Vercel AI Gateway fallback is disabled by default (`allow_paid: false`) and only runs when explicitly requested.
+
+The `media-tools` MCP service is exposed through ContextForge (`contextforge` / `contextforge-full`) for all agents via `search_tools` / `describe_tool` / `call_tool`, and is also available locally via the `t3-media` CLI.
 
 ## Capability Map
 
