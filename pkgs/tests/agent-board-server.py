@@ -371,19 +371,22 @@ class CloudRelayTest(unittest.TestCase):
     def test_a_follow_up_leaves_the_turns_of_a_running_task_to_its_wait(self):
         self.server.running[TASK] = ("claudecodeweb", "work/demo")
         first = [result("first\nDONE", "r1")]
-        self.server.claude_relayed["r1"] = "first\nDONE"
+        board = {"replies": ()}
         ticks = []
 
         def tick(_):
+            # The first poll sees the result before wait posts it and ends the task.
             ticks.append(1)
             if len(ticks) == 2:
+                self.server.claude_relayed["r1"] = "first\nDONE"
+                board["replies"] = ((11, "first\nDONE"),)
                 self.server.running.clear()
             return False
 
         with (
             self.api(first, first, [*first, result("second\nDONE", "r2")]),
             self.vb(),
-            mock.patch.object(self.server, "board_thread", return_value=shown("completed", (11, "first\nDONE"))),
+            mock.patch.object(self.server, "board_thread", side_effect=lambda _: shown("completed", *board["replies"])),
             mock.patch.object(self.server.stopping, "wait", side_effect=tick),
         ):
             self.server.claude_followup_relay(TASK, "session_1", 0, 10)

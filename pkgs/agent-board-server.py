@@ -450,6 +450,7 @@ def relay_claude_turn(task, thread, st, before_results):
 def claude_followup_relay(task, thread, before_results, before):
     """Relay the turn that a nudge started. While the task runs, its wait relays the turns instead."""
     started = time.time()
+    held = False
     while time.time() - started <= CLOUD_TIMEOUT:
         if stopping.wait(CLAUDE_FOLLOWUP_INTERVAL):
             return
@@ -462,8 +463,12 @@ def claude_followup_relay(task, thread, before_results, before):
             results = st["results"] if st else []
             if task in running or (len(results) > before_results and results[-1].get("uuid") in claude_relayed):
                 before_results = max(before_results, len(results))
-                before = last_reply(task)
+                held = True
                 continue
+            if held:
+                # The wait has posted its reply by now, so only a later one answers the nudge.
+                before = last_reply(task)
+                held = False
             try:
                 replied = cloud_reply(task, before, CLOUD) is not None
             except Stopped:
