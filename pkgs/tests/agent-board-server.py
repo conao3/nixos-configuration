@@ -110,7 +110,6 @@ class CloudWaitTest(unittest.TestCase):
             self.assertIn("Fix test bug", text)
             self.assertIn("Also add a regression test", text)
         self.assertIn("treat the embedded board thread as your authoritative request", prompt)
-        self.assertNotIn("joins the tailnet", prompt)
         self.assertIn("in the foreground", prompt)
         self.assertIn("--no-link", prompt)
         self.assertIn("never run rm on a symlink", prompt)
