@@ -48,17 +48,17 @@ in
           claude_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.claude}"
           [ -x "$claude_bin" ] || exit 0
 
-          raw=$(${llmQuota}/bin/llm-quota usage get-claude-usage --binary "$claude_bin" 2>/dev/null) || exit 0
+          raw=$(${llmQuota}/bin/llm-quota usage get-claude-usage --include-raw --binary "$claude_bin" 2>/dev/null) || exit 0
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
             def win: if . == null then null else
-              {utilization: .Utilization, resets_at: .ResetsAt,
-               limit_dollars: .LimitDollars, used_dollars: .UsedDollars,
-               remaining_dollars: .RemainingDollars, locked_reason: .LockedReason}
+              {utilization: .utilization, resets_at: .resets_at,
+               limit_dollars: .limit_dollars, used_dollars: .used_dollars,
+               remaining_dollars: .remaining_dollars, locked_reason: .locked_reason}
             end;
-            {five_hour: (.Raw.RateLimits.FiveHour | win),
-             seven_day: (.Raw.RateLimits.SevenDay | win),
-             seven_day_opus: (.Raw.RateLimits.SevenDayOpus | win),
-             seven_day_sonnet: (.Raw.RateLimits.SevenDaySonnet | win)}') || exit 0
+            {five_hour: (.Raw.rate_limits.five_hour | win),
+             seven_day: (.Raw.rate_limits.seven_day | win),
+             seven_day_opus: (.Raw.rate_limits.seven_day_opus | win),
+             seven_day_sonnet: (.Raw.rate_limits.seven_day_sonnet | win)}') || exit 0
           echo "$usage" | ${pkgs.jq}/bin/jq -e '.seven_day' >/dev/null 2>&1 || exit 0
 
           state_dir="$HOME/.local/share/claude-usage"
@@ -69,10 +69,10 @@ in
           now=$(${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ)
           # Keep the plan breakdown local. The widget Gist only needs totals.
           echo "$raw" | ${pkgs.jq}/bin/jq -c --arg now "$now" '
-            .Raw.RateLimits |
-            {time: $now, reset: .SevenDay.ResetsAt,
-             used: (if (.SevenDayBreakdown.Rows | type) == "array" and (.SevenDayBreakdown.Rows | length) > 0
-                    then ([.SevenDayBreakdown.Rows[] | select(.Key == "claude_duet")] | if length > 0 then .[0].PercentOfLimit else 0 end)
+            .Raw.rate_limits |
+            {time: $now, reset: .seven_day.resets_at,
+             used: (if (.seven_day_breakdown.rows | type) == "array" and (.seven_day_breakdown.rows | length) > 0
+                    then ([.seven_day_breakdown.rows[] | select(.key == "claude_duet")] | if length > 0 then .[0].percent_of_limit else 0 end)
                     else null end)}
           ' > "$state_dir/duet.tmp" && ${pkgs.coreutils}/bin/mv "$state_dir/duet.tmp" "$state_dir/duet.json"
 
@@ -104,14 +104,14 @@ in
           codex_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.codex}"
           [ -x "$codex_bin" ] || exit 0
 
-          raw=$(${llmQuota}/bin/llm-quota usage get-codex-usage --binary "$codex_bin" 2>/dev/null) || exit 0
+          raw=$(${llmQuota}/bin/llm-quota usage get-codex-usage --include-raw --binary "$codex_bin" 2>/dev/null) || exit 0
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
-            (.Raw.RateLimits.Primary // null) as $w
+            (.Raw.rateLimits.primary // null) as $w
             | if $w == null then {} else
-              {email: null, plan_type: (.Plan // .Raw.RateLimits.PlanType),
-               weekly: {used_percent: $w.UsedPercent,
-                        resets_at: ($w.ResetsAt | strftime("%Y-%m-%dT%H:%M:%SZ")),
-                        window_seconds: ($w.WindowDurationMins * 60)}}
+              {email: null, plan_type: (.Plan // .Raw.rateLimits.planType),
+               weekly: {used_percent: $w.usedPercent,
+                        resets_at: ($w.resetsAt | strftime("%Y-%m-%dT%H:%M:%SZ")),
+                        window_seconds: ($w.windowDurationMins * 60)}}
               end') || exit 0
           echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null 2>&1 || exit 0
 
