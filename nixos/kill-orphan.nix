@@ -38,6 +38,9 @@
           for pid in $(${pkgs.procps}/bin/pgrep -u "$my_uid" -f 'portless/dist/cli\.js' || true); do
             ppid=$(${pkgs.procps}/bin/ps -o ppid= -p "$pid" 2>/dev/null | ${pkgs.coreutils}/bin/tr -d ' ')
             [ "$ppid" = 1 ] || continue
+            if ${pkgs.gnugrep}/bin/grep -q '/portless-proxy\.service$' "/proc/$pid/cgroup" 2>/dev/null; then
+              continue
+            fi
             ${pkgs.procps}/bin/pkill -9 -P "$pid" || true
             kill -9 "$pid" 2>/dev/null || true
           done
