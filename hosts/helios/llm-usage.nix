@@ -44,11 +44,11 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "claude-usage-update" ''
-          set -u
+          set -euo pipefail
           claude_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.claude}"
-          [ -x "$claude_bin" ] || exit 0
+          [ -x "$claude_bin" ] || { echo "claude-usage-update: missing executable $claude_bin" >&2; exit 1; }
 
-          raw=$(${llmQuota}/bin/llm-quota usage get-claude-usage --include-raw --binary "$claude_bin" 2>/dev/null) || exit 0
+          raw=$(${llmQuota}/bin/llm-quota usage get-claude-usage --include-raw --binary "$claude_bin")
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
             def win: if . == null then null else
               {utilization: .utilization, resets_at: .resets_at,
@@ -58,8 +58,8 @@ in
             {five_hour: (.Raw.rate_limits.five_hour | win),
              seven_day: (.Raw.rate_limits.seven_day | win),
              seven_day_opus: (.Raw.rate_limits.seven_day_opus | win),
-             seven_day_sonnet: (.Raw.rate_limits.seven_day_sonnet | win)}') || exit 0
-          echo "$usage" | ${pkgs.jq}/bin/jq -e '.seven_day' >/dev/null 2>&1 || exit 0
+             seven_day_sonnet: (.Raw.rate_limits.seven_day_sonnet | win)}')
+          echo "$usage" | ${pkgs.jq}/bin/jq -e '.seven_day' >/dev/null || { echo "claude-usage-update: missing seven_day window" >&2; exit 1; }
 
           state_dir="$HOME/.local/share/claude-usage"
           state="$state_dir/history.json"
@@ -100,11 +100,11 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "codex-usage-update" ''
-          set -u
+          set -euo pipefail
           codex_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.codex}"
-          [ -x "$codex_bin" ] || exit 0
+          [ -x "$codex_bin" ] || { echo "codex-usage-update: missing executable $codex_bin" >&2; exit 1; }
 
-          raw=$(${llmQuota}/bin/llm-quota usage get-codex-usage --include-raw --binary "$codex_bin" 2>/dev/null) || exit 0
+          raw=$(${llmQuota}/bin/llm-quota usage get-codex-usage --include-raw --binary "$codex_bin")
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
             (.Raw.rateLimits.primary // null) as $w
             | if $w == null then {} else
@@ -112,8 +112,8 @@ in
                weekly: {used_percent: $w.usedPercent,
                         resets_at: ($w.resetsAt | strftime("%Y-%m-%dT%H:%M:%SZ")),
                         window_seconds: ($w.windowDurationMins * 60)}}
-              end') || exit 0
-          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null 2>&1 || exit 0
+              end')
+          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null || { echo "codex-usage-update: missing weekly window" >&2; exit 1; }
 
           state_dir="$HOME/.local/share/codex-usage"
           state="$state_dir/history.json"
@@ -146,20 +146,20 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "devin-usage-update" ''
-          set -u
+          set -euo pipefail
           cred="$HOME/.local/share/devin/credentials.toml"
-          [ -s "$cred" ] || exit 0
+          [ -s "$cred" ] || { echo "devin-usage-update: missing credentials file $cred" >&2; exit 1; }
 
           token=$(${pkgs.gnused}/bin/sed -n 's/^windsurf_api_key *= *"\(.*\)" *$/\1/p' "$cred" | ${pkgs.coreutils}/bin/head -n 1)
-          [ -n "$token" ] || exit 0
+          [ -n "$token" ] || { echo "devin-usage-update: windsurf_api_key not found in $cred" >&2; exit 1; }
 
-          raw=$(${pkgs.curl}/bin/curl -s --max-time 30 -X POST \
+          raw=$(${pkgs.curl}/bin/curl -fsS --max-time 30 -X POST \
             "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetPlanStatus" \
             -H "x-auth-token: $token" \
             -H "Content-Type: application/json" \
             -H "Connect-Protocol-Version: 1" \
-            --data '{}') || exit 0
-          echo "$raw" | ${pkgs.jq}/bin/jq -e '.planStatus.planInfo.billingStrategy == "BILLING_STRATEGY_QUOTA"' >/dev/null 2>&1 || exit 0
+            --data '{}')
+          echo "$raw" | ${pkgs.jq}/bin/jq -e '.planStatus.planInfo.billingStrategy == "BILLING_STRATEGY_QUOTA"' >/dev/null || { echo "devin-usage-update: unexpected billingStrategy" >&2; exit 1; }
 
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
             .planStatus as $s
@@ -178,8 +178,8 @@ in
              daily: win(used($s.dailyQuotaRemainingPercent; $s.dailyQuotaResetAtUnix); $s.dailyQuotaResetAtUnix; 86400),
              hide_daily_quota: ($s.planInfo.hideDailyQuota // false),
              overage_balance_usd: (if $s.overageBalanceMicros == null then null else ($s.overageBalanceMicros | tonumber) / 1000000 end),
-             plan_start: $s.planStart, plan_end: $s.planEnd}') || exit 0
-          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null 2>&1 || exit 0
+             plan_start: $s.planStart, plan_end: $s.planEnd}')
+          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null || { echo "devin-usage-update: missing weekly window" >&2; exit 1; }
 
           state_dir="$HOME/.local/share/devin-usage"
           state="$state_dir/history.json"
@@ -212,11 +212,11 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.writeShellScript "antigravity-usage-update" ''
-          set -u
+          set -euo pipefail
           agy_bin="/etc/profiles/per-user/conao/bin/${cfg.instances.agy}"
-          [ -x "$agy_bin" ] || exit 0
+          [ -x "$agy_bin" ] || { echo "antigravity-usage-update: missing executable $agy_bin" >&2; exit 1; }
 
-          raw=$(${llmQuota}/bin/llm-quota usage get-antigravity-usage --binary "$agy_bin" 2>/dev/null) || exit 0
+          raw=$(${llmQuota}/bin/llm-quota usage get-antigravity-usage --binary "$agy_bin")
           usage=$(echo "$raw" | ${pkgs.jq}/bin/jq -c '
             (.Windows | map(select(.PeriodType == "gemini_weekly")) | .[0] // null) as $w
             | (.Windows | map(select(.PeriodType == "gemini_5h")) | .[0] // null) as $f
@@ -227,8 +227,8 @@ in
                five_hour: (if $f == null then null else
                  {used_percent: $f.UsedPercent, resets_at: $f.ResetsAt, window_seconds: 18000}
                end)}
-              end') || exit 0
-          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null 2>&1 || exit 0
+              end')
+          echo "$usage" | ${pkgs.jq}/bin/jq -e '.weekly' >/dev/null || { echo "antigravity-usage-update: missing weekly window" >&2; exit 1; }
 
           state_dir="$HOME/.local/share/antigravity-usage"
           state="$state_dir/history.json"
