@@ -1716,6 +1716,26 @@ def update_browsers(state, script, intervals=None):
     _update_groups(state, BROWSER_GROUPS, fetch, intervals)
 
 
+def sync_colab_reset(items, sample):
+    """Inherit the shared Google AI Ultra monthly reset for Colab compute units."""
+    if sample.get("reset"):
+        return sample
+    credits = items.get("googleAiCredits") or {}
+    reset = credits.get("reset")
+    if not reset:
+        return sample
+    try:
+        if ms(reset) <= ms(sample["time"]):
+            return sample
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return sample
+    synced = dict(sample, reset=reset)
+    period = credits.get("period")
+    if isinstance(period, (int, float)) and math.isfinite(period) and period > 0:
+        synced["period"] = int(period)
+    return synced
+
+
 def _update_groups(state, groups, fetch, intervals=None):
     current = int(time.time())
     due = {}
@@ -1744,7 +1764,10 @@ def _update_groups(state, groups, fetch, intervals=None):
                 # Publish related windows together, even on a malformed response.
                 updated = {key: items[key] for key in keys if key in items}
                 for key in keys:
-                    record(updated, key, samples[key])
+                    sample = samples[key]
+                    if key == "colab":
+                        sample = sync_colab_reset(items, sample)
+                    record(updated, key, sample)
                 items.update(updated)
                 continue
             except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:

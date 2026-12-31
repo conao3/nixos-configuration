@@ -622,7 +622,7 @@ test("Boundless bucket shows the balance and crosses 20% without a cycle guide",
   assert(plot.includes('points="3.00 43.20 317.00 54.40"'));
 });
 
-test("Colab shows carried units, current assignments and the low balance threshold", () => {
+test("Colab shows units, current assignments, low threshold fallback, and monthly expiry pace", () => {
   const meter = (balance, props = {}) =>
     page.buildMeters({ colab: { time: iso(end), balance, ...props } }).colab;
   const idle = meter(2502.65);
@@ -640,6 +640,28 @@ test("Colab shows carried units, current assignments and the low balance thresho
   assert(plot.includes("の残高推移"));
   assert(page.plot(idle).includes('317.00 9.09"'));
   assert.equal(balanceHistory.length, 1);
+
+  const period = 31 * 24 * hour;
+  const reset = end + period * 0.5;
+  const paced = (balance, props = {}) => meter(balance, {
+    period, reset: iso(reset),
+    balanceHistory: [[end - 2 * hour, 2000, reset]],
+    ...props,
+  });
+  const half = paced(1000);
+  assert.equal(half.next, `${page.fmt(reset)} 失効`);
+  assert.equal(half.extra, "残高 1000.00 CU / 月 2,000 CU、均等目安 1,000 CU");
+  assert.equal(half.tone, "var(--blue)");
+  assert.equal(paced(999.99).tone, "var(--red)");
+  assert.equal(
+    paced(1000, { assignments: 2, rate: 3.5 }).next,
+    `稼働 2 件、3.50 CU/時、${page.fmt(reset)} 失効`,
+  );
+  // Near expiry, pace drops below the 200 CU no-reset fallback and governs the color.
+  assert.equal(paced(100, { reset: iso(end + period * 0.02) }).tone, "var(--blue)");
+  const pacedPlot = page.plot(half, true);
+  assert.match(guide(pacedPlot), /^M[\d.]+ [\d.]+L317\.00 [\d.]+$/);
+  assert.doesNotMatch(pacedPlot, /NaN|undefined|Infinity|<circle/);
 });
 
 test("Board shows stacked Running and Open task counts as Run / Task", () => {
@@ -1064,25 +1086,53 @@ test("CloudFerro Free Trial burns down its €250 credit to expiry at even pace"
   assert.doesNotMatch(page.cell(m) + m.extra + m.next, forbidden);
 });
 
-test("Gateway and Exa show 30 days of credits and turn red below $2", () => {
+test("Gateway keeps a $2 floor while Exa draws an even-pace guide for expiring credits", () => {
   const period = 30 * 24 * hour;
-  for (const [key, balance] of [["vercelGateway", 8], ["exa", 20]]) {
-    const data = {
-      ...sample, period, balance, used: 7, expiring: 10,
-      balanceHistory: [[end - period - 1, 99], [end - period, 1]],
-    };
-    const meter = (balance) => page.buildMeters({ [key]: { ...data, balance } })[key];
-    const m = meter(balance);
-    assert.equal(m.value, page.dollars(balance));
-    assert.equal(meter(2).tone, "var(--blue)");
-    assert.equal(meter(1.99).tone, "var(--red)");
-    assert.match(m.next, key === "exa" ? /うち \$10.00 は .* 期限/ : /有料\+無料/);
-    const plot = page.plot(m, true);
-    assert.equal(guide(plot), "");
-    assert.match(plot, /<polyline points="3.00 [\d.]+ 317.00 [\d.]+"/);
-    assert(plot.includes(page.fmt(end - period)));
-    assert.match(plot, /linearGradient/);
-  }
+  const gatewayData = {
+    ...sample, period, balance: 8, used: 7, expiring: 10,
+    balanceHistory: [[end - period - 1, 99], [end - period, 1]],
+  };
+  const gateway = (balance) => page.buildMeters({ vercelGateway: { ...gatewayData, balance } }).vercelGateway;
+  assert.equal(gateway(8).value, "$8.00");
+  assert.equal(gateway(2).tone, "var(--blue)");
+  assert.equal(gateway(1.99).tone, "var(--red)");
+  assert.match(gateway(8).next, /有料\+無料/);
+  const gwPlot = page.plot(gateway(8), true);
+  assert.equal(guide(gwPlot), "");
+  assert.match(gwPlot, /<polyline points="3.00 [\d.]+ 317.00 [\d.]+"/);
+  assert(gwPlot.includes(page.fmt(end - period)));
+  assert.match(gwPlot, /linearGradient/);
+
+  const exaReset = end + period * 0.5;
+  const exa = (fields = {}) => page.buildMeters({
+    exa: {
+      time: iso(end), period, reset: iso(exaReset), balance: 20, expiring: 10,
+      balanceHistory: [[end - period - 1, 99, null], [end - period, 20, exaReset]],
+      ...fields,
+    },
+  }).exa;
+  // Halfway through the 30-day grant: $10 base + $10 expiring -> pace is $15.00.
+  const full = exa();
+  assert.equal(full.value, "$20.00");
+  assert.equal(full.tone, "var(--blue)");
+  assert.match(full.next, /うち \$10\.00 は .* 期限/);
+  assert.match(full.extra, /均等目安 \$15\.00/);
+  assert.equal(exa({ balance: 15, expiring: 5 }).tone, "var(--blue)");
+  assert.equal(exa({ balance: 14.99, expiring: 4.99 }).tone, "var(--red)");
+  // Even when pace is below $2 (no base credit and near expiry), the $2 floor still turns red.
+  assert.equal(exa({ balance: 1.99, expiring: 1.99, reset: iso(end + period * 0.1) }).tone, "var(--red)");
+  const exaPlot = page.plot(full, true);
+  assert.match(guide(exaPlot), /^M[\d.]+ [\d.]+L317\.00 [\d.]+$/);
+  assert.match(exaPlot, /<polyline points="3.00 [\d.]+ 317.00 [\d.]+"/);
+  assert(exaPlot.includes(page.fmt(end - period)));
+  assert.doesNotMatch(exaPlot, /NaN|undefined|Infinity|<circle/);
+
+  // Without a reset or expiring credit, Exa falls back to no guide and the $2 threshold.
+  const plain = (balance) => exa({ balance, reset: null, expiring: 0, balanceHistory: [[end - period, 1, null]] });
+  assert.equal(plain(2).tone, "var(--blue)");
+  assert.equal(plain(1.99).tone, "var(--red)");
+  assert.doesNotMatch(plain(2).extra, /均等目安/);
+  assert.equal(guide(page.plot(plain(2), true)), "");
 });
 
 test("AWS shows remaining monthly budget like a $10 subscription and goes negative when overspent", () => {

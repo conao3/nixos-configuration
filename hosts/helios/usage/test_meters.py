@@ -1138,6 +1138,28 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(colab()["colab"]["balance"], 10)
         self.assertEqual([call.args[0].split("=")[-1] for call in read.call_args_list], ["2", "0", "1", "3"])
 
+    def test_sync_colab_reset_from_google_ai_credits(self):
+        reset = "2027-01-30T00:24:00+09:00"
+        period = 31 * 86400000
+        sample = {"time": self.stamp, "reset": None, "period": 30 * 86400000, "balance": 2000.0}
+        items = {"googleAiCredits": {"reset": reset, "period": period}}
+        synced = collect.sync_colab_reset(items, sample)
+        self.assertEqual((synced["reset"], synced["period"]), (reset, period))
+        self.assertIsNone(sample["reset"])
+        # Keep an explicit reset, ignore past resets, and ignore missing credits.
+        explicit = dict(sample, reset="2027-02-01T00:00:00+00:00")
+        self.assertEqual(collect.sync_colab_reset(items, explicit), explicit)
+        self.assertEqual(collect.sync_colab_reset({}, sample), sample)
+        past = {"googleAiCredits": {"reset": "2026-12-01T00:00:00+00:00", "period": period}}
+        self.assertEqual(collect.sync_colab_reset(past, sample), sample)
+        # Browser group update attaches the reset to colab's balanceHistory.
+        state = {"items": items}
+        with patch("collect.time.time", return_value=10000):
+            update_browser(state, "colabAttempt", ("colab",), lambda: {"colab": dict(sample)})
+        self.assertEqual(state["items"]["colab"]["reset"], reset)
+        self.assertEqual(state["items"]["colab"]["period"], period)
+        self.assertEqual(state["items"]["colab"]["balanceHistory"], [[collect.ms(self.stamp), 2000.0, collect.ms(reset)]])
+
 
 class CloudFerroTests(unittest.TestCase):
     stamp = "2026-12-28T12:00:00+00:00"
