@@ -1375,6 +1375,9 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("pick-model route", rendered)
         self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
+        self.assertIn("t3_thread_launch", rendered)
+        self.assertIn("notifyOnCompletion: true", rendered)
+        self.assertIn('t3_thread_organize(action="settle")', rendered)
         self.assertIn(
             "Advisor: run `cwire gemini send-message --text file:///dev/stdin`.",
             rendered,
