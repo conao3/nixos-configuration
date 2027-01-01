@@ -1252,8 +1252,47 @@ def fetch_boundless(output):
 
 VERCEL_AI_GATEWAY_KEY_PATH = path_setting("vercel", "key_file", "~/.config/ai-gateway/key")
 AWS_CREDS_PATHS = {key: Path(path).expanduser() for key, path in SETTINGS.get("aws", {}).items()}
+
+
+def aws_credit_config(path, product="", monthly_key=None, credit_rate=None, budget_name=None):
+    monthly = str(monthly_key).strip() if isinstance(monthly_key, str) else ""
+    name = str(budget_name).strip() if isinstance(budget_name, str) else ""
+    if credit_rate is not None:
+        try:
+            credit_rate = float(credit_rate)
+        except (TypeError, ValueError):
+            credit_rate = None
+        if credit_rate is not None and (not math.isfinite(credit_rate) or credit_rate <= 0):
+            credit_rate = None
+    return (
+        Path(path).expanduser(),
+        str(product or "").strip(),
+        monthly or None,
+        credit_rate,
+        name or None,
+    )
+
+
+def aws_credit_entry(entry):
+    if isinstance(entry, dict):
+        return aws_credit_config(
+            entry["creds_file"], entry.get("product", ""),
+            entry.get("monthly_key"), entry.get("credit_rate"), entry.get("budget_name"),
+        )
+    values = tuple(entry)
+    path = values[0] if len(values) > 0 else ""
+    product = values[1] if len(values) > 1 else ""
+    monthly_key = values[2] if len(values) > 2 else None
+    credit_rate = values[3] if len(values) > 3 else None
+    budget_name = values[4] if len(values) > 4 else None
+    return aws_credit_config(path, product, monthly_key, credit_rate, budget_name)
+
+
 AWS_CREDITS_CONFIG = {
-    key: (Path(cfg["creds_file"]).expanduser(), str(cfg.get("product", "")).strip())
+    key: aws_credit_config(
+        cfg["creds_file"], cfg.get("product", ""),
+        cfg.get("monthly_key"), cfg.get("credit_rate"), cfg.get("budget_name"),
+    )
     for key, cfg in SETTINGS.get("aws_credits", {}).items()
     if isinstance(cfg, dict) and cfg.get("creds_file")
 }
@@ -1318,6 +1357,13 @@ def aws_signed_json(creds, host, service, target, payload, stamp=None, region="u
         return json.load(response)
 
 
+def aws_budget_include_credit(budget):
+    cost_types = budget.get("CostTypes") if isinstance(budget, dict) else None
+    if not isinstance(cost_types, dict):
+        return True
+    return cost_types.get("IncludeCredit") is not False
+
+
 def fetch_aws_budget(creds_path, key, budget=10.0):
     creds = json.loads(Path(creds_path).read_text())
     stamp = now()
@@ -1327,15 +1373,45 @@ def fetch_aws_budget(creds_path, key, budget=10.0):
         {"AccountId": creds["account_id"]}, stamp=stamp,
     )
     budgets = data["Budgets"]
-    selected = next((b for b in budgets if b.get("TimeUnit") == "MONTHLY"
-                     and b.get("BudgetType") == "COST"), budgets[0])
-    spend = selected.get("CalculatedSpend")
+    monthly = [b for b in budgets if isinstance(b, dict)
+               and b.get("TimeUnit") == "MONTHLY" and b.get("BudgetType") == "COST"]
+    selected = next((b for b in monthly if aws_budget_include_credit(b)),
+                    monthly[0] if monthly else (budgets[0] if budgets else {}))
+    spend = selected.get("CalculatedSpend") if isinstance(selected, dict) else None
     actual = float(spend["ActualSpend"]["Amount"]) if spend else 0.0
     if not math.isfinite(actual):
         raise ValueError("Invalid AWS spend")
     reset, period = calendar_month(stamp)
     return {key: dict(time=stamp, reset=reset, period=period,
                       spent=round(max(0.0, actual), 2), budget=float(budget))}
+
+
+def aws_budget_actual_spend(creds, budget_name, stamp):
+    try:
+        data = aws_signed_json(
+            creds, "budgets.amazonaws.com", "budgets",
+            "AWSBudgetServiceGateway.DescribeBudgets",
+            {"AccountId": creds["account_id"]}, stamp=stamp,
+        )
+        budgets = data.get("Budgets") if isinstance(data, dict) else None
+        if not isinstance(budgets, list):
+            return None
+        selected = next(
+            (b for b in budgets if isinstance(b, dict) and b.get("BudgetName") == budget_name),
+            None,
+        )
+        if selected is None:
+            return None
+        spend = selected.get("CalculatedSpend")
+        if not isinstance(spend, dict):
+            return None
+        actual = spend.get("ActualSpend")
+        if not isinstance(actual, dict):
+            return None
+        value = float(actual["Amount"])
+        return value if math.isfinite(value) and value >= 0 else None
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, HTTPException):
+        return None
 
 
 AWS_BILLING_HOST = "billing.us-east-1.api.aws"
@@ -1352,7 +1428,8 @@ def aws_credits_due(meter):
     return not 0 <= age < AWS_CREDITS_INTERVAL_SECONDS - 60
 
 
-def fetch_aws_credits(creds_path, key, product="Kiro"):
+def fetch_aws_credits(creds_path, key, product="Kiro", monthly_key=None,
+                      credit_rate=None, budget_name=None):
     creds = json.loads(Path(creds_path).read_text())
     stamp = now()
     current = datetime.datetime.fromisoformat(stamp)
@@ -1412,9 +1489,11 @@ def fetch_aws_credits(creds_path, key, product="Kiro"):
         return value if math.isfinite(value) else None
 
     try:
-        limit = sum(float(credit["initialAmount"]["currencyAmount"]) for credit in matched)
-        rem = 0.0
+        limit = 0.0
+        estimated = 0.0
+        finalized = 0.0
         for credit in matched:
+            limit += float(credit["initialAmount"]["currencyAmount"])
             value = amount(credit.get("estimatedAmount"))
             if value is None:
                 value = amount(credit.get("remainingAmount"))
@@ -1422,22 +1501,60 @@ def fetch_aws_credits(creds_path, key, product="Kiro"):
                 value = amount(credit.get("availableAmount"))
             if value is None:
                 raise ValueError("Missing AWS credit amount")
-            rem += value
-        if not (math.isfinite(limit) and limit > 0 and math.isfinite(rem) and rem >= 0):
+            estimated += value
+            final = amount(credit.get("remainingAmount"))
+            if final is None:
+                final = amount(credit.get("estimatedAmount"))
+            if final is None:
+                final = amount(credit.get("availableAmount"))
+            if final is None:
+                raise ValueError("Missing AWS credit amount")
+            finalized += final
+        if not (math.isfinite(limit) and limit > 0 and math.isfinite(estimated) and estimated >= 0
+                and math.isfinite(finalized) and finalized >= 0):
             raise ValueError("Invalid AWS credits")
         min_start = min(float(credit["startDate"]) for credit in matched)
         max_end = max(float(credit["endDate"]) for credit in matched)
         if not (math.isfinite(min_start) and math.isfinite(max_end)) or max_end <= min_start:
             raise ValueError("Invalid AWS credit period")
         reset = datetime.datetime.fromtimestamp(max_end, datetime.UTC).isoformat(timespec="seconds")
+        end_dt = datetime.datetime.fromtimestamp(max_end - 1, datetime.UTC)
+        months_left = max(1, (end_dt.year - current.year) * 12 + (end_dt.month - current.month) + 1)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError("Invalid AWS credits") from exc
     period = int((max_end - min_start) * 1000)
-    left = round(max(0.0, min(100.0, 100.0 * rem / limit)), 2)
-    return {key: dict(
+    left = round(max(0.0, min(100.0, 100.0 * estimated / limit)), 2)
+    samples = {key: dict(
         time=stamp, reset=reset, period=period, left=left,
-        remaining=round(rem, 2), limit=round(limit, 2),
+        remaining=round(estimated, 2), limit=round(limit, 2),
+        monthsLeft=months_left,
     )}
+    if monthly_key:
+        actual = aws_budget_actual_spend(creds, budget_name, stamp) if budget_name else None
+        if actual is not None:
+            spent = actual
+            month_start = min(limit, estimated + spent)
+        else:
+            month_start = max(finalized, estimated)
+            spent = max(0.0, month_start - estimated)
+        month_reset, month_period = calendar_month(stamp)
+        monthly = dict(
+            time=stamp, reset=month_reset, period=month_period,
+            spent=round(max(0.0, spent), 2),
+            budget=round(month_start / months_left, 2),
+            monthsLeft=months_left,
+            creditRemaining=round(estimated, 2),
+            creditLimit=round(limit, 2),
+        )
+        if credit_rate is not None:
+            try:
+                rate = float(credit_rate)
+            except (TypeError, ValueError):
+                rate = None
+            if rate is not None and math.isfinite(rate) and rate > 0:
+                monthly["creditRate"] = rate
+        samples[monthly_key] = monthly
+    return samples
 
 
 def utc_day(stamp):
@@ -1790,7 +1907,8 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "vercelGateway", "awsPersonal", "awsCompany",
-    *AWS_CREDITS_CONFIG.keys(), "kiroCredit",
+    *AWS_CREDITS_CONFIG.keys(), "kiroCredit", "kiroMonthly",
+    *(entry[2] for entry in AWS_CREDITS_CONFIG.values() if entry[2]),
     "modal", "cloudferro", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
     "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
@@ -2057,9 +2175,15 @@ def api_jobs(widget, output):
     jobs[("vercelGateway",)] = fetch_vercel_gateway
     for key, path in AWS_CREDS_PATHS.items():
         jobs[(key,)] = lambda path=path, key=key: fetch_aws_budget(path, key)
-    for key, (path, product) in AWS_CREDITS_CONFIG.items():
+    for key, entry in AWS_CREDITS_CONFIG.items():
+        path, product, monthly_key, credit_rate, budget_name = aws_credit_entry(entry)
         if Path(path).is_file():
-            jobs[(key,)] = lambda path=path, key=key, product=product: fetch_aws_credits(path, key, product)
+            keys = (key, monthly_key) if monthly_key else (key,)
+            jobs[keys] = lambda path=path, key=key, product=product, monthly_key=monthly_key, \
+                credit_rate=credit_rate, budget_name=budget_name: fetch_aws_credits(
+                    path, key, product, monthly_key=monthly_key,
+                    credit_rate=credit_rate, budget_name=budget_name,
+                )
     for label, profile, account_id, include_r2 in CF_ACCOUNTS:
         kinds = ("Workers", "R2", "Ai") if include_r2 else ("Workers", "Ai")
         keys = tuple(f"cf{kind}{label}" for kind in kinds)
@@ -2150,9 +2274,16 @@ def update_api(widget, dashboard):
         del jobs[("modal",)]
     if not cloudferro_due(load_meter(dashboard / "meters", "cloudferro", dashboard / "data.json")):
         jobs.pop(("cloudferro",), None)
-    for key in AWS_CREDITS_CONFIG:
-        if not aws_credits_due(load_meter(dashboard / "meters", key, dashboard / "data.json")):
-            jobs.pop((key,), None)
+    for key, entry in AWS_CREDITS_CONFIG.items():
+        _, _, monthly_key, _, _ = aws_credit_entry(entry)
+        keys = (key, monthly_key) if monthly_key else (key,)
+        due = aws_credits_due(load_meter(dashboard / "meters", key, dashboard / "data.json"))
+        if monthly_key:
+            monthly = load_meter(dashboard / "meters", monthly_key, dashboard / "data.json")
+            if not monthly:
+                due = True
+        if not due:
+            jobs.pop(keys, None)
     with ThreadPoolExecutor(max_workers=10) as pool:
         for future in [pool.submit(refresh_meters, dashboard, *job) for job in jobs.items()]:
             future.result()

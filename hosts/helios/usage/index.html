@@ -538,7 +538,7 @@
     </p>
     <p>
       Expo は EAS Build の月間ビルド枠 (Free プラン: iOS 15 回、全体 30 回、毎月 UTC 1 日リセット) を表示します。均等ペースを下回ると赤くなります。
-      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジット（Free Trial、47,159 円、2027-01-28 失効）、Kiro クレジット（AWS の Kiro クレジット）、CloudFerro（Free Trial、€250、6 か月、2027-06-28 失効）はいずれも回復しない単発クレジットのため均等ペース線は表示せず、残り 20% 未満で赤になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です（Exa の毎月付与される期限付き無料クレジットのみ均等ペースを表示）。
+      AWS（月間予算 $10）、Kiro 月間（Kiro クレジットの残額を失効までの残り月数で割った月間割当、均等ペースを下回ると赤、超過時はマイナス表示、使わなかった分は翌月以降に再配分）、GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジット（Free Trial、47,159 円、2027-01-28 失効）、Kiro クレジット（AWS の Kiro クレジット）、CloudFerro（Free Trial、€250、6 か月、2027-06-28 失効）はいずれも回復しない単発クレジットのため均等ペース線は表示せず、残り 20% 未満で赤になります。失効までの残額から月または日の消化目安も表示します。Vercel と Exa は直近30日の残高で、$2 未満が赤です（Exa の毎月付与される期限付き無料クレジットのみ均等ペースを表示）。
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
@@ -550,7 +550,7 @@
       増減速度（回復 − 直近15分平均の消費）は破線（0）を下回ると赤、バケツ残量は20%未満で赤になります。
     </p>
     <p>
-      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP、CloudFerro、Kiro クレジットは約 1 時間ごとです。
+      更新間隔は取得元ごとに独立しています。Host、Board、T3 Code、Pick Model は約 10 秒ごと、Dots は約 1 分ごと、外部 API（Boundless、Kaggle GPU、ElevenLabs、Fish Audio、Vercel、AWS、Xcode Cloud、Expo EAS Build、Cloudflare など）は約 3 分ごと、Modal は約 15 分ごと、ブラウザ取得は Duet プロモと Gemini アプリが約 15 分ごと、Notebook、AI クレジット、Colab、Exa が約 1 時間ごと、GCP、CloudFerro、Kiro クレジットは約 1 時間ごとです（Kiro 月間も同時に更新）。
       Claude、Codex、Devin、Antigravity、Muse は集計済みの値を約 3 分ごとに確認します。元の値は Muse が毎時、ほかは約 15 分ごとに更新されます。
       画面は、変更された枠だけを約 10 秒ごとに差分取得します。
     </p>
@@ -631,6 +631,7 @@
       { name: "AWS", rows: [
         ["awsPersonal", "Main", "予算"],
         ["awsCompany", "Sub", "予算"],
+        ["kiroMonthly", "Kiro 月間", "予算"],
         ["kiroCredit", "Kiro クレジット", "残高"],
       ] },
       { name: "Cloudflare Main", rows: [
@@ -758,6 +759,10 @@
       awsCompany: {
         kind: "aws",
         about: "AWS (Sub) の月間予算 $10（毎月 UTC 1 日リセット、超過時はマイナス表示）。均等ペースを下回ると赤表示",
+      },
+      kiroMonthly: {
+        kind: "aws",
+        about: "AWS の Kiro クレジット残額を失効までの残り月数で割った月間割当（毎月 UTC 1 日リセット、均等ペースを下回ると赤表示、超過時はマイナス表示）。使わなかった分は翌月以降に再配分",
       },
       kiroCredit: {
         kind: "quota",
@@ -1281,7 +1286,8 @@
       const segments = paceSegments(range.rows, start, end, period);
       const top = d.budget;
       const floor = Math.min(0, ...samples.map(([, v]) => v * 1.1));
-      const y = (v) => (4 + (56 * (top - v)) / (top - floor)).toFixed(2);
+      const span = Math.max(0.01, top - floor);
+      const y = (v) => (4 + (56 * (top - v)) / span).toFixed(2);
       const pace = (s, t) => (d.budget * paceAt(s, t, period)) / 100;
       const changes = segmentColors(samples, segments, (v, s, t) => v - pace(s, t));
       const [t, u] = samples[0];
@@ -1375,6 +1381,10 @@
     function dollars(value) {
       return "$" + Math.max(0, value).toFixed(2);
     }
+    function formatCreditAmount(value, unit) {
+      if (unit === "円") return `${Math.round(value).toLocaleString("en-US")} ${unit}`;
+      return `${Number(value.toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${unit}`;
+    }
     function signedDollars(value) {
       const abs = Math.abs(value);
       if (abs < 0.005) return "$0.00";
@@ -1418,7 +1428,7 @@
           const { start, end } = awsCycle(d);
           const at = Date.parse(d.time);
           return Number.isFinite(d.spent) && d.spent >= 0 && Number.isFinite(d.budget)
-            && d.budget > 0 && start <= at && at < end;
+            && (d.budget > 0 || (key === "kiroMonthly" && d.budget === 0)) && start <= at && at < end;
         }
         default: return Number.isFinite(d.left);
       }
@@ -1488,17 +1498,25 @@
       if (spec.kind === "aws") {
         const left = d.budget - d.spent;
         const paceNow = awsCycle(d).pace(Date.parse(d.time));
-        const charged = key === "gcp" ? "当月実課金" : "当月課金";
-        return {
-          value: signedDollars(left),
-          tone: tone(left, paceNow),
-          next: d.pending ? `初回集計待ち、${fmt(d.reset, true, Date.parse(d.time))} 予算リセット` : `${fmt(d.reset, true, Date.parse(d.time))} 予算リセット`,
-          extra: `${charged} ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
+        const monthly = key === "kiroMonthly" || Number.isFinite(d.monthsLeft);
+        const charged = key === "gcp" ? "当月実課金" : monthly ? "当月消化" : "当月課金";
+        const months = Number.isFinite(d.monthsLeft) ? ` (残り ${d.monthsLeft} か月)` : "";
+        const extra = monthly
+          ? `当月消化 ${dollars(d.spent)} / 月割 ${dollars(d.budget)}${months}、均等目安 ${dollars(paceNow)}` +
+            (Number.isFinite(d.creditRate) && d.creditRate > 0
+              ? `、換算 ${Math.round(left / d.creditRate).toLocaleString("en-US")} / ${Math.round(d.budget / d.creditRate).toLocaleString("en-US")} クレジット`
+              : "")
+          : `${charged} ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
             (Number.isFinite(d.credit) && d.credit > 0
               ? (Number.isFinite(d.gross)
                 ? `、クレジット適用前 ${dollars(d.gross)} / クレジット ${dollars(d.credit)}`
                 : `、クレジット適用 ${dollars(d.credit)} / 実費 ${dollars(d.net)}`)
-              : ""),
+              : "");
+        return {
+          value: signedDollars(left),
+          tone: tone(left, paceNow),
+          next: d.pending ? `初回集計待ち、${fmt(d.reset, true, Date.parse(d.time))} 予算リセット` : `${fmt(d.reset, true, Date.parse(d.time))} 予算リセット`,
+          extra,
         };
       }
       if (spec.kind === "balance") {
@@ -1573,7 +1591,20 @@
       else if (Number.isFinite(d.usedPercent)) extra.push(`使用率 ${Math.round(d.usedPercent)}%`);
       if (spec.credits) {
         const [remaining, limit] = spec.credits.map((field) => d[field]);
-        extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} ${spec.creditsUnit || "クレジット"}`);
+        const unit = spec.creditsUnit || "クレジット";
+        extra.push(`残り ${remaining.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} ${unit}`);
+        if (spec.noPace && Number.isFinite(remaining) && remaining > 0 && Number.isFinite(reset) && reset > time) {
+          const daysLeft = (reset - time) / 86400000;
+          if (Number.isFinite(d.monthsLeft) && d.monthsLeft >= 2) {
+            extra.push(`消化目安 ${formatCreditAmount(remaining / d.monthsLeft, unit)}/月 (残り ${d.monthsLeft} か月)`);
+          } else if (daysLeft >= 45) {
+            const monthsApprox = Math.round(daysLeft / 30.4375);
+            extra.push(`消化目安 ${formatCreditAmount(remaining / (daysLeft / 30.4375), unit)}/月 (残り約 ${monthsApprox} か月)`);
+          } else {
+            const days = Math.max(1, Math.ceil(daysLeft));
+            extra.push(`消化目安 ${formatCreditAmount(remaining / days, unit)}/日 (残り ${days} 日)`);
+          }
+        }
       } else if (Number.isFinite(d.limitGb) && Number.isFinite(d.usedGb)) {
         const cur = Number.isFinite(d.currentGb)
           ? ` (現在 ${d.currentGb.toFixed(2)} GB` +

@@ -42,6 +42,8 @@ awsCompany = "~/.config/aws-billing/company.json"
 [aws_credits.kiroCredit]
 creds_file = "~/.config/aws-billing/company.json"
 product = "Kiro"
+monthly_key = "kiroMonthly"
+credit_rate = 0.04
 
 # `label` is Main or Sub, `profile` is a profile of the cf command.
 [[cloudflare]]

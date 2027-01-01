@@ -1385,6 +1385,30 @@ class BillingTests(unittest.TestCase):
             response.read.return_value = '{"Budgets":[{}]}'
             self.assertEqual(collect.fetch_aws_budget(path, key)[key]["spent"], 0)
 
+    @patch("collect.now", return_value="2026-12-19T00:00:00+00:00")
+    @patch("collect.urllib.request.urlopen")
+    def test_aws_budget_skips_pre_credit_budget(self, urlopen, now):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "credentials"
+            path.write_text(json.dumps(dict(account_id="123456789012", access_key_id="example",
+                                            secret_access_key="secret")))
+            response = urlopen.return_value.__enter__.return_value
+            response.read.return_value = json.dumps({"Budgets": [
+                {"BudgetName": "KiroPreCredit", "TimeUnit": "MONTHLY", "BudgetType": "COST",
+                 "CostTypes": {"IncludeCredit": False},
+                 "CalculatedSpend": {"ActualSpend": {"Amount": "99"}}},
+                {"BudgetName": "Main", "TimeUnit": "MONTHLY", "BudgetType": "COST",
+                 "CostTypes": {"IncludeCredit": True},
+                 "CalculatedSpend": {"ActualSpend": {"Amount": "4.2"}}},
+            ]})
+            self.assertEqual(collect.fetch_aws_budget(path, "awsCompany")["awsCompany"]["spent"], 4.2)
+            response.read.return_value = json.dumps({"Budgets": [
+                {"TimeUnit": "MONTHLY", "BudgetType": "COST",
+                 "CostTypes": {"IncludeCredit": False},
+                 "CalculatedSpend": {"ActualSpend": {"Amount": "7"}}},
+            ]})
+            self.assertEqual(collect.fetch_aws_budget(path, "awsCompany")["awsCompany"]["spent"], 7.0)
+
 
 class AwsCreditsTests(unittest.TestCase):
     stamp = "2026-12-21T12:00:00+00:00"
@@ -1423,7 +1447,7 @@ class AwsCreditsTests(unittest.TestCase):
         data = collect.fetch_aws_credits(self.creds, "kiroCredit")["kiroCredit"]
         self.assertEqual(data, dict(
             time=self.stamp, reset="2027-12-31T23:59:59+00:00", period=34214399000,
-            left=100.0, remaining=960.0, limit=960.0,
+            left=100.0, remaining=960.0, limit=960.0, monthsLeft=13,
         ))
         req = self.urlopen.call_args.args[0]
         self.assertEqual(req.full_url, "https://billing.us-east-1.api.aws/")
@@ -1509,6 +1533,98 @@ class AwsCreditsTests(unittest.TestCase):
         self.assertEqual((data["limit"], data["remaining"], data["left"]), (50.0, 25.0, 50.0))
         self.assertEqual(data["period"], 1500000)
 
+    def test_monthly_allocation_and_rebalancing(self):
+        cases = [
+            ("2027-01-15T12:00:00+00:00", {}, 12, 960.0, 0.0, 80.0,
+             "2027-02-01T00:00:00+00:00", 31 * 86400000),
+            ("2027-01-20T12:00:00+00:00",
+             {"remainingAmount": {"currencyAmount": "960"},
+              "estimatedAmount": {"currencyAmount": "925"}},
+             12, 925.0, 35.0, 80.0, "2027-02-01T00:00:00+00:00", 31 * 86400000),
+            ("2027-02-10T12:00:00+00:00",
+             {"remainingAmount": {"currencyAmount": "920"},
+              "estimatedAmount": {"currencyAmount": "920"}},
+             11, 920.0, 0.0, 83.64, "2027-03-01T00:00:00+00:00", 28 * 86400000),
+            ("2027-12-10T12:00:00+00:00",
+             {"remainingAmount": {"currencyAmount": "100"},
+              "estimatedAmount": {"currencyAmount": "100"}},
+             1, 100.0, 0.0, 100.0, "2028-01-01T00:00:00+00:00", 31 * 86400000),
+        ]
+        for stamp, changes, months, remaining, spent, budget, reset, period in cases:
+            with self.subTest(stamp=stamp):
+                with patch("collect.now", return_value=stamp):
+                    self.respond([self.credit(**changes)])
+                    result = collect.fetch_aws_credits(
+                        self.creds, "kiroCredit",
+                        monthly_key="kiroMonthly", credit_rate=0.04,
+                    )
+                self.assertEqual(result["kiroCredit"]["monthsLeft"], months)
+                self.assertEqual(result["kiroMonthly"], dict(
+                    time=stamp, reset=reset, period=period,
+                    spent=spent, budget=budget, monthsLeft=months,
+                    creditRemaining=remaining, creditLimit=960.0, creditRate=0.04,
+                ))
+
+    def test_monthly_budget_name_reads_actual_spend(self):
+        def reply(body):
+            ctx = MagicMock()
+            ctx.__enter__.return_value.read.return_value = json.dumps(body).encode()
+            return ctx
+
+        stamp = "2027-01-15T12:00:00+00:00"
+        credit = self.credit(
+            remainingAmount={"currencyAmount": "960"},
+            estimatedAmount={"currencyAmount": "900"},
+        )
+        self.urlopen.side_effect = [
+            reply({"credits": [credit]}),
+            reply({"Budgets": [
+                {"BudgetName": "Kiro", "TimeUnit": "MONTHLY", "BudgetType": "COST",
+                 "CalculatedSpend": {"ActualSpend": {"Amount": "35.0"}}},
+            ]}),
+        ]
+        with patch("collect.now", return_value=stamp):
+            result = collect.fetch_aws_credits(
+                self.creds, "kiroCredit", monthly_key="kiroMonthly",
+                credit_rate=0.04, budget_name="Kiro",
+            )
+        monthly = result["kiroMonthly"]
+        # month_start = min(960, 900 + 35) = 935; 935 / 12 = 77.916... -> 77.92
+        self.assertEqual(monthly["spent"], 35.0)
+        self.assertEqual(monthly["budget"], 77.92)
+        self.assertEqual(monthly["creditRemaining"], 900.0)
+        req = self.urlopen.call_args.args[0]
+        self.assertEqual(req.get_header("X-amz-target"), "AWSBudgetServiceGateway.DescribeBudgets")
+
+        # A spent amount that would exceed the credit limit clamps month_start to the limit.
+        self.urlopen.side_effect = [
+            reply({"credits": [credit]}),
+            reply({"Budgets": [
+                {"BudgetName": "Kiro", "TimeUnit": "MONTHLY", "BudgetType": "COST",
+                 "CalculatedSpend": {"ActualSpend": {"Amount": "100.0"}}},
+            ]}),
+        ]
+        with patch("collect.now", return_value=stamp):
+            result = collect.fetch_aws_credits(
+                self.creds, "kiroCredit", monthly_key="kiroMonthly",
+                credit_rate=0.04, budget_name="Kiro",
+            )
+        self.assertEqual(result["kiroMonthly"]["spent"], 100.0)
+        self.assertEqual(result["kiroMonthly"]["budget"], 80.0)
+
+        # A missing budget falls back to the GetCredits estimate.
+        self.urlopen.side_effect = [
+            reply({"credits": [credit]}),
+            reply({"Budgets": []}),
+        ]
+        with patch("collect.now", return_value=stamp):
+            result = collect.fetch_aws_credits(
+                self.creds, "kiroCredit", monthly_key="kiroMonthly",
+                credit_rate=0.04, budget_name="Missing",
+            )
+        self.assertEqual(result["kiroMonthly"]["spent"], 60.0)
+        self.assertEqual(result["kiroMonthly"]["budget"], 80.0)
+
     def test_missing_and_invalid_credits(self):
         for body in ({}, {"credits": []}, {"credits": "bad"}):
             self.response.read.return_value = json.dumps(body).encode()
@@ -1591,6 +1707,36 @@ class AwsCreditsTests(unittest.TestCase):
             (meters / "kiroCredit.json").write_text(json.dumps({**meter, "time": "2026-12-21T10:00:00+00:00"}))
             collect.update_api(widget, dashboard)
             self.assertTrue(any(call.args[1] == ("kiroCredit",) for call in refresh.call_args_list))
+
+    def test_api_jobs_and_update_api_with_monthly_key(self):
+        self.assertIn("kiroMonthly", collect.ACTIVE_KEYS)
+        widget = self.root / "widget"
+        widget.write_text("")
+        dashboard = self.root / "dashboard"
+        meters = dashboard / "meters"
+        meters.mkdir(parents=True)
+        output = dashboard / "data.json"
+        config = {"kiroCredit": (self.creds, "Kiro", "kiroMonthly", 0.04, None)}
+        with patch.object(collect, "AWS_CREDITS_CONFIG", config):
+            self.assertIn(("kiroCredit", "kiroMonthly"), collect.api_jobs(widget, output))
+
+        meter = dict(time=self.stamp, reset="2027-12-31T23:59:59+00:00", period=1000,
+                     left=50, remaining=5, limit=10)
+        (meters / "kiroCredit.json").write_text(json.dumps(meter))
+        with patch.object(collect, "AWS_CREDITS_CONFIG", config), \
+             patch.object(collect, "api_jobs",
+                          side_effect=lambda *_: {("kiroCredit", "kiroMonthly"): lambda: {}}), \
+             patch.object(collect, "fetch_duet", return_value={"duet": {}}), \
+             patch.object(collect, "refresh_meters") as refresh, \
+             patch.object(collect, "export_data"):
+            collect.update_api(widget, dashboard)
+            self.assertTrue(any(call.args[1] == ("kiroCredit", "kiroMonthly")
+                                for call in refresh.call_args_list))
+            refresh.reset_mock()
+            (meters / "kiroMonthly.json").write_text(json.dumps(meter))
+            collect.update_api(widget, dashboard)
+            self.assertFalse(any(call.args[1] == ("kiroCredit", "kiroMonthly")
+                                 for call in refresh.call_args_list))
 
 
 class CloudflareTests(unittest.TestCase):

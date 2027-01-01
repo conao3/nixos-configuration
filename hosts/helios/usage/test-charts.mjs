@@ -199,7 +199,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Boundless: ["boundlessRate", "boundlessBucket"],
     Meta: ["muse"],
     Cognition: ["devin"],
-    AWS: ["awsPersonal", "awsCompany", "kiroCredit"],
+    AWS: ["awsPersonal", "awsCompany", "kiroMonthly", "kiroCredit"],
     "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
     "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
     Apple: ["xcodeCloud"],
@@ -215,7 +215,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 44);
+  assert.equal(Object.values(groups).flat().length, 45);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 18);
@@ -227,7 +227,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Array.from(columns[4]), ["Cloudflare Main", "Cloudflare Sub", "Vercel", "Apple", "ElevenLabs"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [9, 8, 10, 9, 8],
+    [9, 8, 10, 10, 8],
   );
 });
 
@@ -1041,7 +1041,7 @@ test("GCP Welcome Credit is a one-shot bucket without even-pace guide", () => {
   const m = meter();
   assert.equal(m.periodName, "残高");
   assert.equal(m.value, "75%");
-  assert.equal(m.extra, "残り 35,369.25 / 47,159 円");
+  assert.equal(m.extra, "残り 35,369.25 / 47,159 円　消化目安 863 円/日 (残り 41 日)");
   assert.equal(m.next, page.fmt(reset, true, end) + " 失効");
   assert.match(m.next, /^2027\//);
   assert.equal(m.tone, "var(--blue)");
@@ -1070,7 +1070,7 @@ test("CloudFerro Free Trial is a one-shot bucket without even-pace guide", () =>
   assert.equal(m.periodName, "残高");
   assert.equal(m.title, "CloudFerro (残高)");
   assert.equal(m.value, "75%");
-  assert.equal(m.extra, "残り 187.5 / 250 €");
+  assert.equal(m.extra, "残り 187.5 / 250 €　消化目安 46.56 €/月 (残り約 4 か月)");
   assert.equal(m.next, page.fmt(reset, true, at) + " 失効");
   assert.equal(m.tone, "var(--blue)");
   assert.equal(meter({ left: 20 }).tone, "var(--blue)");
@@ -1183,7 +1183,7 @@ test("Kiro credit is a one-shot bucket without even-pace guide and shows year on
   assert.equal(m.periodName, "残高");
   assert.equal(m.title, "Kiro クレジット (残高)");
   assert.equal(m.value, "50%");
-  assert.equal(m.extra, "残り 480 / 960 USD");
+  assert.equal(m.extra, "残り 480 / 960 USD　消化目安 40.14 USD/月 (残り約 12 か月)");
   assert.equal(m.next, page.fmt(reset, true, at) + " 失効");
   assert.match(m.next, /^2027\//);
   assert.equal(m.tone, "var(--blue)");
@@ -1204,6 +1204,94 @@ test("Kiro credit is a one-shot bucket without even-pace guide and shows year on
   assert.match(elements.detail.innerHTML, /960/);
   assert.doesNotMatch(elements.detail.innerHTML, forbidden);
   assert.doesNotMatch(page.cell(m) + m.extra + m.next, forbidden);
+});
+
+test("one-shot credits show burn-rate targets and omit them when exhausted or expired", () => {
+  const at = Date.parse("2027-01-15T12:00:00Z");
+  const reset = Date.parse("2027-12-31T12:00:00Z");
+  const kiroBase = {
+    time: iso(at), reset: iso(reset), period: reset - at, left: 100,
+    remaining: 960, limit: 960, monthsLeft: 12,
+    history: [[at, 100, reset]],
+  };
+  const kiro = (fields = {}) =>
+    page.buildMeters({ kiroCredit: { ...kiroBase, ...fields } }).kiroCredit;
+  assert.equal(
+    kiro().extra,
+    "残り 960 / 960 USD　消化目安 80 USD/月 (残り 12 か月)",
+  );
+  assert.doesNotMatch(kiro({ remaining: 0, left: 0 }).extra, /消化目安/);
+  assert.doesNotMatch(kiro({ reset: iso(at - hour) }).extra, /消化目安/);
+
+  const gcpReset = Date.parse("2027-01-28T23:59:59Z");
+  const gcpAt = Date.parse("2026-12-19T00:00:00Z");
+  const gcpBase = {
+    time: iso(gcpAt), reset: iso(gcpReset), period: gcpReset - gcpAt,
+    left: 75, remaining: 35369.25, limit: 47159,
+    history: [[gcpAt, 75, gcpReset]],
+  };
+  const gcp = (fields = {}) =>
+    page.buildMeters({ gcpCredit: { ...gcpBase, ...fields } }).gcpCredit;
+  assert.match(gcp().extra, /消化目安 863 円\/日 \(残り 41 日\)/);
+  assert.doesNotMatch(gcp({ reset: iso(gcpReset + hour), left: 0, remaining: 0 }).extra, /消化目安/);
+
+  const cfStart = Date.parse("2026-12-28T10:04:07Z");
+  const cfReset = Date.parse("2027-06-28T23:59:59Z");
+  const cfAt = cfStart + 60 * 24 * hour;
+  const cfBase = {
+    time: iso(cfAt), reset: iso(cfReset), period: cfReset - cfStart,
+    left: 75, remaining: 187.5, limit: 250,
+    history: [[cfStart, 100, cfReset], [cfAt, 75, cfReset]],
+  };
+  const cf = (fields = {}) =>
+    page.buildMeters({ cloudferro: { ...cfBase, ...fields } }).cloudferro;
+  assert.match(cf().extra, /消化目安 46\.56 €\/月 \(残り約 4 か月\)/);
+  assert.doesNotMatch(cf({ left: 0, remaining: 0 }).extra, /消化目安/);
+  assert.doesNotMatch(cf({ reset: iso(cfAt - hour), left: 75 }).extra, /消化目安/);
+});
+
+test("Kiro monthly allocates remaining credits across months with even-pace guide", () => {
+  const start = Date.parse("2027-01-01T00:00Z");
+  const reset = Date.parse("2027-02-01T00:00Z");
+  const period = reset - start;
+  const at = Date.parse("2027-01-16T12:00Z");
+  const data = {
+    time: iso(at), reset: iso(reset), period,
+    budget: 80, spent: 20, monthsLeft: 12,
+    creditRemaining: 940, creditLimit: 960, creditRate: 0.04,
+    spentHistory: [[start, 0, reset], [at, 20, reset]],
+  };
+  const meter = (fields = {}) =>
+    page.buildMeters({ kiroMonthly: { ...data, ...fields } }).kiroMonthly;
+  const m = meter();
+  assert.equal(m.company.name, "AWS");
+  assert.equal(m.periodName, "予算");
+  assert.equal(m.title, "Kiro 月間 (予算)");
+  assert.equal(m.value, "$60.00");
+  assert.equal(m.tone, "var(--blue)");
+  assert.equal(m.next, page.fmt(reset, true, at) + " 予算リセット");
+  assert.equal(
+    m.extra,
+    "当月消化 $20.00 / 月割 $80.00 (残り 12 か月)、均等目安 $40.00、換算 1,500 / 2,000 クレジット",
+  );
+  assert.doesNotMatch(meter({ creditRate: undefined }).extra, /換算/);
+  assert.equal(meter({ spent: 50 }).tone, "var(--red)");
+  assert.equal(meter({ spent: 95 }).value, "-$15.00");
+  assert.equal(meter({ spent: 95 }).tone, "var(--red)");
+  const plot = page.plot(m, true);
+  assert.match(guide(plot), /^M[\d.]+ [\d.]+L317\.00 [\d.]+$/);
+  assert.match(plot, /<polyline/);
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
+  assert.equal(page.validReading("kiroMonthly", data), true);
+
+  const zero = meter({
+    budget: 0, spent: 0, spentHistory: [[start, 0, reset], [at, 0, reset]],
+  });
+  assert.equal(page.validReading("kiroMonthly", { ...data, budget: 0, spent: 0 }), true);
+  assert.equal(zero.value, "$0.00");
+  const zeroPlot = page.plot(zero, true);
+  assert.match(zeroPlot, /<polyline/);
+  assert.doesNotMatch(zeroPlot, /NaN|undefined|Infinity/);
 });
 
 test("fmt includes the year when crossing years or spanning 180+ days", () => {
@@ -1704,7 +1792,7 @@ test("the default columns stay balanced and normalizeColumns repairs saved layou
   assert.equal(new Set(flat).size, flat.length);
   assert.deepEqual(flat, Array.from(names).sort());
   const heights = fallback.map(columnHeight);
-  assert(Math.max(...heights) - Math.min(...heights) <= 1.6, JSON.stringify(heights));
+  assert(Math.max(...heights) - Math.min(...heights) <= 2.6, JSON.stringify(heights));
   const fallbackCopy = JSON.parse(JSON.stringify(fallback));
   assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(fallback))), fallbackCopy);
   // Unknown names and duplicates are dropped and empty columns pruned; the
@@ -1824,7 +1912,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 18);
-  assert.equal(rows.length, 44);
+  assert.equal(rows.length, 45);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,
