@@ -160,7 +160,7 @@ test("Notebook and Google AI credits use the standard reset pace and marker-free
     const meter = page.buildMeters({ [key]: data })[key];
     assert.match(page.cell(meter), new RegExp(label));
     assert.equal(meter.value, "50%");
-    assert.equal(meter.next, page.fmt(reset) + " リセット");
+    assert.equal(meter.next, page.fmt(reset, true, end) + " リセット");
     assert.equal(meter.tone, "var(--blue)");
     assert.equal(page.buildMeters({ [key]: { ...data, left: 49 } })[key].tone, "var(--red)");
     const chart = page.chart(label, data);
@@ -649,13 +649,13 @@ test("Colab shows units, current assignments, low threshold fallback, and monthl
     ...props,
   });
   const half = paced(1000);
-  assert.equal(half.next, `${page.fmt(reset)} 失効`);
+  assert.equal(half.next, `${page.fmt(reset, true, end)} 失効`);
   assert.equal(half.extra, "残高 1000.00 CU / 月 2,000 CU、均等目安 1,000 CU");
   assert.equal(half.tone, "var(--blue)");
   assert.equal(paced(999.99).tone, "var(--red)");
   assert.equal(
     paced(1000, { assignments: 2, rate: 3.5 }).next,
-    `稼働 2 件、3.50 CU/時、${page.fmt(reset)} 失効`,
+    `稼働 2 件、3.50 CU/時、${page.fmt(reset, true, end)} 失効`,
   );
   // Near expiry, pace drops below the 200 CU no-reset fallback and governs the color.
   assert.equal(paced(100, { reset: iso(end + period * 0.02) }).tone, "var(--blue)");
@@ -911,7 +911,7 @@ test("weekly and monthly quotas use their reset for pace", () => {
     const meter = (fraction) => page.buildMeters({
       [key]: { time: iso(end), period, reset: iso(end + period * fraction), ...fields },
     })[key];
-    assert.equal(meter(0.75).next, page.fmt(end + period * 0.75) + " リセット");
+    assert.equal(meter(0.75).next, page.fmt(end + period * 0.75, true, end) + " リセット");
     assert.equal(meter(0.75).extra, extra);
     assert.equal(meter(0.75).value, "75%");
     assert.equal(meter(0.75).tone, "var(--blue)");
@@ -941,8 +941,8 @@ test("Expo EAS Build iOS and total quotas use their own monthly limits and reset
   assert.equal(mt.value, "57%");
   assert.equal(mi.tone, "var(--red)");
   assert.equal(mt.tone, "var(--blue)");
-  assert.equal(mi.next, page.fmt(reset) + " リセット");
-  assert.equal(mt.next, page.fmt(reset) + " リセット");
+  assert.equal(mi.next, page.fmt(reset, true, end) + " リセット");
+  assert.equal(mt.next, page.fmt(reset, true, end) + " リセット");
   assert.equal(mi.extra, "残り 2 / 15 回 (使用 13 回)　合計 13 / 30 回");
   assert.equal(mt.extra, "残り 17 / 30 回 (使用 13 回)　失敗免除 3 回");
   assert.deepEqual(Array.from(page.selectService("easBuildIos")), ["easBuildIos"]);
@@ -1009,7 +1009,7 @@ test("GCP refills $5 monthly and uses post-credit charges for pace", () => {
   assert.equal(full.periodName, "予算");
   assert.equal(full.value, "$5.00");
   assert.equal(full.tone, "var(--blue)");
-  assert.equal(full.next, `${page.fmt(iso(reset))} 予算リセット`);
+  assert.equal(full.next, `${page.fmt(iso(reset), true, end)} 予算リセット`);
   assert.equal(gcp({ pending: true }).next, `初回集計待ち、${full.next}`);
   assert.equal(gcp({ spent: 2.9 }).tone, "var(--blue)");
   const covered = gcp({ spent: 0, gross: 3, credit: 3, net: 0 });
@@ -1028,7 +1028,7 @@ test("GCP refills $5 monthly and uses post-credit charges for pace", () => {
   }
 });
 
-test("GCP Welcome Credit burns down to its expiry at even pace", () => {
+test("GCP Welcome Credit is a one-shot bucket without even-pace guide", () => {
   const start = Date.parse("2026-12-03T00:00:00Z");
   const reset = Date.parse("2027-01-28T23:59:59Z");
   const period = reset - start;
@@ -1042,17 +1042,19 @@ test("GCP Welcome Credit burns down to its expiry at even pace", () => {
   assert.equal(m.periodName, "残高");
   assert.equal(m.value, "75%");
   assert.equal(m.extra, "残り 35,369.25 / 47,159 円");
-  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.next, page.fmt(reset, true, end) + " 失効");
+  assert.match(m.next, /^2027\//);
   assert.equal(m.tone, "var(--blue)");
-  assert.equal(meter({ left: 69 }).tone, "var(--red)");
+  assert.equal(meter({ left: 20 }).tone, "var(--blue)");
+  assert.equal(meter({ left: 19.99 }).tone, "var(--red)");
   const plot = page.plot(m, true);
-  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.equal(guide(plot), "");
   assert.match(plot, /<polyline/);
   assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
   assert.equal(page.validReading("gcpCredit", data), true);
 });
 
-test("CloudFerro Free Trial burns down its €250 credit to expiry at even pace", () => {
+test("CloudFerro Free Trial is a one-shot bucket without even-pace guide", () => {
   const start = Date.parse("2026-12-28T10:04:07Z");
   const reset = Date.parse("2027-06-28T23:59:59Z");
   const period = reset - start;
@@ -1069,11 +1071,12 @@ test("CloudFerro Free Trial burns down its €250 credit to expiry at even pace"
   assert.equal(m.title, "CloudFerro (残高)");
   assert.equal(m.value, "75%");
   assert.equal(m.extra, "残り 187.5 / 250 €");
-  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.next, page.fmt(reset, true, at) + " 失効");
   assert.equal(m.tone, "var(--blue)");
-  assert.equal(meter({ left: 50 }).tone, "var(--red)");
+  assert.equal(meter({ left: 20 }).tone, "var(--blue)");
+  assert.equal(meter({ left: 19.99 }).tone, "var(--red)");
   const plot = page.plot(m, true);
-  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.equal(guide(plot), "");
   assert.match(plot, /<polyline/);
   assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
   assert.equal(page.validReading("cloudferro", data), true);
@@ -1164,13 +1167,14 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.match(guide(over), / M3 48\.54H317$/);
 });
 
-test("Kiro credit shows the AWS credit balance and burns down to expiry at even pace", () => {
-  const period = 180 * 24 * hour;
-  const reset = end + period * 0.5;
+test("Kiro credit is a one-shot bucket without even-pace guide and shows year on expiry", () => {
+  const at = Date.parse("2027-01-01T12:00:00Z");
+  const reset = Date.parse("2027-12-31T12:00:00Z");
+  const period = 396 * 24 * hour;
   const data = {
-    time: iso(end), reset: iso(reset), period, left: 50,
-    remaining: 960, limit: 960,
-    history: [[end - hour, 100, reset], [end, 50, reset]],
+    time: iso(at), reset: iso(reset), period, left: 50,
+    remaining: 480, limit: 960,
+    history: [[at - hour, 100, reset], [at, 50, reset]],
   };
   const meter = (fields = {}) =>
     page.buildMeters({ kiroCredit: { ...data, ...fields } }).kiroCredit;
@@ -1179,12 +1183,15 @@ test("Kiro credit shows the AWS credit balance and burns down to expiry at even 
   assert.equal(m.periodName, "残高");
   assert.equal(m.title, "Kiro クレジット (残高)");
   assert.equal(m.value, "50%");
-  assert.equal(m.extra, "残り 960 / 960 USD");
-  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.extra, "残り 480 / 960 USD");
+  assert.equal(m.next, page.fmt(reset, true, at) + " 失効");
+  assert.match(m.next, /^2027\//);
   assert.equal(m.tone, "var(--blue)");
-  assert.equal(meter({ left: 49.99 }).tone, "var(--red)");
+  assert.equal(meter({ left: 20 }).tone, "var(--blue)");
+  assert.equal(meter({ left: 19.99 }).tone, "var(--red)");
   const plot = page.plot(m, true);
-  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.equal(guide(plot), "");
+  assert.match(plot, /<span>2025\//);
   assert.match(plot, /<polyline/);
   assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
   assert.equal(page.validReading("kiroCredit", data), true);
@@ -1197,6 +1204,17 @@ test("Kiro credit shows the AWS credit balance and burns down to expiry at even 
   assert.match(elements.detail.innerHTML, /960/);
   assert.doesNotMatch(elements.detail.innerHTML, forbidden);
   assert.doesNotMatch(page.cell(m) + m.extra + m.next, forbidden);
+});
+
+test("fmt includes the year when crossing years or spanning 180+ days", () => {
+  const jan = Date.parse("2027-01-15T12:00:00Z");
+  const feb = Date.parse("2027-02-15T12:00:00Z");
+  const dec = Date.parse("2027-12-15T12:00:00Z");
+  const prevDec = Date.parse("2026-12-15T12:00:00Z");
+  assert.doesNotMatch(page.fmt(feb, true, jan), /^\d{4}\//);
+  assert.match(page.fmt(dec, true, jan), /^2027\//);
+  assert.match(page.fmt(prevDec, true, jan), /^2026\//);
+  assert.match(page.fmt(dec, false, jan), /^\d{2}:\d{2}$/);
 });
 
 test("Cloudflare Workers and AI meters pace daily UTC resets with request and Neuron credits", () => {
@@ -1232,7 +1250,7 @@ test("Cloudflare R2 GB-month uses monthly reset pace and reports current GB", ()
   const m = meter(90.6, { usedGb: 0.94, limitGb: 10, currentGb: 0, objects: 0 });
   assert.equal(m.value, "91%");
   assert.equal(m.extra, "残り 9.06 / 10 GB-月 (現在 0.00 GB)");
-  assert.equal(m.next, page.fmt(reset) + " リセット");
+  assert.equal(m.next, page.fmt(reset, true, end) + " リセット");
   const active = meter(70, { usedGb: 3, limitGb: 10, currentGb: 5, objects: 2371 });
   assert.equal(active.extra, "残り 7.00 / 10 GB-月 (現在 5.00 GB、2,371 件)");
   assert.equal(meter(50).tone, "var(--blue)");

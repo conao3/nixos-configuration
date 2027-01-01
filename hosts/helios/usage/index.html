@@ -538,7 +538,7 @@
     </p>
     <p>
       Expo は EAS Build の月間ビルド枠 (Free プラン: iOS 15 回、全体 30 回、毎月 UTC 1 日リセット) を表示します。均等ペースを下回ると赤くなります。
-      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジットは GCP ウェルカムクレジット（Free Trial、47,159 円）の残額で、2027-01-28 の失効に向けた均等ペースを表示します。Kiro クレジットは AWS の Kiro クレジット残額で、失効に向けた均等ペースを表示します。CloudFerro は Free Trial クレジット（€250、6 か月、2027-06-28 失効）の残額で、失効に向けた均等ペースを表示します。Vercel と Exa は直近30日の残高で、$2 未満が赤です。
+      AWS（月間予算 $10）と GCP（月間予算 $5）は当月の予算残額です。毎月 UTC 1 日にリセットされます。GCP の金額はクレジット適用後の実課金額で、クレジット適用前の利用額とクレジット額も表示します。破線は月末に向けた均等ペースで、下回ると赤、予算超過時はマイナス表示になります。GCP クレジット（Free Trial、47,159 円、2027-01-28 失効）、Kiro クレジット（AWS の Kiro クレジット）、CloudFerro（Free Trial、€250、6 か月、2027-06-28 失効）はいずれも回復しない単発クレジットのため均等ペース線は表示せず、残り 20% 未満で赤になります。Vercel と Exa は直近30日の残高で、$2 未満が赤です（Exa の毎月付与される期限付き無料クレジットのみ均等ペースを表示）。
     </p>
     <p>
       Host は Eos と Helios の CPU と Memory の使用率 (例外的に使用率表示) を直近 1 時間、10 秒間隔で表示します。使用率 80% 超で赤くなります。
@@ -713,10 +713,11 @@
       },
       gcpCredit: {
         kind: "quota",
-        about: "GCP ウェルカムクレジット（Free Trial、47,159 円、2027-01-28 失効）の残額。均等ペースを下回ると赤表示",
+        about: "GCP ウェルカムクレジット（Free Trial、47,159 円、2027-01-28 失効）の残額。残り 20% 未満で赤表示",
         credits: ["remaining", "limit"],
         creditsUnit: "円",
         resetLabel: "失効",
+        noPace: true,
       },
       codex: { kind: "quota" },
       dots: { kind: "queue" },
@@ -747,7 +748,7 @@
         balanceThreshold: 2,
         expiringGrant: 10,
         creditsLabel: (d) => d.reset && d.expiring > 0
-          ? `うち ${dollars(d.expiring)} は ${fmt(d.reset)} 期限` : "クレジット残高",
+          ? `うち ${dollars(d.expiring)} は ${fmt(d.reset, true, Date.parse(d.time))} 期限` : "クレジット残高",
         extra: () => "Free プラン、毎月 $10 無料クレジット",
       },
       awsPersonal: {
@@ -760,10 +761,11 @@
       },
       kiroCredit: {
         kind: "quota",
-        about: "AWS の Kiro クレジット残額（均等ペースを下回ると赤表示）",
+        about: "AWS の Kiro クレジット残額（残り 20% 未満で赤表示）",
         credits: ["remaining", "limit"],
         creditsUnit: "USD",
         resetLabel: "失効",
+        noPace: true,
       },
       cfWorkersMain: {
         kind: "quota",
@@ -799,10 +801,11 @@
       },
       cloudferro: {
         kind: "quota",
-        about: "CloudFerro Free Trial クレジット（€250、6 か月、2027-06-28 失効）の残額。均等ペースを下回ると赤表示",
+        about: "CloudFerro Free Trial クレジット（€250、6 か月、2027-06-28 失効）の残額。残り 20% 未満で赤表示",
         credits: ["remaining", "limit"],
         creditsUnit: "€",
         resetLabel: "失効",
+        noPace: true,
       },
       elevenLabs: {
         kind: "quota",
@@ -897,10 +900,19 @@
       if (selected.length > 1) selected = selected.filter((k) => k !== key);
       return selected;
     }
-    function fmt(s, day = true) {
+    function fmt(s, day = true, ref = null) {
       const d = new Date(s);
+      let prefix = "";
+      if (day) {
+        const base = ref != null ? new Date(ref) : (renderedAt ? new Date(renderedAt) : null);
+        const showYear =
+          base &&
+          Number.isFinite(base.getTime()) &&
+          (d.getFullYear() !== base.getFullYear() || Math.abs(d - base) >= 180 * 86400000);
+        prefix = (showYear ? d.getFullYear() + "/" : "") + (d.getMonth() + 1) + "/" + d.getDate() + " ";
+      }
       return (
-        (day ? d.getMonth() + 1 + "/" + d.getDate() + " " : "") +
+        prefix +
         [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":")
       );
     }
@@ -973,14 +985,14 @@
       const totalPts = samples.map(([t, base, run]) => `${x(t)} ${y(base + run)}`).join(" ");
       const baseRevPts = [...samples].reverse().map(([t, base]) => `${x(t)} ${y(base)}`).join(" ");
       return `<div class="chart">
-        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start, true, end)}〜${fmt(end, true, end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           <polygon points="${x(samples[0][0])} 60 ${basePts} ${x(samples.at(-1)[0])} 60" fill="var(--blue)" opacity=".18"/>
           <polygon points="${totalPts} ${baseRevPts}" fill="#7ee787" opacity=".24"/>
           <polyline points="${totalPts}" fill="none" stroke="#7ee787" stroke-linejoin="round" stroke-width="1.5"/>
           <polyline points="${basePts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
-      </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
+      </div>` + (expanded ? `<div class="row"><span>${fmt(start, true, end)}</span><span>${fmt(end, true, end)}</span></div>` : "");
     }
     function boardReadings(d) {
       const rows = d.boardHistory || [];
@@ -1014,7 +1026,7 @@
       const doneRev = [...samples].reverse().map(([t, done]) => `${x(t)} ${y(done)}`).join(" ");
       const waitRev = [...samples].reverse().map(([t, done, wait]) => `${x(t)} ${y(done + wait)}`).join(" ");
       return `<div class="chart">
-        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start, true, end)}〜${fmt(end, true, end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           <polygon points="${x(samples[0][0])} 60 ${donePts} ${x(samples.at(-1)[0])} 60" fill="var(--blue)" opacity=".16"/>
           <polygon points="${waitPts} ${doneRev}" fill="#f0a35e" opacity=".24"/>
@@ -1023,7 +1035,7 @@
           <polyline points="${waitPts}" fill="none" stroke="#f0a35e" stroke-linejoin="round" stroke-width="1.5"/>
           <polyline points="${donePts}" fill="none" stroke="var(--blue)" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
-      </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
+      </div>` + (expanded ? `<div class="row"><span>${fmt(start, true, end)}</span><span>${fmt(end, true, end)}</span></div>` : "");
     }
     function pickChart(name, d, expanded = false, key = "pickModelProvider") {
       const rows = d.pickHistory || [];
@@ -1058,11 +1070,11 @@
         })
         .join("");
       return `<div class="chart">
-        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start)}〜${fmt(end)}">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${name}の推移　${fmt(start, true, end)}〜${fmt(end, true, end)}">
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           ${bars}
         </svg>
-      </div>` + (expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : "");
+      </div>` + (expanded ? `<div class="row"><span>${fmt(start, true, end)}</span><span>${fmt(end, true, end)}</span></div>` : "");
     }
     function evenPace(remaining, period) {
       if (!Number.isFinite(remaining)) return 0;
@@ -1109,7 +1121,8 @@
       return changes;
     }
     function usesLowBalanceThreshold(key, d) {
-      return (d.refill || METER_META[key]?.lowBalance) && d.reset == null;
+      const spec = METER_META[key];
+      return Boolean(spec?.noPace || ((d.refill || spec?.lowBalance) && d.reset == null));
     }
     function fillResetPoints(rows, period, full = 100) {
       if (rows.length < 2 || !Number.isFinite(period) || period <= 0) return rows;
@@ -1342,7 +1355,7 @@
       const line = samples.map(([t, u]) => x(t) + " " + y(u));
       const [t] = samples.at(-1);
       return `<div class="chart">
-        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${label}　${fmt(start)}〜${fmt(end)}">
+        <svg viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="${label}　${fmt(start, true, end)}〜${fmt(end, true, end)}">
           ${changes.length > 1 ? `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="3" x2="317" y1="0" y2="0">${stops}</linearGradient></defs>` : ""}
           <path d="M3 4H317 M3 32H317 M3 60H317" stroke="#344447" stroke-width=".65"/>
           <polygon points="${x(samples[0][0])} 60 ${line.join(" ")} ${x(t)} 60" fill="${paint}" opacity=".14"/>
@@ -1350,7 +1363,7 @@
           <polyline points="${line.join(" ")}" fill="none" stroke="${paint}" stroke-linejoin="round" stroke-width="1.5"/>
         </svg>
       </div>${
-        expanded ? `<div class="row"><span>${fmt(start)}</span><span>${fmt(end)}</span></div>` : ""
+        expanded ? `<div class="row"><span>${fmt(start, true, end)}</span><span>${fmt(end, true, end)}</span></div>` : ""
       }`;
     }
     function percent(value) {
@@ -1479,7 +1492,7 @@
         return {
           value: signedDollars(left),
           tone: tone(left, paceNow),
-          next: d.pending ? `初回集計待ち、${fmt(d.reset)} 予算リセット` : `${fmt(d.reset)} 予算リセット`,
+          next: d.pending ? `初回集計待ち、${fmt(d.reset, true, Date.parse(d.time))} 予算リセット` : `${fmt(d.reset, true, Date.parse(d.time))} 予算リセット`,
           extra: `${charged} ${dollars(d.spent)} / 予算 $${d.budget}、均等目安 ${dollars(paceNow)}` +
             (Number.isFinite(d.credit) && d.credit > 0
               ? (Number.isFinite(d.gross)
@@ -1510,7 +1523,7 @@
           ? `稼働 ${d.assignments} 件、${Number(d.rate || 0).toFixed(2)} CU/時`
           : null;
         const next = Number.isFinite(reset)
-          ? (running ? `${running}、${fmt(d.reset)} 失効` : `${fmt(d.reset)} 失効`)
+          ? (running ? `${running}、${fmt(d.reset, true, Date.parse(d.time))} 失効` : `${fmt(d.reset, true, Date.parse(d.time))} 失効`)
           : (running || `月 ${grant.toLocaleString("en-US")} CU 付与、稼働 0 件`);
         return {
           value: `${Math.round(d.balance).toLocaleString("en-US")} CU`,
@@ -1548,11 +1561,11 @@
       const planEnds = Date.parse(d.end);
       const expires = planEnds < reset || (Number.isFinite(planEnds) && !Number.isFinite(reset));
       let next = "リセット時刻未定";
-      if (expires) next = fmt(planEnds) + " 契約終了";
-      else if (Number.isFinite(reset)) next = fmt(reset) + " " + (spec.resetLabel || "リセット");
+      if (expires) next = fmt(planEnds, true, time) + " 契約終了";
+      else if (Number.isFinite(reset)) next = fmt(reset, true, time) + " " + (spec.resetLabel || "リセット");
       else if (spec.unknownReset) next = spec.unknownReset;
       else if (d.refill) {
-        const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt) + " 満タン、" : left >= 100 ? "満タン、" : "";
+        const full = Number.isFinite(Date.parse(d.fullAt)) ? fmt(d.fullAt, true, time) + " 満タン、" : left >= 100 ? "満タン、" : "";
         next = `${full}回復 ${centsPerMin(d.refill / 60, 0)}`;
       }
       const extra = [];
@@ -1592,7 +1605,7 @@
         const shortColor = known
           ? tone(d.short, evenPace(shortReset - time, 5 * 3600000))
           : "var(--blue)";
-        const suffix = known ? ` (${fmt(shortReset)} リセット)` : "";
+        const suffix = known ? ` (${fmt(shortReset, true, time)} リセット)` : "";
         extra.push(
           `5時間枠 残り <span style="color:${shortColor}">${percent(d.short)}</span>${suffix}`,
         );
