@@ -39,6 +39,10 @@ key_file = "~/.config/ai-gateway/key"
 awsPersonal = "~/.config/aws-billing/personal.json"
 awsCompany = "~/.config/aws-billing/company.json"
 
+[aws_credits.kiroCredit]
+creds_file = "~/.config/aws-billing/company.json"
+product = "Kiro"
+
 # `label` is Main or Sub, `profile` is a profile of the cf command.
 [[cloudflare]]
 label = "Main"

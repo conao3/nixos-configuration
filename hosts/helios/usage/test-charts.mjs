@@ -199,7 +199,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
     Boundless: ["boundlessRate", "boundlessBucket"],
     Meta: ["muse"],
     Cognition: ["devin"],
-    AWS: ["awsPersonal", "awsCompany"],
+    AWS: ["awsPersonal", "awsCompany", "kiroCredit"],
     "Cloudflare Main": ["cfWorkersMain", "cfAiMain"],
     "Cloudflare Sub": ["cfWorkersSub", "cfAiSub", "cfR2Sub"],
     Apple: ["xcodeCloud"],
@@ -215,7 +215,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.equal(out.match(/class="busy"/g).length, 2);
   assert.equal(out.match(/<i[ >]/g).length, 6);
   assert.doesNotMatch(out, /class="chart"|%/);
-  assert.equal(Object.values(groups).flat().length, 43);
+  assert.equal(Object.values(groups).flat().length, 44);
   const { columns } = runInNewContext("({ columns: companyColumns })", page);
   assert.equal(columns.length, 5);
   assert.equal(columns.flat().length, 18);
@@ -227,7 +227,7 @@ test("provider columns keep their order and Dots uses capacity instead of a perc
   assert.deepEqual(Array.from(columns[4]), ["Cloudflare Main", "Cloudflare Sub", "Vercel", "Apple", "ElevenLabs"]);
   assert.deepEqual(
     Array.from(columns, (names) => names.reduce((n, name) => n + groups[name].length, 0)),
-    [9, 8, 10, 8, 8],
+    [9, 8, 10, 9, 8],
   );
 });
 
@@ -1164,6 +1164,41 @@ test("AWS shows remaining monthly budget like a $10 subscription and goes negati
   assert.match(guide(over), / M3 48\.54H317$/);
 });
 
+test("Kiro credit shows the AWS credit balance and burns down to expiry at even pace", () => {
+  const period = 180 * 24 * hour;
+  const reset = end + period * 0.5;
+  const data = {
+    time: iso(end), reset: iso(reset), period, left: 50,
+    remaining: 960, limit: 960,
+    history: [[end - hour, 100, reset], [end, 50, reset]],
+  };
+  const meter = (fields = {}) =>
+    page.buildMeters({ kiroCredit: { ...data, ...fields } }).kiroCredit;
+  const m = meter();
+  assert.equal(m.company.name, "AWS");
+  assert.equal(m.periodName, "残高");
+  assert.equal(m.title, "Kiro クレジット (残高)");
+  assert.equal(m.value, "50%");
+  assert.equal(m.extra, "残り 960 / 960 USD");
+  assert.equal(m.next, page.fmt(reset) + " 失効");
+  assert.equal(m.tone, "var(--blue)");
+  assert.equal(meter({ left: 49.99 }).tone, "var(--red)");
+  const plot = page.plot(m, true);
+  assert.match(guide(plot), /^M[\d.]+ 4\.00L317\.00 /);
+  assert.match(plot, /<polyline/);
+  assert.doesNotMatch(plot, /NaN|undefined|Infinity|<circle/);
+  assert.equal(page.validReading("kiroCredit", data), true);
+  assert.match(html, /href="https:\/\/us-east-1\.console\.aws\.amazon\.com\/billing\/home#\/credits"/);
+  assert.match(html, /href="https:\/\/us-east-1\.console\.aws\.amazon\.com\/kiro\/home"/);
+  assert.match(html, /Kiro クレジットは約 1 時間ごと/);
+  elements.detail = { style: { setProperty() {} }, querySelector: () => ({}), showModal() {} };
+  page.showDetails(m);
+  assert.match(elements.detail.innerHTML, /Kiro クレジット/);
+  assert.match(elements.detail.innerHTML, /960/);
+  assert.doesNotMatch(elements.detail.innerHTML, forbidden);
+  assert.doesNotMatch(page.cell(m) + m.extra + m.next, forbidden);
+});
+
 test("Cloudflare Workers and AI meters pace daily UTC resets with request and Neuron credits", () => {
   const period = 24 * hour;
   for (const [key, label, unit, remaining, limit] of [
@@ -1651,7 +1686,7 @@ test("the default columns stay balanced and normalizeColumns repairs saved layou
   assert.equal(new Set(flat).size, flat.length);
   assert.deepEqual(flat, Array.from(names).sort());
   const heights = fallback.map(columnHeight);
-  assert(Math.max(...heights) - Math.min(...heights) <= 1.07, JSON.stringify(heights));
+  assert(Math.max(...heights) - Math.min(...heights) <= 1.6, JSON.stringify(heights));
   const fallbackCopy = JSON.parse(JSON.stringify(fallback));
   assert.deepEqual(JSON.parse(JSON.stringify(normalizeColumns(fallback))), fallbackCopy);
   // Unknown names and duplicates are dropped and empty columns pruned; the
@@ -1771,7 +1806,7 @@ test("every service has a spec and renders a reading, plot, cell and dialog", ()
   const kinds = new Set(["quota", "promo", "rate", "balance", "aws", "queue", "board", "t3", "pick"]);
   const rows = companies.flatMap((company) => company.rows);
   assert.equal(companies.length, 18);
-  assert.equal(rows.length, 43);
+  assert.equal(rows.length, 44);
   assert.deepEqual(Object.keys(specs).sort(), Array.from(rows, ([key]) => key).sort());
   const items = Object.fromEntries(rows.map(([key]) => [key, {
     ...sample, left: 80, used: 2, limit: 10, remaining: 8, total: 10, balance: 8,

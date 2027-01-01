@@ -1252,6 +1252,11 @@ def fetch_boundless(output):
 
 VERCEL_AI_GATEWAY_KEY_PATH = path_setting("vercel", "key_file", "~/.config/ai-gateway/key")
 AWS_CREDS_PATHS = {key: Path(path).expanduser() for key, path in SETTINGS.get("aws", {}).items()}
+AWS_CREDITS_CONFIG = {
+    key: (Path(cfg["creds_file"]).expanduser(), str(cfg.get("product", "")).strip())
+    for key, cfg in SETTINGS.get("aws_credits", {}).items()
+    if isinstance(cfg, dict) and cfg.get("creds_file")
+}
 
 CF_CONFIG_DIR = Path.home() / ".config/cloudflare/config"
 CF_GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql"
@@ -1281,36 +1286,47 @@ def fetch_vercel_gateway(key_path=VERCEL_AI_GATEWAY_KEY_PATH):
                                   balance=round(balance, 4), used=round(used, 4))}
 
 
-def fetch_aws_budget(creds_path, key, budget=10.0):
-    creds = json.loads(creds_path.read_text())
-    stamp = now()
+def aws_signed_json(creds, host, service, target, payload, stamp=None, region="us-east-1"):
+    stamp = stamp if stamp is not None else now()
+    if isinstance(stamp, datetime.datetime):
+        stamp = stamp.isoformat()
     timestamp = datetime.datetime.fromisoformat(stamp).strftime("%Y%m%dT%H%M%SZ")
     date = timestamp[:8]
-    host = "budgets.amazonaws.com"
-    payload = json.dumps({"AccountId": creds["account_id"]}).encode()
+    body = json.dumps(payload).encode()
     headers = {
         "content-type": "application/x-amz-json-1.1",
         "host": host,
         "x-amz-date": timestamp,
-        "x-amz-target": "AWSBudgetServiceGateway.DescribeBudgets",
+        "x-amz-target": target,
     }
     signed = ";".join(sorted(headers))
     canonical = "".join(f"{k}:{headers[k]}\n" for k in sorted(headers))
-    request = "\n".join(["POST", "/", "", canonical, signed, hashlib.sha256(payload).hexdigest()])
-    scope = f"{date}/us-east-1/budgets/aws4_request"
+    request = "\n".join(["POST", "/", "", canonical, signed, hashlib.sha256(body).hexdigest()])
+    scope = f"{date}/{region}/{service}/aws4_request"
     digest = hashlib.sha256(request.encode()).hexdigest()
     message = f"AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{digest}"
     signing_key = ("AWS4" + creds["secret_access_key"]).encode()
     for part in scope.split("/"):
         signing_key = hmac.digest(signing_key, part.encode(), "sha256")
     signature = hmac.digest(signing_key, message.encode(), "sha256").hex()
-    req = urllib.request.Request(f"https://{host}/", data=payload, headers=headers)
+    req = urllib.request.Request(f"https://{host}/", data=body, headers=headers)
     req.add_unredirected_header("Authorization", (
         f"AWS4-HMAC-SHA256 Credential={creds['access_key_id']}/{scope}, "
         f"SignedHeaders={signed}, Signature={signature}"
     ))
     with urllib.request.urlopen(req, timeout=18) as response:
-        budgets = json.load(response)["Budgets"]
+        return json.load(response)
+
+
+def fetch_aws_budget(creds_path, key, budget=10.0):
+    creds = json.loads(Path(creds_path).read_text())
+    stamp = now()
+    data = aws_signed_json(
+        creds, "budgets.amazonaws.com", "budgets",
+        "AWSBudgetServiceGateway.DescribeBudgets",
+        {"AccountId": creds["account_id"]}, stamp=stamp,
+    )
+    budgets = data["Budgets"]
     selected = next((b for b in budgets if b.get("TimeUnit") == "MONTHLY"
                      and b.get("BudgetType") == "COST"), budgets[0])
     spend = selected.get("CalculatedSpend")
@@ -1320,6 +1336,108 @@ def fetch_aws_budget(creds_path, key, budget=10.0):
     reset, period = calendar_month(stamp)
     return {key: dict(time=stamp, reset=reset, period=period,
                       spent=round(max(0.0, actual), 2), budget=float(budget))}
+
+
+AWS_BILLING_HOST = "billing.us-east-1.api.aws"
+AWS_CREDITS_INTERVAL_SECONDS = 60 * 60
+
+
+def aws_credits_due(meter):
+    if not isinstance(meter, dict) or meter.get("error"):
+        return True
+    try:
+        age = (ms(now()) - ms(meter["time"])) / 1000
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return True
+    return not 0 <= age < AWS_CREDITS_INTERVAL_SECONDS - 60
+
+
+def fetch_aws_credits(creds_path, key, product="Kiro"):
+    creds = json.loads(Path(creds_path).read_text())
+    stamp = now()
+    current = datetime.datetime.fromisoformat(stamp)
+    now_ts = current.timestamp()
+    payload = {
+        "accountId": creds["account_id"],
+        "startDate": int((current - datetime.timedelta(days=180)).timestamp()),
+        "endDate": int(now_ts),
+        "payerAccountFlag": True,
+    }
+    data = aws_signed_json(
+        creds, AWS_BILLING_HOST, "billing",
+        "AWSBilling.GetCredits", payload, stamp=stamp,
+    )
+    credits = data.get("credits") if isinstance(data, dict) else None
+    if not isinstance(credits, list):
+        raise ValueError("Invalid AWS credits response")
+
+    wanted = str(product or "").strip().casefold()
+    matching = []
+    for credit in credits:
+        if not isinstance(credit, dict):
+            continue
+        if str(credit.get("creditStatus") or "").upper() == "CANCELLED":
+            continue
+        if wanted:
+            names = credit.get("applicableProductNames")
+            if not isinstance(names, list) or not any(
+                isinstance(name, str) and name.casefold() == wanted for name in names
+            ):
+                continue
+        matching.append(credit)
+    if not matching:
+        raise ValueError("No matching AWS credits")
+
+    def end_timestamp(credit):
+        try:
+            value = float(credit["endDate"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
+
+    preferred = [
+        credit for credit in matching
+        if str(credit.get("creditStatus") or "").upper() in ("ENABLED", "EXHAUSTED")
+        and (end := end_timestamp(credit)) is not None and end >= now_ts - 86400
+    ]
+    matched = preferred or matching
+
+    def amount(obj):
+        if not isinstance(obj, dict):
+            return None
+        try:
+            value = float(obj["currencyAmount"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
+    try:
+        limit = sum(float(credit["initialAmount"]["currencyAmount"]) for credit in matched)
+        rem = 0.0
+        for credit in matched:
+            value = amount(credit.get("estimatedAmount"))
+            if value is None:
+                value = amount(credit.get("remainingAmount"))
+            if value is None:
+                value = amount(credit.get("availableAmount"))
+            if value is None:
+                raise ValueError("Missing AWS credit amount")
+            rem += value
+        if not (math.isfinite(limit) and limit > 0 and math.isfinite(rem) and rem >= 0):
+            raise ValueError("Invalid AWS credits")
+        min_start = min(float(credit["startDate"]) for credit in matched)
+        max_end = max(float(credit["endDate"]) for credit in matched)
+        if not (math.isfinite(min_start) and math.isfinite(max_end)) or max_end <= min_start:
+            raise ValueError("Invalid AWS credit period")
+        reset = datetime.datetime.fromtimestamp(max_end, datetime.UTC).isoformat(timespec="seconds")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid AWS credits") from exc
+    period = int((max_end - min_start) * 1000)
+    left = round(max(0.0, min(100.0, 100.0 * rem / limit)), 2)
+    return {key: dict(
+        time=stamp, reset=reset, period=period, left=left,
+        remaining=round(rem, 2), limit=round(limit, 2),
+    )}
 
 
 def utc_day(stamp):
@@ -1672,6 +1790,7 @@ ACTIVE_KEYS = {
     *SYSMON_KEYS,
     "claude", "codex", "devin", "muse", "antigravity", "dots", "board", "t3Threads", "boundlessRate",
     "boundlessBucket", "vercelGateway", "awsPersonal", "awsCompany",
+    *AWS_CREDITS_CONFIG.keys(), "kiroCredit",
     "modal", "cloudferro", "elevenLabs", "fishAudio", "xcodeCloud", "easBuildIos", "easBuildTotal",
     "kaggleGpu", "gcp", "gcpCredit", "duet",
     "pickModelProvider", "pickModelClass",
@@ -1938,6 +2057,9 @@ def api_jobs(widget, output):
     jobs[("vercelGateway",)] = fetch_vercel_gateway
     for key, path in AWS_CREDS_PATHS.items():
         jobs[(key,)] = lambda path=path, key=key: fetch_aws_budget(path, key)
+    for key, (path, product) in AWS_CREDITS_CONFIG.items():
+        if Path(path).is_file():
+            jobs[(key,)] = lambda path=path, key=key, product=product: fetch_aws_credits(path, key, product)
     for label, profile, account_id, include_r2 in CF_ACCOUNTS:
         kinds = ("Workers", "R2", "Ai") if include_r2 else ("Workers", "Ai")
         keys = tuple(f"cf{kind}{label}" for kind in kinds)
@@ -2028,6 +2150,9 @@ def update_api(widget, dashboard):
         del jobs[("modal",)]
     if not cloudferro_due(load_meter(dashboard / "meters", "cloudferro", dashboard / "data.json")):
         jobs.pop(("cloudferro",), None)
+    for key in AWS_CREDITS_CONFIG:
+        if not aws_credits_due(load_meter(dashboard / "meters", key, dashboard / "data.json")):
+            jobs.pop((key,), None)
     with ThreadPoolExecutor(max_workers=10) as pool:
         for future in [pool.submit(refresh_meters, dashboard, *job) for job in jobs.items()]:
             future.result()

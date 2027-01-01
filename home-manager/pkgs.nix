@@ -175,6 +175,7 @@ in
         groff
         imagemagick
         inetutils
+        kiro-cli
         latest-model
         libgccjit
         mo
