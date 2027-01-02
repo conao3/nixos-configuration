@@ -1,0 +1,298 @@
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -5,6 +5,7 @@
+ import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
+ import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
+ import { discardComposerDraft } from "../../lib/discardComposerDraft";
++import { isDefaultThreadHostLabel } from "../../lib/defaultThreadHost";
+ import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
+ import { projectIconTintClassName } from "../../projectIconColors";
+ import { contextMenuSourceOf } from "../../contextMenuSource";
+@@ -500,7 +501,7 @@
+   reservesWrappedTitle: boolean;
+ }): number {
+   return (
+-    (16 +
++    (8 +
+       20 +
+       (input.middleFolds ? 0 : 24) +
+       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
+@@ -1427,17 +1428,21 @@
+         ) : null}
+       </button>
+     ) : null;
++  const environmentChipLabel =
++    props.environmentLabel !== null && !isDefaultThreadHostLabel(props.environmentLabel)
++      ? props.environmentLabel
++      : null;
+   const launchChildHostChip =
+-    variant === "child" && props.environmentLabel ? (
+-      <span className="flex max-w-20 min-w-0 shrink-0">
+-        <span className="inline-flex min-w-0 shrink items-center gap-1 rounded-sm bg-sidebar-accent px-1.5 font-medium text-secondary-label text-xs leading-5">
++    variant === "child" && environmentChipLabel !== null ? (
++      <span className="flex max-w-16 min-w-0 shrink-0">
++        <span className="inline-flex min-w-0 shrink items-center gap-0.5 rounded-sm bg-sidebar-accent px-1 font-medium text-secondary-label text-2xs leading-4">
+           <EnvironmentMachineIcon
+             aria-hidden
+             kind={props.environmentMachine}
+-            className="size-3 shrink-0"
++            className="size-2.5 shrink-0"
+           />
+-          <span className="truncate" dir={textDirection(props.environmentLabel)}>
+-            {props.environmentLabel}
++          <span className="truncate" dir={textDirection(environmentChipLabel)}>
++            {environmentChipLabel}
+           </span>
+         </span>
+       </span>
+@@ -1561,23 +1566,23 @@
+           </span>
+         ) : null;
+       case "environment":
+-        if (props.environmentLabel === null) return null;
++        if (environmentChipLabel === null) return null;
+         return token.form === "compact" ? (
+           compactEnvironment
+         ) : (
+           <span
+             className={cn(
+-              "inline-flex items-center gap-1 rounded-sm bg-sidebar-accent px-1.5 font-medium text-secondary-label text-xs leading-5",
++              "inline-flex items-center gap-0.5 rounded-sm bg-sidebar-accent px-1 font-medium text-secondary-label text-2xs leading-4",
+               sidebarRowItemFlexClassName(token, titleStretches),
+             )}
+           >
+             <EnvironmentMachineIcon
+               aria-hidden
+               kind={props.environmentMachine}
+-              className="size-3 shrink-0"
++              className="size-2.5 shrink-0"
+             />
+-            <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
+-              {props.environmentLabel}
++            <span className="min-w-0 truncate" dir={textDirection(environmentChipLabel)}>
++              {environmentChipLabel}
+             </span>
+           </span>
+         );
+@@ -1665,9 +1670,6 @@
+   const inFolderVariant = variant !== "card" && variant !== "slim";
+   // Folder and outline rows sit under a heading and draw the title themselves: the title's line
+   // keeps its other items, and every other line joins one line under it.
+-  // An outline row ends the line under its title with its pull request and provider icon.
+-  const endsOutline = (token: SidebarRowToken) =>
+-    variant === "outline" && (token.id === "pullRequest" || token.id === "agents");
+   const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
+     tokens.filter(
+       // Folder rows show the time in their own slot.
+@@ -1675,44 +1677,13 @@
+         token.id !== "projectIcon" &&
+         token.id !== "projectName" &&
+         token.id !== "title" &&
+-        token.id !== "time" &&
+-        !endsOutline(token),
++        token.id !== "time",
+     );
+-  const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
+-    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
+-      (token) => endsOutline(token) && token.id === id,
+-    ),
+-  );
+-  const joinedLine = withoutStraySpacers(
++  const underTitleLine = withoutStraySpacers(
+     (["top", "middle", "bottom"] as const)
+       .filter((line) => line !== titleLine)
+-      .flatMap((line) => withoutFolderItems(props.layout[line]))
+-      .concat(outlineEnd),
++      .flatMap((line) => withoutFolderItems(props.layout[line])),
+   );
+-  // In the row layout an end sits right after a spacer, or after a title stretching on a line
+-  // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
+-  const sitsRight = (token: SidebarRowToken) => {
+-    const line =
+-      (["top", "middle", "bottom"] as const)
+-        .map((name) => props.layout[name])
+-        .find((tokens) => tokens.includes(token)) ?? [];
+-    const before = line.slice(0, line.indexOf(token));
+-    return (
+-      before.some((item) => item.id === "spacer") ||
+-      (before.some((item) => item.id === "title") && !line.some((item) => item.id === "spacer"))
+-    );
+-  };
+-  // The provider icon decides, or the pull request when it is the only end item that draws.
+-  const endLead = outlineEnd.filter((token) => nodeFor(token) !== null).at(-1);
+-  const endSitsRight = endLead !== undefined && sitsRight(endLead);
+-  const underTitleLine =
+-    endSitsRight && !joinedLine.some((token) => token.id === "spacer")
+-      ? [
+-          ...joinedLine.slice(0, -outlineEnd.length),
+-          { id: "spacer", form: null, key: "outline-end-spacer" } satisfies SidebarRowToken,
+-          ...outlineEnd,
+-        ]
+-      : joinedLine;
+   const resolvedLines = resolveSidebarRowLines(
+     inFolderVariant
+       ? {
+@@ -1722,9 +1693,8 @@
+             bottom: underTitleLine,
+           },
+           titleLine: "middle",
+-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
+-          // it, so the provider icon stays under the title.
+-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
++          // Collapse the second line on outline rows when no secondary badges are active.
++          keepLines: props.layout.keepLines.length > 0 ? ["bottom"] : [],
+           hasContent: (token) => nodeFor(token) !== null,
+         }
+       : {
+@@ -1786,11 +1756,11 @@
+       "[content-visibility:auto]",
+       metaLine !== null && multiline
+         ? outline
+-          ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
+-          : "[contain-intrinsic-size:auto_--spacing(13.5)]"
++          ? "[contain-intrinsic-size:auto_--spacing(9.5)]"
++          : "[contain-intrinsic-size:auto_--spacing(11.5)]"
+         : outline
+-          ? "[contain-intrinsic-size:auto_--spacing(6)]"
+-          : "[contain-intrinsic-size:auto_--spacing(9)]",
++          ? "[contain-intrinsic-size:auto_--spacing(5)]"
++          : "[contain-intrinsic-size:auto_--spacing(7)]",
+     );
+     // Outline rows show no time, so the hover controls take their own room instead of covering
+     // the traits at the end of the line.
+@@ -1814,7 +1784,7 @@
+           sortable?.isDragging && "relative z-20",
+           props.followsGroupDrag && "z-20 bg-sidebar",
+           // A dragged row sits at the depth the drop gives it.
+-          (props.dragInGroup ?? outline) && "ps-5",
++          (props.dragInGroup ?? outline) && "ps-4",
+           outline && "relative",
+           // A thread dragged on its own can land in another group, so it drops its tint.
+           outline &&
+@@ -1833,7 +1803,7 @@
+           <span
+             aria-hidden
+             className={cn(
+-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
++              "pointer-events-none absolute start-2.5 -top-px bottom-0 w-1.5",
+               "text-sidebar-foreground",
+               props.activeGroup ? "opacity-40" : "opacity-20",
+             )}
+@@ -1842,7 +1812,7 @@
+               <span className="absolute inset-y-0 start-0 w-px bg-current" />
+             )}
+             {/* Meets the middle of the title line at any interface font size. */}
+-            <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
++            <span className="absolute start-0 top-0 h-[calc(--spacing(3.5)+1px)] w-full rounded-es border-s border-b border-current" />
+           </span>
+         ) : null}
+         <ThreadHoverCardTrigger
+@@ -1871,10 +1841,10 @@
+                 rowSurfaceClassName,
+                 outline && skipOffscreenClassName,
+                 multiline
+-                  ? "flex flex-col justify-center px-2.5 py-1.5"
+-                  : "flex h-9 items-center gap-2.5 px-2.5",
++                  ? "flex flex-col justify-center px-2 py-1"
++                  : "flex h-7 items-center gap-1.5 px-2",
+                 // Lines titles up with the folder name, past its chevron and icon.
+-                outline ? "ps-3" : launchChild ? "ps-7" : inFolder && "ps-9",
++                outline ? "ps-2" : launchChild ? "ps-5" : inFolder && "ps-7",
+               )}
+               onClick={handleClick}
+               onPointerEnter={intentPrefetch.onPointerEnter}
+@@ -1887,7 +1857,7 @@
+           }
+         >
+           {/* `contents` keeps one-line rows a single flex row. */}
+-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
++          <div className={multiline ? "flex h-5 min-w-0 items-center gap-1.5" : "contents"}>
+             {inFolder ? null : (
+               <span
+                 className={cn(
+@@ -1905,16 +1875,18 @@
+                 ) : null}
+               </span>
+             )}
+-            {outline ? projectFavicon : null}
++            {outline && shows("projectIcon") ? projectFavicon : null}
+             {launchToggle}
+             {draftIndicator}
+             {title}
+             {launchChildHostChip}
+             {outline ? (
+-              // The title keeps most of the line: a long machine name truncates first.
+-              <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
+-                {titleLineItems}
+-              </span>
++              titleLineItems.length > 0 ? (
++                // The title keeps most of the line: a long machine name truncates first.
++                <span className="flex max-w-[40%] min-w-0 shrink-0 items-center gap-1">
++                  {titleLineItems}
++                </span>
++              ) : null
+             ) : multiline ? (
+               titleLineItems
+             ) : null}
+@@ -1932,7 +1904,7 @@
+             ) : (
+               <span
+                 className={cn(
+-                  "relative ml-auto flex h-6 shrink-0 items-center justify-end",
++                  "relative ml-auto flex h-5 shrink-0 items-center justify-end",
+                   !outline && "min-w-8",
+                   props.sweepAction !== null && "hidden",
+                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
+@@ -2035,12 +2007,12 @@
+       data-sidebar-section={props.section}
+       {...sortableRootProps}
+       {...(fileDropHandlers ?? {})}
+-      // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
++      // The hints are the rendered heights inside py-px. Revealing the open thread measures rows
+       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
+       className={cn(
+-        "list-none py-0.5 [content-visibility:auto]",
++        "list-none py-px [content-visibility:auto]",
+         sortable?.isDragging && "relative z-20",
+-        props.dragInGroup && "ps-5",
++        props.dragInGroup && "ps-4",
+       )}
+       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
+     >
+@@ -2073,7 +2045,7 @@
+             unstyled contents would overflow a fixed height onto the next card. */}
+         <div
+           className={cn(
+-            "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
++            "relative z-10 px-2 py-1",
+             titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
+           )}
+           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
+--- a/packages/shared/src/sidebarRowLayout.ts
++++ b/packages/shared/src/sidebarRowLayout.ts
+@@ -44,10 +44,11 @@
+ };
+ 
+ // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
+-// The host chip leads the card; the project's icon and name and the branch stay hidden.
++// Compact single-line default: title leads with non-default host chip and time on top;
++// secondary badges unfold on bottom only when present.
+ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
+-  top: ["environment:wide", "spacer", "time"],
+-  middle: ["title"],
++  top: ["title", "environment:wide", "time"],
++  middle: [],
+   bottom: ["spacer", "terminals", "subagents", "pullRequest", "issues", "agents"],
+   hidden: ["projectIcon", "projectName", "branch:wide"],
+ };
+--- a/packages/shared/src/sidebarRowLayout.test.ts
++++ b/packages/shared/src/sidebarRowLayout.test.ts
+@@ -7,7 +7,7 @@
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, side: [] }, '"side" is not a line'],
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, keep: ["bottom,middle"] }, "`keep` must be"],
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: ["title:bold"] }, 'not "bold"'],
+-    [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: ["title", "time"] }, '"time" appears more'],
++    [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: ["time"] }, '"time" appears more'],
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: [], hidden: ["title"] }, "title cannot"],
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, hidden: [] }, "Missing: projectIcon, projectName, branch"],
+     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: Array(7).fill("spacer") }, "at most 6"],

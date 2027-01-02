@@ -117,6 +117,7 @@ let
         ./t3code-running-thread-rule-sync.patch
         ./t3code-reply-lint.patch
         ./t3code-model-picker-width.patch
+        ./t3code-sidebar-compact-rows.patch
       ];
       postPatch = (old.postPatch or "") + ''
         substituteInPlace packages/provider-core/src/server/orchestrationInstructions.ts \
