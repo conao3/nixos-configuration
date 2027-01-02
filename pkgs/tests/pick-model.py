@@ -1376,6 +1376,8 @@ class PickModelTest(unittest.TestCase):
         self.assertIn("omit `target`", rendered)
         self.assertIn("Anti-recursion rule", rendered)
         self.assertIn("t3_thread_launch", rendered)
+        self.assertIn("MUST use `t3_thread_launch`", rendered)
+        self.assertIn("Omit `modelSelection`", rendered)
         self.assertIn("notifyOnCompletion: true", rendered)
         self.assertIn('t3_thread_organize(action="settle")', rendered)
         self.assertIn(

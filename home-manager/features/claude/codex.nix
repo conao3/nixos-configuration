@@ -38,7 +38,7 @@ let
     ];
   };
   preToolUseHooks = [
-    (hookGroup "^(Bash|mcp__.+__(t3_thread_launch|create_threads))$" "${agentModelHook}")
+    (hookGroup "^Bash$" "${agentModelHook}")
     (hookGroup "^Bash$" "${opGuardHook}")
   ];
   # Codex runs a config.toml hook only when hooks.state holds the hash of its

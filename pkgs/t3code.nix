@@ -104,6 +104,7 @@ let
         ./t3code-release-sessions-on-instance-reload.patch
         ./t3code-toggle-system-prompt.patch
         ./t3code-mcp-tool-policy.patch
+        ./t3code-eager-thread-launch.patch
         ./t3code-no-choice-tools.patch
         ./t3code-antigravity-hooks.patch
         ./t3code-antigravity-idle-compaction.patch

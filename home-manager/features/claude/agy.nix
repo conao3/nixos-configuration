@@ -21,7 +21,7 @@ let
   hooks = builtins.toJSON {
     agent-model.PreToolUse = [
       {
-        matcher = "^(invoke_subagent|call_mcp_tool|run_command)$";
+        matcher = "^(invoke_subagent|run_command)$";
         hooks = [
           {
             type = "command";
